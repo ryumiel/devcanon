@@ -1,22 +1,17 @@
 #!/usr/bin/env node
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readdirSync, writeSync } from "node:fs";
 import path from "node:path";
-import spawn from "cross-spawn";
 
 function getStagedFiles() {
   const output = execFileSync(
     "git",
-    ["diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+    ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
     { encoding: "utf8" },
-  ).trim();
+  );
 
-  if (!output) {
-    return [];
-  }
-
-  return output.split("\n").filter(Boolean);
+  return output.split("\0").filter(Boolean);
 }
 
 function hasCaseMismatch(filePath) {
@@ -46,10 +41,14 @@ function writeCapturedOutput(result) {
   }
 }
 
-async function runScriptBatch(args) {
-  const child = spawn("pnpm", ["run", ...args], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+async function runScriptBatch(script, files) {
+  const child = spawn(
+    process.execPath,
+    [path.join(import.meta.dirname, script), "--", ...files],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
 
   let stdout = "";
   let stderr = "";
@@ -78,10 +77,10 @@ async function runScriptBatch(args) {
 function* markdownBatches(files) {
   let batch = [];
   let length = 0;
-  // Leave space in cmd.exe's limit for pnpm and cross-spawn shim escaping.
-  const budget = process.platform === "win32" ? 6000 : 24000;
+  // Leave room for Node's executable path and Windows argument quoting.
+  const budget = 24_000;
   for (const file of files) {
-    const argumentLength = file.length * 4 + 8;
+    const argumentLength = file.length * 2 + 3;
     if (batch.length > 0 && length + argumentLength > budget) {
       yield batch;
       batch = [];
@@ -96,7 +95,7 @@ function* markdownBatches(files) {
 async function runScript(label, script, files, verbose) {
   const batches = [];
   for (const batch of markdownBatches(files)) {
-    batches.push(await runScriptBatch([script, "--", ...batch]));
+    batches.push(await runScriptBatch(script, batch));
   }
   const status = Math.max(0, ...batches.map((result) => result.status));
   const prefix = status === 0 ? "OK" : "FAIL";
@@ -149,7 +148,7 @@ if (
   hasMarkdown &&
   (await runScript(
     "markdown format",
-    "format:markdown:check",
+    "format-tracked-markdown.mjs",
     stagedMarkdownFiles,
     verbose,
   )) !== 0
@@ -161,7 +160,7 @@ if (
   hasMarkdown &&
   (await runScript(
     "markdown lint",
-    "lint:markdown",
+    "lint-tracked-markdown.mjs",
     stagedMarkdownFiles,
     verbose,
   )) !== 0

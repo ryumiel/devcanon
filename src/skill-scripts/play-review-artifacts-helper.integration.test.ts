@@ -1228,20 +1228,18 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
       const decoded = JSON.parse(payload.stdout) as {
         comments: Array<{ body: string }>;
       };
-      const normalizedPreview = preview.stdout.replace(/\r\n/g, "\n");
-
       expect(decoded.comments[0].body).toBe(naturalBody);
       expect(decoded.comments[1].body).toBe(
         `Missing-file finding (no natural anchor — see body):\n\n${missingBody}`,
       );
-      expect(normalizedPreview).toContain(
+      expect(preview.stdout).toContain(
         `#### Rendered Finding Body\n\n${decoded.comments[0].body}\n\n`,
       );
-      expect(normalizedPreview).toContain(
+      expect(preview.stdout).toContain(
         `#### Rendered Finding Body\n\n${decoded.comments[1].body}\n\n`,
       );
-      expect(normalizedPreview).toContain(naturalBody);
-      expect(normalizedPreview).toContain(missingBody);
+      expect(preview.stdout).toContain(naturalBody);
+      expect(preview.stdout).toContain(missingBody);
     } finally {
       await cleanupTempDir(cwd);
     }

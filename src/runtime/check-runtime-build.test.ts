@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { runPackageManager } from "../__test-helpers__/npm-pack.js";
 
 const execFileAsync = promisify(execFile);
@@ -24,6 +25,16 @@ const isolatedTestTimeoutMs = 60_000;
 
 async function createIsolatedCheckout(): Promise<string> {
   const checkout = await mkdtemp(path.join(os.tmpdir(), "devcanon-runtime-#"));
+  try {
+    await populateIsolatedCheckout(checkout);
+    return checkout;
+  } catch (error) {
+    await rm(checkout, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function populateIsolatedCheckout(checkout: string): Promise<void> {
   const { stdout } = await execFileAsync("git", ["ls-files", "-z"], {
     cwd: repositoryRoot,
   });
@@ -35,9 +46,23 @@ async function createIsolatedCheckout(): Promise<string> {
   }
   if (process.platform === "win32") {
     // A copied pnpm junction can still point to the original checkout.
+    // Use the source store even if TEMP and the checkout are on different drives.
+    const { storeDir } = parseYaml(
+      await readFile(
+        path.join(repositoryRoot, "node_modules", ".modules.yaml"),
+        "utf8",
+      ),
+    ) as { storeDir?: string };
+    if (typeof storeDir !== "string" || !path.isAbsolute(storeDir)) {
+      throw new Error(
+        "The installed pnpm modules do not identify an absolute store directory",
+      );
+    }
+    // pnpm appends the store format version for whichever CLI is running.
+    const storeRoot = path.dirname(storeDir);
     await runPackageManager(
       "pnpm",
-      ["install", "--offline", "--frozen-lockfile"],
+      ["install", "--offline", "--frozen-lockfile", "--store-dir", storeRoot],
       {
         cwd: checkout,
         timeout: isolatedCheckTimeoutMs,
@@ -54,7 +79,6 @@ async function createIsolatedCheckout(): Promise<string> {
       },
     );
   }
-  return checkout;
 }
 
 describe("runtime build checker", () => {
