@@ -34,6 +34,7 @@ import {
 import { runPrReviewLeasesCommand } from "../runtime/pr-review-leases.js";
 import {
   encodeReviewFileIdentity,
+  runPrReviewProviderScopeEvidenceCommand,
   runReviewArtifactsCommand,
 } from "../runtime/review-artifacts.js";
 
@@ -187,6 +188,42 @@ async function runRawGithubCaptureMaterializer(
     PROVIDER_SCOPE_CAPTURE_FILES_FILE: inputs.filesPath,
     PROVIDER_SCOPE_CAPTURE_DIFF_FILE: inputs.diffPath,
     PR_REPOSITORY: "owner/repo",
+  });
+}
+
+async function runCaptureMaterializer(
+  cwd: string,
+  capturePath: string,
+  captureTmpPath: string,
+  inputs: { prPath: string; filesPath: string; diffPath: string },
+  headSha: string,
+) {
+  return withCaptureGit(cwd, {}, async () => {
+    const { exitCode, stdout, stderr } =
+      await runPrReviewProviderScopeEvidenceCommand([
+        "materialize-capture",
+        "--head-sha",
+        headSha,
+        "--capture-file",
+        path.relative(cwd, capturePath).split(path.sep).join("/"),
+        "--capture-tmp-file",
+        captureTmpPath,
+        "--pr-file",
+        inputs.prPath,
+        "--files-file",
+        inputs.filesPath,
+        "--diff-file",
+        inputs.diffPath,
+        "--repository",
+        "owner/repo",
+      ]);
+    if (exitCode !== 0)
+      throw Object.assign(new Error(stderr.trim()), {
+        code: exitCode,
+        stdout,
+        stderr,
+      });
+    return { stdout, stderr };
   });
 }
 
@@ -423,6 +460,35 @@ async function validateRecoveryScope(options?: {
   return { stdout, stderr };
 }
 
+async function withCaptureGit<T>(
+  cwd: string,
+  env: Record<string, string>,
+  run: () => Promise<T>,
+) {
+  const formerCwd = process.cwd();
+  const overrides = {
+    ...captureGitEnv(cwd),
+    ...env,
+  };
+  const previous = new Map(
+    Object.keys(overrides).map((key) => [key, process.env[key]]),
+  );
+  process.chdir(cwd);
+  try {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    return await run();
+  } finally {
+    process.chdir(formerCwd);
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
 async function runRecovery(
   cwd: string,
   leaseHelper: string,
@@ -430,42 +496,28 @@ async function runRecovery(
   env: Record<string, string>,
   args: string[] = [],
 ) {
-  const formerCwd = process.cwd();
-  const overrides = {
-    ...captureGitEnv(cwd),
-    ...env,
-    PR_REVIEW_LEASE_HELPER_SCRIPT: leaseHelper,
-  };
-  const previous = new Map(
-    Object.keys(overrides).map((key) => [key, process.env[key]]),
+  return withCaptureGit(
+    cwd,
+    { ...env, PR_REVIEW_LEASE_HELPER_SCRIPT: leaseHelper },
+    async () => {
+      recoveringInProcess = true;
+      try {
+        const { exitCode, stdout, stderr } = await runPrReviewLeasesCommand([
+          command,
+          ...args,
+        ]);
+        if (exitCode !== 0)
+          throw Object.assign(new Error(stderr.trim()), {
+            code: exitCode,
+            stdout,
+            stderr,
+          });
+        return { stdout, stderr };
+      } finally {
+        recoveringInProcess = false;
+      }
+    },
   );
-  process.chdir(cwd);
-  recoveringInProcess = true;
-  try {
-    for (const [key, value] of Object.entries(overrides)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    const { exitCode, stdout, stderr } = await runPrReviewLeasesCommand([
-      command,
-      ...args,
-    ]);
-    if (exitCode !== 0) {
-      throw Object.assign(new Error(stderr.trim()), {
-        code: exitCode,
-        stdout,
-        stderr,
-      });
-    }
-    return { stdout, stderr };
-  } finally {
-    recoveringInProcess = false;
-    process.chdir(formerCwd);
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
 }
 
 async function writeMarkerValidator(root: string, marker: string) {
@@ -910,6 +962,7 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
       ]);
 
       await expect(run.result).rejects.toMatchObject({ code: 1 });
+      await expect(readFile(run.bindingCount, "utf8")).resolves.toBe("4\n");
       await expect(
         readFile(run.materializeCalls, "utf8"),
       ).rejects.toMatchObject({
@@ -931,95 +984,55 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
     }
   });
 
-  it.each([
-    {
-      name: "baseRefOid",
-      capture: (baseSha: string, headSha: string) => ({
-        provider: "github",
-        repository: "owner/repo",
-        pr_number: 390,
+  it("replaces only the stale canonical capture after a stable refetch", async () => {
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
+    const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
+    const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
+    const unrelatedPath = ".ephemeral/keep.txt";
+    const expectedBinding = {
+      provider: "github",
+      repository: "owner/repo",
+      pr_number: 390,
+      baseRefOid: baseSha,
+      headRefOid: headSha,
+    };
+    try {
+      // The runtime classification suite exercises each binding field independently.
+      await writeJson(cwd, capturePath, {
+        ...expectedBinding,
         baseRefOid: "a".repeat(40),
-        headRefOid: headSha,
-      }),
-    },
-    {
-      name: "headRefOid",
-      capture: (baseSha: string, _headSha: string) => ({
-        provider: "github",
-        repository: "owner/repo",
-        pr_number: 390,
-        baseRefOid: baseSha,
-        headRefOid: "a".repeat(40),
-      }),
-    },
-    {
-      name: "provider",
-      capture: (baseSha: string, headSha: string) => ({
-        provider: "other",
-        repository: "owner/repo",
-        pr_number: 390,
+      });
+      await writeFile(path.join(cwd, unrelatedPath), "preserve\n");
+      const stable = JSON.stringify({
+        number: 390,
         baseRefOid: baseSha,
         headRefOid: headSha,
-      }),
-    },
-    {
-      name: "repository",
-      capture: (baseSha: string, headSha: string) => ({
-        provider: "github",
-        repository: "other/repo",
-        pr_number: 390,
-        baseRefOid: baseSha,
-        headRefOid: headSha,
-      }),
-    },
-    {
-      name: "pr_number",
-      capture: (baseSha: string, headSha: string) => ({
-        provider: "github",
-        repository: "owner/repo",
-        pr_number: 391,
-        baseRefOid: baseSha,
-        headRefOid: headSha,
-      }),
-    },
-  ])(
-    "deletes only a stale canonical $name before recapturing",
-    async ({ capture }) => {
-      const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
-      const root = await mkdtemp(
-        path.join(os.tmpdir(), "devcanon-pr-provider-"),
-      );
-      const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
-      const unrelatedPath = ".ephemeral/keep.txt";
-      try {
-        await writeJson(cwd, capturePath, capture(baseSha, headSha));
-        await writeFile(path.join(cwd, unrelatedPath), "preserve\n");
-        const stable = JSON.stringify({
-          number: 390,
-          baseRefOid: baseSha,
-          headRefOid: headSha,
-        });
-        const run = await runDocumentedProviderFetch(cwd, baseSha, root, [
-          stable,
-          stable,
-        ]);
+      });
+      const run = await runDocumentedProviderFetch(cwd, baseSha, root, [
+        stable,
+        stable,
+      ]);
 
-        await expect(run.result).resolves.toMatchObject({ stderr: "" });
-        await expect(readFile(run.materializeCalls, "utf8")).resolves.toContain(
-          "capture.json",
-        );
-        await expect(
-          readFile(path.join(cwd, unrelatedPath), "utf8"),
-        ).resolves.toBe("preserve\n");
-        await expect(
-          readFile(path.join(cwd, capturePath), "utf8"),
-        ).resolves.toContain(`"baseRefOid":"${baseSha}"`);
-      } finally {
-        await cleanupTempDir(cwd);
-        await cleanupTempDir(root);
-      }
-    },
-  );
+      await expect(run.result).resolves.toMatchObject({ stderr: "" });
+      await expect(readFile(run.bindingCount, "utf8")).resolves.toBe("2\n");
+      const materialized = await readFile(run.materializeCalls, "utf8");
+      expect(materialized.trim().split("\n")).toHaveLength(1);
+      await expect(
+        readFile(path.join(cwd, unrelatedPath), "utf8"),
+      ).resolves.toBe("preserve\n");
+      expect(
+        JSON.parse(await readFile(path.join(cwd, capturePath), "utf8")),
+      ).toMatchObject(expectedBinding);
+      expect(await readdir(path.join(cwd, ".ephemeral"))).not.toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^provider-scope-capture\./u),
+        ]),
+      );
+    } finally {
+      await cleanupTempDir(cwd);
+      await cleanupTempDir(root);
+    }
+  });
 
   it("preserves malformed canonical JSON without refetching or deleting it", async () => {
     const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
@@ -1183,19 +1196,18 @@ describe("provider-scope capture materializer guards", () => {
       );
       await mutate(scratch);
       await expect(
-        runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
-          HEAD_SHA: headSha,
-          PROVIDER_SCOPE_CAPTURE_FILE: path
-            .relative(cwd, capturePath)
-            .split(path.sep)
-            .join("/"),
-          PROVIDER_SCOPE_CAPTURE_TMP_FILE: path.join(scratch, temp),
-          PROVIDER_SCOPE_CAPTURE_PR_FILE: inputs.prPath,
-          PROVIDER_SCOPE_CAPTURE_FILES_FILE: inputs.filesPath,
-          PROVIDER_SCOPE_CAPTURE_DIFF_FILE: inputs.diffPath,
-          PR_REPOSITORY: "owner/repo",
-        }),
-      ).rejects.toMatchObject({ code: 1 });
+        runCaptureMaterializer(
+          cwd,
+          capturePath,
+          path.join(scratch, temp),
+          inputs,
+          headSha,
+        ),
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          "provider capture temp file is invalid",
+        ),
+      });
       await expect(readFile(capturePath, "utf8")).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -1240,7 +1252,7 @@ describe("provider-scope capture materializer guards", () => {
         const originalPr = await readFile(inputs.prPath, "utf8");
 
         await expect(
-          runRawGithubCaptureMaterializer(
+          runCaptureMaterializer(
             cwd,
             capturePath,
             `${scratch}/capture.json`,
@@ -1295,7 +1307,7 @@ describe("provider-scope capture materializer guards", () => {
       const originalFiles = await readFile(inputs.filesPath, "utf8");
 
       await expect(
-        runRawGithubCaptureMaterializer(
+        runCaptureMaterializer(
           cwd,
           capturePath,
           path.join(scratch, "capture.json"),
@@ -1350,7 +1362,7 @@ describe("provider-scope capture materializer guards", () => {
       await symlink(target, inputs.prPath);
 
       await expect(
-        runRawGithubCaptureMaterializer(
+        runCaptureMaterializer(
           cwd,
           capturePath,
           path.join(scratch, "capture.json"),
@@ -1395,7 +1407,7 @@ describe("provider-scope capture materializer guards", () => {
       await writeFile(wrongPr, originalPr);
 
       await expect(
-        runRawGithubCaptureMaterializer(
+        runCaptureMaterializer(
           cwd,
           capturePath,
           path.join(scratch, "capture.json"),
@@ -1429,12 +1441,17 @@ describe("provider-scope capture materializer guards", () => {
       await rm(path.join(cwd, ".ephemeral"), { recursive: true });
       await symlink(root, path.join(cwd, ".ephemeral"));
       await mkdir(scratch);
+      const inputs = await writeRawGithubCaptureInputs(
+        scratch,
+        baseSha,
+        headSha,
+      );
       await expect(
-        materializeRawGithubCapture(
+        runCaptureMaterializer(
           cwd,
           capturePath,
-          scratch,
-          baseSha,
+          path.join(scratch, "capture.json"),
+          inputs,
           headSha,
         ),
       ).rejects.toMatchObject({
@@ -1466,12 +1483,17 @@ describe("provider-scope capture materializer guards", () => {
     try {
       await mkdir(scratch);
       await writeFile(capturePath, original);
+      const inputs = await writeRawGithubCaptureInputs(
+        scratch,
+        baseSha,
+        headSha,
+      );
       await expect(
-        materializeRawGithubCapture(
+        runCaptureMaterializer(
           cwd,
           capturePath,
-          scratch,
-          baseSha,
+          path.join(scratch, "capture.json"),
+          inputs,
           headSha,
         ),
       ).rejects.toMatchObject({
@@ -1528,18 +1550,13 @@ describe("provider-scope capture materializer guards", () => {
         );
         await corrupt(inputs);
         await expect(
-          runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
-            HEAD_SHA: headSha,
-            PROVIDER_SCOPE_CAPTURE_FILE: path
-              .relative(cwd, capturePath)
-              .split(path.sep)
-              .join("/"),
-            PROVIDER_SCOPE_CAPTURE_TMP_FILE: path.join(scratch, "capture.json"),
-            PROVIDER_SCOPE_CAPTURE_PR_FILE: inputs.prPath,
-            PROVIDER_SCOPE_CAPTURE_FILES_FILE: inputs.filesPath,
-            PROVIDER_SCOPE_CAPTURE_DIFF_FILE: inputs.diffPath,
-            PR_REPOSITORY: "owner/repo",
-          }),
+          runCaptureMaterializer(
+            cwd,
+            capturePath,
+            path.join(scratch, "capture.json"),
+            inputs,
+            headSha,
+          ),
         ).rejects.toMatchObject({ stderr: expect.stringContaining(stderr) });
         await expect(readFile(capturePath, "utf8")).rejects.toMatchObject({
           code: "ENOENT",
