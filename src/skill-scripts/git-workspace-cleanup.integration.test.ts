@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, copyFile, mkdir, realpath, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
@@ -115,11 +115,6 @@ async function createOriginRepo(rootDir: string): Promise<string> {
   return primaryDir;
 }
 
-async function listBranches(cwd: string): Promise<string[]> {
-  const branches = await runGit(["branch", "--format=%(refname:short)"], cwd);
-  return branches.split(/\r?\n/u).filter(Boolean);
-}
-
 describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
   const tempDirs: string[] = [];
 
@@ -212,69 +207,6 @@ describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
     expect(result.stderr).toContain("missing or not executable");
     expect(result.stderr).toContain("Correct or unset DEVCANON_RUNTIME_DIR");
     expect(result.stderr).not.toContain("expected sibling");
-  });
-
-  it("uses the explicit repo target instead of the current working directory", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const primaryDir = await createOriginRepo(rootDir);
-
-    const result = await runScript(
-      ["--repo", primaryDir, "--dry-run"],
-      rootDir,
-    );
-    const output = parseKeyValueOutput(result.stdout);
-
-    expect(result.code).toBe(0);
-    expect(normalizeGitPath(output.PRIMARY_WORKTREE)).toBe(
-      normalizeGitPath(await realpath(primaryDir)),
-    );
-  });
-
-  it("removes a linked default-branch worktree before checking out the primary default branch", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const primaryDir = await createOriginRepo(rootDir);
-    const linkedMainDir = path.join(rootDir, "linked main");
-
-    await runGit(["checkout", "-b", "feature/local-only"], primaryDir);
-    await writeFile(path.join(primaryDir, "local.txt"), "local\n", "utf-8");
-    await runGit(["add", "local.txt"], primaryDir);
-    await runGit(["commit", "-m", "feat: local only"], primaryDir);
-    await runGit(["worktree", "add", linkedMainDir, "main"], primaryDir);
-
-    const result = await runScript(
-      ["--repo", primaryDir, "--execute", "--force-branches"],
-      rootDir,
-    );
-    const output = parseKeyValueOutput(result.stdout);
-
-    expect(result.code).toBe(0);
-    expect(output.STATUS).toBe("ok");
-    expect(await pathExists(linkedMainDir)).toBe(false);
-    expect(await runGit(["branch", "--show-current"], primaryDir)).toBe("main");
-    expect(await listBranches(primaryDir)).toEqual(["main"]);
-  });
-
-  it("recreates a missing local default branch from origin during execute", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const primaryDir = await createOriginRepo(rootDir);
-
-    await runGit(["checkout", "-b", "feature/already-merged"], primaryDir);
-    await runGit(["branch", "-D", "main"], primaryDir);
-
-    const result = await runScript(
-      ["--repo", primaryDir, "--execute"],
-      rootDir,
-    );
-    const output = parseKeyValueOutput(result.stdout);
-
-    expect(result.code).toBe(0);
-    expect(output.STATUS).toBe("ok");
-    expect(output.DEFAULT_BRANCH_AHEAD_COMMITS).toBe("0");
-    expect(await runGit(["branch", "--show-current"], primaryDir)).toBe("main");
-    expect(await listBranches(primaryDir)).toEqual(["main"]);
   });
 
   it("removes dirty linked worktrees only with the dirty-worktree force flag", async () => {
