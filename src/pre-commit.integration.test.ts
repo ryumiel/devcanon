@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify, stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -234,12 +235,20 @@ async function runHelperScriptFixture(input: {
   args: string[];
   trackedMarkdownFiles: string[];
   unformatted?: string;
+  discoverTracked?: boolean;
 }) {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), "am-markdown-helper-"));
   tempDirs.push(rootDir);
 
-  await initializeGitRepo(rootDir);
-  await stageFixtureFiles(rootDir, input.trackedMarkdownFiles, []);
+  await writeMarkdownFiles(rootDir, input.trackedMarkdownFiles);
+  if (input.discoverTracked) {
+    await execFileAsync("git", ["init", "--initial-branch=main"], {
+      cwd: rootDir,
+    });
+    await execFileAsync("git", ["add", "--", ...input.trackedMarkdownFiles], {
+      cwd: rootDir,
+    });
+  }
   if (input.unformatted) {
     await writeFile(path.join(rootDir, input.unformatted), "#  Unformatted\n");
   }
@@ -450,6 +459,7 @@ describe("pre-commit markdown scripts", () => {
     const formatResult = await runHelperScriptFixture({
       script: "scripts/format-tracked-markdown.mjs",
       args: ["--write"],
+      discoverTracked: true,
       trackedMarkdownFiles: ["docs/staged.md", "docs/unrelated.md"],
     });
 
@@ -462,6 +472,7 @@ describe("pre-commit markdown scripts", () => {
     const lintResult = await runHelperScriptFixture({
       script: "scripts/lint-tracked-markdown.mjs",
       args: [],
+      discoverTracked: true,
       trackedMarkdownFiles: ["docs/staged.md", "docs/unrelated.md"],
     });
 
@@ -472,61 +483,64 @@ describe("pre-commit markdown scripts", () => {
     ]);
   });
 
-  describe.each([
-    {
-      script: "scripts/format-tracked-markdown.mjs" as const,
-      toolArgs: ["--write"],
-    },
-    {
-      script: "scripts/lint-tracked-markdown.mjs" as const,
-      toolArgs: [],
-    },
-  ])("$script file selection", ({ script, toolArgs }) => {
-    const trackedMarkdownFiles = ["docs/a.md", "docs/b.md", "docs/c.md"];
-
-    it.each([
-      { kind: "positional", args: ["docs/c.md", "missing.md", "docs/a.md"] },
+  it("selects explicit paths or tracked fallback at the shared Markdown selector", async () => {
+    const rootDir = await mkdtemp(
+      path.join(os.tmpdir(), "am-markdown-selection-"),
+    );
+    tempDirs.push(rootDir);
+    const trackedFiles = ["docs/a.md", "docs/b.md", "docs/c.md"];
+    await writeMarkdownFiles(rootDir, trackedFiles);
+    await execFileAsync("git", ["init", "--initial-branch=main"], {
+      cwd: rootDir,
+    });
+    await execFileAsync("git", ["add", "--", ...trackedFiles], {
+      cwd: rootDir,
+    });
+    const cases = [
       {
-        kind: "separator",
-        args: ["docs/b.md", "--", "docs/c.md", "missing.md", "docs/a.md"],
+        args: ["--write", "docs/c.md", "missing.md", "docs/a.md"],
+        selected: ["docs/c.md", "docs/a.md"],
       },
-    ])("keeps $kind paths in argument order", async ({ args }) => {
-      const result = await runHelperScriptFixture({
-        script,
-        args: [...toolArgs, ...args],
-        trackedMarkdownFiles,
-      });
-
-      expect(result.status).toBe(0);
-      expect(result.reportedFiles).toEqual(["docs/c.md", "docs/a.md"]);
-    });
-
-    it("uses tracked Markdown after a bare separator", async () => {
-      const result = await runHelperScriptFixture({
-        script,
-        args: [...toolArgs, "docs/c.md", "--"],
-        trackedMarkdownFiles,
-      });
-
-      expect(result.status).toBe(0);
-      expect(result.reportedFiles).toEqual(trackedMarkdownFiles);
-    });
-
-    it.each([
-      { kind: "positional", args: ["missing.md"] },
-      { kind: "separator", args: ["--", "missing.md"] },
-    ])("skips the tool when all $kind paths are missing", async ({ args }) => {
-      const result = await runHelperScriptFixture({
-        script,
-        args,
-        trackedMarkdownFiles,
-      });
-
-      expect(result.status).toBe(0);
-      expect(result.stdout).toBe("");
-      expect(result.stderr).toBe("");
-    });
+      {
+        args: ["docs/b.md", "--", "docs/c.md", "missing.md", "docs/a.md"],
+        selected: ["docs/c.md", "docs/a.md"],
+      },
+      { args: ["docs/c.md", "--"], selected: trackedFiles },
+      { args: ["missing.md"], selected: [] },
+      { args: ["--", "missing.md"], selected: [] },
+    ];
+    // Invoke the shared selector once without starting either formatting tool.
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        "const { getRequestedMarkdownFiles } = await import(process.argv[1]); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(getRequestedMarkdownFiles)));",
+        pathToFileURL(path.join(repoRoot, "scripts/select-markdown-files.mjs"))
+          .href,
+        JSON.stringify(cases.map(({ args }) => args)),
+      ],
+      { cwd: rootDir },
+    );
+    expect(stderr).toBe("");
+    expect(JSON.parse(stdout)).toEqual(cases.map(({ selected }) => selected));
   });
+
+  it.each([
+    "scripts/format-tracked-markdown.mjs",
+    "scripts/lint-tracked-markdown.mjs",
+  ] as const)(
+    "%s exits quietly when no explicit paths exist",
+    async (script) => {
+      const result = await runHelperScriptFixture({
+        script,
+        args: ["--", "missing.md"],
+        trackedMarkdownFiles: ["docs/unrelated.md"],
+      });
+
+      expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+    },
+  );
 
   it("formatter still honors write mode", async () => {
     const result = await runHelperScriptFixture({
@@ -550,7 +564,7 @@ describe("pre-commit markdown scripts", () => {
     const unformatted = "docs/z-unformatted.md";
     const result = await runHelperScriptFixture({
       script: "scripts/format-tracked-markdown.mjs",
-      args: ["--check"],
+      args: ["--check", "--", ...earlierFiles, unformatted],
       trackedMarkdownFiles: [...earlierFiles, unformatted],
       unformatted,
     });

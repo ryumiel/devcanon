@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -59,63 +59,83 @@ function sourceAdapter(skill: string): string {
 }
 
 describe("source-immutability workflow adapters", () => {
-  it.each(adapterSkills)(
-    "%s forwards capture, verify, cleanup, arguments, and process output through the sibling runtime layout",
-    async (skill) => {
-      const cwd = await workspace();
-      const adapter = sourceAdapter(skill);
-      const handoff = `.ephemeral/${skill}.json`;
-      const captured = await execFileAsync(
+  it("dispatches one real capture, verify, and cleanup through the sibling runtime", async () => {
+    const cwd = await workspace();
+    const adapter = sourceAdapter("play-review");
+    const handoff = ".ephemeral/review.json";
+    const captured = await execFileAsync(
+      bashExecutable,
+      [adapter, "capture", "--handoff", handoff],
+      {
+        cwd,
+      },
+    );
+    expect(captured.stderr).toBe("");
+    expect(captured.stdout).toMatch(
+      /^\.ephemeral\/\.devcanon-source-immutability-[0-9a-f]{32}\.json\n$/u,
+    );
+    const baseline = captured.stdout.trim();
+    await writeFile(path.join(cwd, handoff), "payload\n");
+
+    await expect(
+      execFileAsync(
         bashExecutable,
-        [adapter, "capture", "--handoff", handoff],
-        {
-          cwd,
-        },
-      );
-      expect(captured.stderr).toBe("");
-      expect(captured.stdout).toMatch(
-        /^\.ephemeral\/\.devcanon-source-immutability-[0-9a-f]{32}\.json\n$/u,
-      );
-      const baseline = captured.stdout.trim();
-      await writeFile(path.join(cwd, handoff), "payload\n");
-
-      await expect(
-        execFileAsync(
-          bashExecutable,
-          [adapter, "verify", "--baseline", baseline, "--handoff", handoff],
-          { cwd },
-        ),
-      ).resolves.toMatchObject({ stdout: "unchanged\n", stderr: "" });
-      await expect(
-        execFileAsync(
-          bashExecutable,
-          [adapter, "cleanup", "--baseline", baseline, "--handoff", handoff],
-          { cwd },
-        ),
-      ).resolves.toMatchObject({ stdout: "cleaned\n", stderr: "" });
-    },
-  );
+        [adapter, "verify", "--baseline", baseline, "--handoff", handoff],
+        { cwd },
+      ),
+    ).resolves.toMatchObject({ stdout: "unchanged\n", stderr: "" });
+    await expect(
+      execFileAsync(
+        bashExecutable,
+        [adapter, "cleanup", "--baseline", baseline, "--handoff", handoff],
+        { cwd },
+      ),
+    ).resolves.toMatchObject({ stdout: "cleaned\n", stderr: "" });
+  });
 
   it.each(adapterSkills)(
-    "%s honors DEVCANON_RUNTIME_DIR and forwards failure stderr and exit code",
+    "%s forwards exact runtime arguments, stderr, and exit status without Git",
     async (skill) => {
-      const cwd = await workspace();
-      const bundle = await mkdtemp(
-        path.join(os.tmpdir(), "devcanon-runtime-override-"),
-      );
-      tempDirs.push(bundle);
-      const copiedRuntime = path.join(bundle, "devcanon-runtime");
-      await cp(runtimeSkill, copiedRuntime, { recursive: true });
-
+      const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-adapter-"));
+      tempDirs.push(cwd);
+      const runtime = path.join(cwd, "override runtime");
+      const scripts = path.join(runtime, "scripts");
+      const resolver = path.join(scripts, "devcanon-runtime.sh");
+      if (skill === "issue-priming-workflow") {
+        const typedRuntime = path.join(scripts, "runtime");
+        await mkdir(typedRuntime, { recursive: true });
+        await writeFile(
+          path.join(typedRuntime, "devcanon-runtime.mjs"),
+          'console.log(process.argv.slice(2).join("\\n")); console.error("runtime rejected fixture"); process.exitCode = 23;\n',
+        );
+      } else {
+        await mkdir(scripts, { recursive: true });
+        await writeFile(
+          resolver,
+          [
+            "#!/usr/bin/env bash",
+            'if [[ "$1" == resolve-entrypoint && "$2" == --from && "$4" == --entrypoint && "$5" == scripts/devcanon-runtime.sh ]]; then',
+            '  printf "%s\n" "$0"',
+            "  exit 0",
+            "fi",
+            'printf "%s\n" "$@"',
+            'printf "runtime rejected fixture\n" >&2',
+            "exit 23",
+            "",
+          ].join("\n"),
+        );
+        await chmod(resolver, 0o755);
+      }
+      const args = ["verify", "--baseline", ".ephemeral/a baseline.json"];
       await expect(
-        execFileAsync(bashExecutable, [sourceAdapter(skill), "verify"], {
+        execFileAsync(bashExecutable, [sourceAdapter(skill), ...args], {
           cwd,
-          env: { ...process.env, DEVCANON_RUNTIME_DIR: copiedRuntime },
+          env: { ...process.env, DEVCANON_RUNTIME_DIR: runtime },
         }),
       ).rejects.toMatchObject({
-        code: 1,
-        stdout: "",
-        stderr: "verify requires --baseline\n",
+        code: 23,
+        stdout: ["runtime", "source-immutability", ...args, ""].join("\n"),
+        stderr: "runtime rejected fixture\n",
       });
     },
   );

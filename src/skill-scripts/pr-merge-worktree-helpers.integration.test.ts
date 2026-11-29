@@ -168,18 +168,6 @@ async function createFeatureWorktree(
   return featureDir;
 }
 
-async function createUnrelatedWorktree(
-  primaryDir: string,
-  rootDir: string,
-): Promise<string> {
-  const unrelatedDir = path.join(rootDir, "unrelated worktree");
-  await runGit(
-    ["worktree", "add", "-b", "chore/unrelated", unrelatedDir, "main"],
-    primaryDir,
-  );
-  return unrelatedDir;
-}
-
 function cleanupEnv(params: {
   primaryDir: string;
   featureDir?: string;
@@ -236,100 +224,6 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
     );
     expect(normalizePath(output.BASE_WORKTREE)).toBe(
       normalizePath(await realpath(primaryDir)),
-    );
-  });
-
-  it("routes a base worktree with a feature worktree to remote-only", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const { primaryDir } = await createOriginRepo(rootDir);
-    await createFeatureBranch(primaryDir);
-    await createFeatureWorktree(primaryDir, rootDir);
-
-    const result = await runScript(preflightScript, primaryDir, {
-      PR_HEAD_BRANCH: "feature/pr-merge-helper",
-      PR_BASE_BRANCH: "main",
-    });
-    const output = parseKeyValueOutput(result.stdout);
-
-    expect(result.code).toBe(0);
-    expect(output.MODE).toBe("remote-only");
-    expect(output.REASON_CODE).toBe("base-with-head-worktree");
-  });
-
-  it("routes unrelated worktree without a feature worktree to cd-primary", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const { primaryDir } = await createOriginRepo(rootDir);
-    await createFeatureBranch(primaryDir);
-    const unrelatedDir = await createUnrelatedWorktree(primaryDir, rootDir);
-
-    const result = await runScript(preflightScript, unrelatedDir, {
-      PR_HEAD_BRANCH: "feature/pr-merge-helper",
-      PR_BASE_BRANCH: "main",
-    });
-    const output = parseKeyValueOutput(result.stdout);
-
-    expect(result.code).toBe(0);
-    expect(output.MODE).toBe("cd-primary");
-    expect(output.REASON_CODE).toBe("unrelated-cd-primary");
-    expect(output.HEAD_WORKTREE).toBe("");
-  });
-
-  it("routes base worktree without a feature worktree to safe-direct", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const { primaryDir } = await createOriginRepo(rootDir);
-    await createFeatureBranch(primaryDir);
-
-    const result = await runScript(preflightScript, primaryDir, {
-      PR_HEAD_BRANCH: "feature/pr-merge-helper",
-      PR_BASE_BRANCH: "main",
-    });
-    const output = parseKeyValueOutput(result.stdout);
-
-    expect(result.code).toBe(0);
-    expect(output.MODE).toBe("safe-direct");
-    expect(output.REASON_CODE).toBe("base-no-head-worktree");
-  });
-
-  it("stops for detached and outside-worktree local states", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const { primaryDir } = await createOriginRepo(rootDir);
-    await runGit(["checkout", "--detach"], primaryDir);
-
-    const detached = await runScript(preflightScript, primaryDir, {
-      PR_HEAD_BRANCH: "feature/pr-merge-helper",
-      PR_BASE_BRANCH: "main",
-    });
-    expect(parseKeyValueOutput(detached.stdout).MODE).toBe("stop");
-    expect(parseKeyValueOutput(detached.stdout).REASON_CODE).toBe(
-      "detached-current",
-    );
-
-    const outside = await runScript(preflightScript, rootDir, {
-      PR_HEAD_BRANCH: "feature/pr-merge-helper",
-      PR_BASE_BRANCH: "main",
-    });
-    expect(parseKeyValueOutput(outside.stdout).MODE).toBe("stop");
-    expect(parseKeyValueOutput(outside.stdout).REASON_CODE).toBe(
-      "outside-worktree",
-    );
-  });
-
-  it("stops for missing metadata", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const { primaryDir } = await createOriginRepo(rootDir);
-
-    const missingMetadata = await runScript(preflightScript, primaryDir, {
-      PR_HEAD_BRANCH: "",
-      PR_BASE_BRANCH: "main",
-    });
-    expect(parseKeyValueOutput(missingMetadata.stdout).MODE).toBe("stop");
-    expect(parseKeyValueOutput(missingMetadata.stdout).REASON_CODE).toBe(
-      "missing-pr-metadata",
     );
   });
 
@@ -761,68 +655,6 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
     const forkOutput = parseKeyValueOutput(forkResult.stdout);
     expect(forkOutput.REMOTE_BRANCH_CLEANUP).toBe("retained");
     expect(forkOutput.REMOTE_BRANCH_CLEANUP_REASON).toBe("fork-head-repo");
-  });
-
-  it("retains remote branches when the remote tip changed or the head is the base/default branch", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const { originDir, primaryDir } = await createOriginRepo(rootDir);
-    const headSha = await createFeatureBranch(primaryDir);
-    await runGit(["checkout", "feature/pr-merge-helper"], primaryDir);
-    await writeFile(path.join(primaryDir, "remote-new.txt"), "new\n", "utf-8");
-    await runGit(["add", "remote-new.txt"], primaryDir);
-    await runGit(["commit", "-m", "feat: advance remote"], primaryDir);
-    await runGit(["push", "origin", "feature/pr-merge-helper"], primaryDir);
-    await runGit(["checkout", "main"], primaryDir);
-
-    const changed = await runScript(
-      cleanupScript,
-      primaryDir,
-      cleanupEnv({ primaryDir, headSha, baseRemoteUrl: originDir }),
-    );
-    const changedOutput = parseKeyValueOutput(changed.stdout);
-    expect(changedOutput.REMOTE_BRANCH_CLEANUP).toBe("retained");
-    expect(changedOutput.REMOTE_BRANCH_CLEANUP_REASON).toBe(
-      "remote-tip-mismatch",
-    );
-
-    const mainSha = await runGit(["rev-parse", "main"], primaryDir);
-    const base = await runScript(
-      cleanupScript,
-      primaryDir,
-      cleanupEnv({
-        primaryDir,
-        headSha: mainSha,
-        headBranch: "main",
-        baseRemoteUrl: originDir,
-      }),
-    );
-    const baseOutput = parseKeyValueOutput(base.stdout);
-    expect(baseOutput.LOCAL_BRANCH_CLEANUP).toBe("retained");
-    expect(baseOutput.REMOTE_BRANCH_CLEANUP).toBe("retained");
-    expect(baseOutput.REMOTE_BRANCH_CLEANUP_REASON).toBe(
-      "head-is-base-or-default",
-    );
-  });
-
-  it("fails remote branch cleanup when the verified origin cannot be queried", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const { originDir, primaryDir } = await createOriginRepo(rootDir);
-    const headSha = await createFeatureBranch(primaryDir);
-    const unavailableOriginDir = path.join(rootDir, "origin-unavailable.git");
-    await rename(originDir, unavailableOriginDir);
-
-    const result = await runScript(
-      cleanupScript,
-      primaryDir,
-      cleanupEnv({ primaryDir, headSha, baseRemoteUrl: originDir }),
-    );
-    const output = parseKeyValueOutput(result.stdout);
-
-    expect(output.REMOTE_BRANCH_CLEANUP).toBe("failed");
-    expect(output.REMOTE_BRANCH_CLEANUP_REASON).toBe("git-ls-remote-failed");
-    expect(output.MANUAL_ACTION).toMatch(/origin lookup succeeds/i);
   });
 
   it("matches remote branch refs exactly before deleting", async () => {

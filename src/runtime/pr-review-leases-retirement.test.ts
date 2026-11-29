@@ -338,6 +338,12 @@ const {
   sha256File,
   makeGatedStatusWorkspace,
   setReadStatusEnv,
+  makeResultAuthorityWorkspace,
+  setHelperAuthorityEnv,
+  writeLeaseCommandState,
+  writeResultArtifact,
+  setAuditFailureEnv,
+  unsetEnv,
   makeTerminalAdvanceRefusalFixture,
   setTerminalAdvanceEnv,
   expectTerminalAdvanceUnchanged,
@@ -2144,6 +2150,249 @@ describe("pr-review lease terminal archival", () => {
       expect(
         entries.some((entry) => entry.includes("-archived-lease.json")),
       ).toBe(false);
+    } finally {
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("pr-review lease status and failure evidence", () => {
+  it("emits the exact status envelope without cleanup fields or lease mutation", async () => {
+    const workspace = await makeGatedStatusWorkspace("pr-review-status-");
+
+    try {
+      process.chdir(workspace.physicalPrimary);
+      setReadStatusEnv(workspace);
+      const before = await readFile(
+        path.join(workspace.primary, workspace.leaseFile),
+        "utf8",
+      );
+      const result = await runPrReviewLeasesCommand(["read-status"]);
+      const after = await readFile(
+        path.join(workspace.primary, workspace.leaseFile),
+        "utf8",
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(after).toBe(before);
+      const status = JSON.parse(result.stdout) as Record<string, unknown>;
+      expect(Object.keys(status)).toEqual([
+        "lease_state",
+        "worktree_path",
+        "worktree_digest",
+        "worktree_exists",
+        "worktree_registered",
+        "worktree_dirty",
+        "identity_match",
+        "result_file",
+        "result_sha256",
+        "result_validated_at",
+        "lease_updated_at",
+        "presentation_status",
+        "presented_at",
+      ]);
+      expect(status).toMatchObject({
+        lease_state: "gated",
+        worktree_path: workspace.physicalWorktree,
+        worktree_digest: workspace.worktreeDigest,
+        worktree_exists: true,
+        worktree_registered: true,
+        identity_match: true,
+        result_file: workspace.resultFile,
+        result_sha256: workspace.resultSha256,
+        result_validated_at: "2026-06-11T00:02:00Z",
+        lease_updated_at: "2026-06-11T00:02:00Z",
+        presentation_status: "preview-current",
+        presented_at: "2026-06-11T00:02:00Z",
+      });
+      expect(typeof status.worktree_dirty).toBe("boolean");
+      for (const forbidden of [
+        "can_remove",
+        "force_remove_allowed",
+        "refusal_reason",
+        "requires_confirmation",
+        "metadata_outcome",
+      ]) {
+        expect(status).not.toHaveProperty(forbidden);
+      }
+    } finally {
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("records post-gated preview-render failure without invalid recovery artifacts", async () => {
+    const {
+      tempRoot,
+      primary,
+      worktree,
+      physicalPrimary,
+      physicalWorktree,
+      reviewHead,
+      prReviewDir,
+      prReviewManifestHelperScript,
+      prReviewLeaseHelperScript,
+      playReviewHelper,
+    } = await makeResultAuthorityWorkspace("pr-review-preview-failure-");
+    const resultFile = `.ephemeral/pr-432-${reviewHead}-result.json`;
+
+    try {
+      process.chdir(physicalPrimary);
+      setLeaseCommandEnv(physicalPrimary, physicalWorktree);
+      setHelperAuthorityEnv({
+        prReviewDir,
+        prReviewManifestHelperScript,
+        prReviewLeaseHelperScript,
+        playReviewHelper,
+      });
+      const pathResult = await runPrReviewLeasesCommand(["derive-path"]);
+      expect(pathResult.exitCode).toBe(0);
+      const leaseFile = pathResult.stdout.trim();
+      process.env.LEASE_FILE = leaseFile;
+      await writeLeaseCommandState({
+        state: "created",
+        updatedAt: "2026-06-11T00:00:00Z",
+      });
+      await writeResultArtifact(
+        worktree,
+        physicalWorktree,
+        resultFile,
+        reviewHead,
+        "preview-current",
+      );
+      process.env.RESULT_FILE = resultFile;
+      await writeLeaseCommandState({
+        state: "reviewed",
+        updatedAt: "2026-06-11T00:01:00Z",
+      });
+      process.env.PRESENTED_AT = "2026-06-11T00:02:00Z";
+      process.env.PRESENTATION_STATUS = "preview-current";
+      await writeLeaseCommandState({
+        state: "gated",
+        updatedAt: "2026-06-11T00:02:00Z",
+      });
+      await rm(path.join(worktree, resultFile), { force: true });
+
+      unsetEnv("RESULT_FILE");
+      unsetEnv("PRESENTED_AT");
+      unsetEnv("PRESENTATION_STATUS");
+      process.env.EXPECTED_STATE = "gated";
+      process.env.FINISHED_AT = "2026-06-11T00:03:00Z";
+      process.env.FAILURE_PHASE = "preview-render";
+      process.env.FAILURE_REASON = "audit summary render failed";
+      process.env.FAILURE_RECOVERABILITY = "recoverable";
+      await writeLeaseCommandState({
+        state: "failed",
+        updatedAt: "2026-06-11T00:03:00Z",
+      });
+
+      const failed = await readLease(primary, leaseFile);
+      expect(failed).toMatchObject({
+        state: "failed",
+        artifacts: {
+          handoff_file: null,
+          result_file: null,
+          approved_review_file: null,
+          validated_payload_file: null,
+        },
+        validation: {
+          result_manifest: { status: null, validated_at: null, sha256: null },
+        },
+        presentation: { presented_at: null, status: null },
+        failure: {
+          phase: "preview-render",
+          reason: "audit summary render failed",
+          recoverability: "recoverable",
+        },
+      });
+      const validateResult = await runPrReviewLeasesCommand(["validate"]);
+      expect(validateResult.exitCode, validateResult.stderr).toBe(0);
+    } finally {
+      process.chdir(originalCwd);
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves valid failed recovery evidence without requiring failure timestamp freshness", async () => {
+    const workspace = await makeGatedStatusWorkspace(
+      "pr-review-repeated-failure-preserve-",
+    );
+    const approvedReviewFile = `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`;
+
+    try {
+      process.chdir(workspace.physicalPrimary);
+      setAuditFailureEnv(workspace, "2026-06-11T00:03:00Z");
+      process.env.FAILURE_PHASE = "github-post";
+      process.env.FAILURE_REASON = "GitHub API rejected review";
+      process.env.GITHUB_POST_ATTEMPTED = "true";
+      process.env.GITHUB_POST_RESULT = "failed";
+      process.env.APPROVED_REVIEW_FILE = approvedReviewFile;
+      await writeApprovedReviewArtifact(
+        workspace.worktree,
+        approvedReviewFile,
+        workspace.reviewHead,
+      );
+
+      let result = await runPrReviewLeasesCommand(["write"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      let failed = await readLease(workspace.primary, workspace.leaseFile);
+      expect(failed.updated_at).toBe("2026-06-11T00:03:00Z");
+      expect(failed.validation.result_manifest.validated_at).toBe(
+        "2026-06-11T00:02:00Z",
+      );
+      expect(failed.artifacts).toMatchObject({
+        result_file: workspace.resultFile,
+        approved_review_file: approvedReviewFile,
+      });
+
+      setLeaseCommandEnv(workspace.physicalPrimary, workspace.physicalWorktree);
+      setHelperAuthorityEnv({
+        prReviewDir: workspace.prReviewDir,
+        prReviewManifestHelperScript: workspace.prReviewManifestHelperScript,
+        prReviewLeaseHelperScript: workspace.prReviewLeaseHelperScript,
+        playReviewHelper: workspace.playReviewHelper,
+      });
+      process.env.LEASE_FILE = workspace.leaseFile;
+      process.env.STATE = "failed";
+      process.env.EXPECTED_STATE = "failed";
+      process.env.BASE_REF = "main";
+      process.env.HEAD_REF = "topic";
+      process.env.UPDATED_AT = "2026-06-11T00:04:00Z";
+      process.env.FINISHED_AT = "2026-06-11T00:04:00Z";
+      process.env.FAILURE_PHASE = "github-post";
+      process.env.FAILURE_REASON = "GitHub API rejected retry";
+      process.env.FAILURE_RECOVERABILITY = "recoverable";
+      process.env.GITHUB_POST_ATTEMPTED = "true";
+      process.env.GITHUB_POST_RESULT = "failed";
+
+      result = await runPrReviewLeasesCommand(["write"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      failed = await readLease(workspace.primary, workspace.leaseFile);
+      expect(failed).toMatchObject({
+        state: "failed",
+        updated_at: "2026-06-11T00:04:00Z",
+        artifacts: {
+          result_file: workspace.resultFile,
+          approved_review_file: approvedReviewFile,
+        },
+        validation: {
+          result_manifest: {
+            status: "valid",
+            validated_at: "2026-06-11T00:02:00Z",
+            sha256: workspace.resultSha256,
+          },
+        },
+        presentation: {
+          presented_at: "2026-06-11T00:02:00Z",
+          status: "preview-current",
+        },
+        failure: {
+          phase: "github-post",
+          reason: "GitHub API rejected retry",
+          recoverability: "recoverable",
+        },
+      });
     } finally {
       process.chdir(originalCwd);
       await rm(workspace.tempRoot, { recursive: true, force: true });

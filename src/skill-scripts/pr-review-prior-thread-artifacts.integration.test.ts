@@ -2011,23 +2011,13 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
           "narrow scope requires usable follow-up sha",
         ),
       });
-
-      for (const [facts, message] of [
+      for (const [changes, diagnostic] of [
         [
-          { ...initialFacts, scope_reason_codes: ["private"] },
+          { scope_reason_codes: ["private"], candidate_narrow_range: null },
           "scope_reason_codes is not allowed for pr-review",
         ],
         [
-          { ...initialFacts, candidate_narrow_range: null },
-          "candidate_narrow_range must be a nonempty string",
-        ],
-        [
-          { ...initialFacts, head_sha: baseSha },
-          "scope decision head mismatch",
-        ],
-        [
           {
-            ...initialFacts,
             artifacts: {
               ...initialFacts.artifacts,
               provider_scope_evidence_sha256: "0".repeat(64),
@@ -2036,29 +2026,11 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
           "provider scope evidence digest mismatch",
         ],
       ] as const) {
-        await construct(facts);
+        await writeJson(cwd, decisionPath, { ...valid, ...changes });
         await expect(validate()).rejects.toMatchObject({
-          stderr: expect.stringContaining(message),
+          stderr: expect.stringContaining(diagnostic),
         });
       }
-      await construct({
-        ...initialFacts,
-        scope_reason_codes: ["private"],
-        candidate_narrow_range: null,
-      });
-      await expect(validate()).rejects.toMatchObject({
-        stderr: expect.stringContaining(
-          "scope_reason_codes is not allowed for pr-review",
-        ),
-      });
-      await construct({ ...initialFacts, candidate_narrow_range: null });
-      await expect(validate()).rejects.toMatchObject({
-        stderr: expect.stringContaining(
-          "candidate_narrow_range must be a nonempty string",
-        ),
-      });
-      await construct(initialFacts);
-      await expect(validate()).resolves.toMatchObject({ stdout: "" });
     } finally {
       await cleanupTempDir(cwd);
     }

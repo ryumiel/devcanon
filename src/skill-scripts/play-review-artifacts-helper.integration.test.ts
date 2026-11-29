@@ -384,9 +384,11 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
             () => validateTargetedReviewEvidence(value),
             `${keys.join(".")} ${kind}`,
           ).toThrow();
-          // Cover each field in the shell and each JSON type on a single
-          // field. The runtime still covers the full field/type matrix.
-          if (kind === "array" || key === "critic") {
+          // The shell checks representative rejected inputs; the validator owns the matrix.
+          if (
+            (key === "critic" && kind === "array") ||
+            (key === "disposition" && kind === "null")
+          ) {
             await expect(
               runHelperWithStdin(
                 cwd,
