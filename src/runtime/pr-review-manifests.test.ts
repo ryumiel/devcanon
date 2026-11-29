@@ -1654,65 +1654,53 @@ describe("pr-review findings publication rebinder", () => {
     });
   });
 
-  it("publishes presentation-only edits through the public helper while retaining blocker evidence", async () => {
-    const workspace = await makeManifestWorkspace(
-      "pr-review-presentation-public-",
-    );
-    setSummaryEnv(workspace);
-    process.env.PLAY_REVIEW_HELPER = reviewArtifactsHelper;
-    process.chdir(workspace.worktree);
-    const original = JSON.parse(
-      await readFile(
-        path.join(workspace.worktree, workspace.findingsFile),
-        "utf8",
-      ),
-    );
-    for (const presentation_overrides of [
-      [
-        {
-          id: original.findings[0].id,
-          action: "reclassify",
-          severity: "Nit",
-          category: "Documentation",
-        },
-      ],
-      [{ id: original.findings[0].id, action: "drop" }],
-      [],
-    ]) {
-      const next = { ...original, presentation_overrides };
-      const outcome = await runManifestCommandWithStdin(
-        ["replace-findings"],
-        JSON.stringify(next),
+  it(
+    "publishes presentation-only edits through the public helper while retaining blocker evidence",
+    { timeout: 25_000 },
+    async () => {
+      const workspace = await makeManifestWorkspace(
+        "pr-review-presentation-public-",
       );
-      expect(outcome).toMatchObject({
-        exitCode: 0,
-        stdout: `${workspace.resultFile}\n`,
-      });
-      const stored = JSON.parse(
+      setSummaryEnv(workspace);
+      process.env.PLAY_REVIEW_HELPER = reviewArtifactsHelper;
+      process.chdir(workspace.worktree);
+      const original = JSON.parse(
         await readFile(
           path.join(workspace.worktree, workspace.findingsFile),
           "utf8",
         ),
       );
-      expect(stored).toEqual(next);
-      const preview = await commandHarness.run(
-        "bash",
-        [reviewArtifactsHelper, "render-review-preview"],
-        {
-          cwd: workspace.worktree,
-          env: {
-            ...process.env,
-            FINDINGS_FILE: workspace.findingsFile,
-            REVIEW_SURFACE: "pr-review",
-            REVIEW_BODY_FILE: workspace.reviewBodyFile,
+      for (const presentation_overrides of [
+        [
+          {
+            id: original.findings[0].id,
+            action: "reclassify",
+            severity: "Nit",
+            category: "Documentation",
           },
-        },
-      );
-      expect(preview.stdout).toContain("**Severity:** Blocking");
-      await expect(
-        commandHarness.run(
+        ],
+        [{ id: original.findings[0].id, action: "drop" }],
+        [],
+      ]) {
+        const next = { ...original, presentation_overrides };
+        const outcome = await runManifestCommandWithStdin(
+          ["replace-findings"],
+          JSON.stringify(next),
+        );
+        expect(outcome).toMatchObject({
+          exitCode: 0,
+          stdout: `${workspace.resultFile}\n`,
+        });
+        const stored = JSON.parse(
+          await readFile(
+            path.join(workspace.worktree, workspace.findingsFile),
+            "utf8",
+          ),
+        );
+        expect(stored).toEqual(next);
+        const preview = await commandHarness.run(
           "bash",
-          [reviewArtifactsHelper, "build-github-review-payload"],
+          [reviewArtifactsHelper, "render-review-preview"],
           {
             cwd: workspace.worktree,
             env: {
@@ -1720,13 +1708,29 @@ describe("pr-review findings publication rebinder", () => {
               FINDINGS_FILE: workspace.findingsFile,
               REVIEW_SURFACE: "pr-review",
               REVIEW_BODY_FILE: workspace.reviewBodyFile,
-              REVIEW_EVENT: "APPROVE",
             },
           },
-        ),
-      ).rejects.toThrow();
-    }
-  });
+        );
+        expect(preview.stdout).toContain("**Severity:** Blocking");
+        await expect(
+          commandHarness.run(
+            "bash",
+            [reviewArtifactsHelper, "build-github-review-payload"],
+            {
+              cwd: workspace.worktree,
+              env: {
+                ...process.env,
+                FINDINGS_FILE: workspace.findingsFile,
+                REVIEW_SURFACE: "pr-review",
+                REVIEW_BODY_FILE: workspace.reviewBodyFile,
+                REVIEW_EVENT: "APPROVE",
+              },
+            },
+          ),
+        ).rejects.toThrow();
+      }
+    },
+  );
 
   it.each(["raw-drop", "raw-reclassify", "unknown", "invalid-target"])(
     "rejects presentation edit %s before publication",

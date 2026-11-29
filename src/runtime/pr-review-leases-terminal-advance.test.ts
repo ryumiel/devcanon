@@ -365,7 +365,9 @@ describe("pr-review lease command validation", () => {
         `${newHead}:README.md`,
       ]);
       expect(currentRead).toBe(
-        await readFile(path.join(workspace.worktree, "README.md"), "utf8"),
+        (
+          await readFile(path.join(workspace.worktree, "README.md"), "utf8")
+        ).replaceAll("\r\n", "\n"),
       );
       expect(currentRead).toContain("next.txt records the next review marker");
       await expect(

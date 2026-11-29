@@ -63,6 +63,29 @@ async function fixture() {
 }
 
 describe("independent completed-session cleanup", () => {
+  it("retains a linked checkout that becomes dirty after status collection", async () => {
+    const { repo, detached } = await fixture();
+    const target = await detached("drift");
+    const driftFile = path.join(target, "drift.txt");
+    const status = cleanupGit.worktreeStatus;
+    const spy = vi
+      .spyOn(cleanupGit, "worktreeStatus")
+      .mockImplementationOnce(async (worktree) => {
+        expect(worktree).toBe(target);
+        const observed = await status(worktree);
+        await writeFile(driftFile, "dirty\n");
+        return observed;
+      });
+    try {
+      const result = await cleanup(["--repo", repo, "--execute"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toMatch(/dirty-worktree|became dirty/u);
+      await expect(readFile(driftFile, "utf8")).resolves.toBe("dirty\n");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("continues from the primary checkout after removing the selected linked repository", async () => {
     const { repo, detached } = await fixture();
     const selected = await detached("a-selected");
@@ -389,7 +412,11 @@ describe("independent completed-session cleanup", () => {
         SESSION_COMPLETED: "yes",
       }))
         vi.stubEnv(key, value);
-      const lease = `.ephemeral/pr-432-${createHash("sha256").update(target).digest("hex")}-lease.json`;
+      const comparableTarget =
+        process.platform === "win32"
+          ? target.replaceAll("\\", "/").toLowerCase()
+          : target;
+      const lease = `.ephemeral/pr-432-${createHash("sha256").update(comparableTarget).digest("hex")}-lease.json`;
       vi.stubEnv("LEASE_FILE", lease);
       if (kind === "invalid") {
         await mkdir(path.join(repo, ".ephemeral"));
@@ -402,7 +429,9 @@ describe("independent completed-session cleanup", () => {
       ]) {
         vi.stubEnv("RETAIN_SESSION_REASON", reason);
         const result = await review(["cleanup-worktree"]);
-        expect(result.stdout).toContain("REFUSAL_REASON=session-retained");
+        expect(result.stdout, result.stderr).toContain(
+          "REFUSAL_REASON=session-retained",
+        );
         expect(result.stdout).toContain(reason);
         expect(await canonicalPath(target)).not.toBeNull();
       }

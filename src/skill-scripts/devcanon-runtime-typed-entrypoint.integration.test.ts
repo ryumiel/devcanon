@@ -63,7 +63,13 @@ describe("devcanon-runtime typed entrypoint", () => {
           "--platform",
           "posix",
         ],
-        { cwd: path.join(tempDir, "unrelated") },
+        {
+          cwd: path.join(tempDir, "unrelated"),
+          env: {
+            ...process.env,
+            MSYS2_ARG_CONV_EXCL: "/tmp/../var/result.json",
+          },
+        },
       );
       expect(JSON.parse(stdout)).toMatchObject({
         normalized: "/var/result.json",

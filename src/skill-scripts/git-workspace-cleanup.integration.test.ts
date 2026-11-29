@@ -754,64 +754,69 @@ describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
     expect(await pathExists(path.join(primaryDir, "dirty.txt"))).toBe(true);
   });
 
-  it("aborts if a linked worktree becomes dirty after status collection without force approval", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const { primaryDir } = await createOriginRepo(rootDir);
-    const linkedDir = path.join(rootDir, "drift linked");
-    const envDir = path.join(rootDir, "env");
-    const { stdout: gitPathOutput } = await runCommand(
-      "sh",
-      ["-c", "command -v git"],
-      rootDir,
-    );
-    const gitPath = gitPathOutput.trim();
+  // Native recheck coverage lives in session-cleanup.test.ts. The shell shim
+  // used here can intercept Git only where native subprocesses execute shebangs.
+  it.skipIf(process.platform === "win32")(
+    "aborts if a linked worktree becomes dirty after status collection without force approval",
+    async () => {
+      const rootDir = await createTempDir();
+      tempDirs.push(rootDir);
+      const { primaryDir } = await createOriginRepo(rootDir);
+      const linkedDir = path.join(rootDir, "drift linked");
+      const envDir = path.join(rootDir, "env");
+      const { stdout: gitPathOutput } = await runCommand(
+        "sh",
+        ["-c", "command -v git"],
+        rootDir,
+      );
+      const gitPath = gitPathOutput.trim();
 
-    await runGit(
-      ["worktree", "add", "-b", "feature/drift", linkedDir],
-      primaryDir,
-    );
-    const canonicalLinkedDir = normalizeGitPath(await realpath(linkedDir));
-    await mkdir(envDir, { recursive: true });
-    const wrapperPath = path.join(envDir, "git");
-    await writeFile(
-      wrapperPath,
-      [
-        "#!/usr/bin/env bash",
-        `REAL_GIT=${JSON.stringify(normalizeGitPath(gitPath))}`,
-        `LINKED_DIR=${JSON.stringify(canonicalLinkedDir)}`,
-        `MARKER=${JSON.stringify(
-          normalizeGitPath(path.join(rootDir, "status-count")),
-        )}`,
-        'if [ "$#" -ge 4 ] && [ "$1" = "-C" ] && [ "$2" = "$LINKED_DIR" ] && { [ "$3" = "status" ] || { [ "$3" = "--no-optional-locks" ] && [ "$4" = "status" ]; }; }; then',
-        "  count=0",
-        '  [ -f "$MARKER" ] && count=$(cat "$MARKER")',
-        "  count=$((count + 1))",
-        '  printf "%s" "$count" > "$MARKER"',
-        '  if [ "$count" -ge 2 ]; then',
-        '    printf "dirty\\n" > "$LINKED_DIR/drift.txt"',
-        "  fi",
-        "fi",
-        'exec "$REAL_GIT" "$@"',
-        "",
-      ].join("\n"),
-      "utf-8",
-    );
-    await runCommand("chmod", ["+x", wrapperPath], rootDir);
+      await runGit(
+        ["worktree", "add", "-b", "feature/drift", linkedDir],
+        primaryDir,
+      );
+      const canonicalLinkedDir = normalizeGitPath(await realpath(linkedDir));
+      await mkdir(envDir, { recursive: true });
+      const wrapperPath = path.join(envDir, "git");
+      await writeFile(
+        wrapperPath,
+        [
+          "#!/usr/bin/env bash",
+          `REAL_GIT=${JSON.stringify(normalizeGitPath(gitPath))}`,
+          `LINKED_DIR=${JSON.stringify(canonicalLinkedDir)}`,
+          `MARKER=${JSON.stringify(
+            normalizeGitPath(path.join(rootDir, "status-count")),
+          )}`,
+          'if [ "$#" -ge 4 ] && [ "$1" = "-C" ] && [ "$2" = "$LINKED_DIR" ] && { [ "$3" = "status" ] || { [ "$3" = "--no-optional-locks" ] && [ "$4" = "status" ]; }; }; then',
+          "  count=0",
+          '  [ -f "$MARKER" ] && count=$(cat "$MARKER")',
+          "  count=$((count + 1))",
+          '  printf "%s" "$count" > "$MARKER"',
+          '  if [ "$count" -ge 2 ]; then',
+          '    printf "dirty\\n" > "$LINKED_DIR/drift.txt"',
+          "  fi",
+          "fi",
+          'exec "$REAL_GIT" "$@"',
+          "",
+        ].join("\n"),
+        "utf-8",
+      );
+      await runCommand("chmod", ["+x", wrapperPath], rootDir);
 
-    const result = await runScript(
-      ["--repo", primaryDir, "--execute"],
-      rootDir,
-      {
-        PATH: `${envDir}${path.delimiter}${process.env.PATH ?? ""}`,
-      },
-    );
-    const output = parseKeyValueOutput(result.stdout);
+      const result = await runScript(
+        ["--repo", primaryDir, "--execute"],
+        rootDir,
+        {
+          PATH: `${envDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        },
+      );
+      const output = parseKeyValueOutput(result.stdout);
 
-    expect(result.code).toBe(1);
-    expect(output.STATUS).toBe("blocked");
-    expect(result.stdout).toMatch(/dirty-worktree|became dirty/u);
-    expect(await pathExists(linkedDir)).toBe(true);
-    expect(await pathExists(path.join(linkedDir, "drift.txt"))).toBe(true);
-  });
+      expect(result.code).toBe(1);
+      expect(output.STATUS).toBe("blocked");
+      expect(result.stdout).toMatch(/dirty-worktree|became dirty/u);
+      expect(await pathExists(linkedDir)).toBe(true);
+      expect(await pathExists(path.join(linkedDir, "drift.txt"))).toBe(true);
+    },
+  );
 });

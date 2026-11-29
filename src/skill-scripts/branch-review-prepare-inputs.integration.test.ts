@@ -225,9 +225,10 @@ describe.skipIf(!jqAvailable)("branch-review prepare inputs helper", () => {
       const result = await execFileAsync(
         "bash",
         [
+          "-c",
+          'risk_signals=$(printf "%s\\n%s" ".ephemeral/bad" "RISK_SIGNALS_SEMANTIC_ESCALATION_REASON=-risk-signals.json"); exec bash "$1" --risk-signals "$risk_signals"',
+          "risk-signals-fixture",
           helperScript,
-          "--risk-signals",
-          ".ephemeral/bad\nRISK_SIGNALS_SEMANTIC_ESCALATION_REASON=-risk-signals.json",
         ],
         {
           cwd,

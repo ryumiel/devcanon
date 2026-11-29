@@ -127,7 +127,10 @@ async function materializeRawGithubCapture(
   );
   return runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
     HEAD_SHA: headSha,
-    PROVIDER_SCOPE_CAPTURE_FILE: path.relative(cwd, capturePath),
+    PROVIDER_SCOPE_CAPTURE_FILE: path
+      .relative(cwd, capturePath)
+      .split(path.sep)
+      .join("/"),
     PROVIDER_SCOPE_CAPTURE_TMP_FILE: path.join(scratch, "capture.json"),
     PROVIDER_SCOPE_CAPTURE_PR_FILE: prPath,
     PROVIDER_SCOPE_CAPTURE_FILES_FILE: filesPath,
@@ -146,7 +149,10 @@ async function runRawGithubCaptureMaterializer(
 ) {
   return runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
     HEAD_SHA: headSha,
-    PROVIDER_SCOPE_CAPTURE_FILE: path.relative(cwd, capturePath),
+    PROVIDER_SCOPE_CAPTURE_FILE: path
+      .relative(cwd, capturePath)
+      .split(path.sep)
+      .join("/"),
     PROVIDER_SCOPE_CAPTURE_TMP_FILE: captureTmpPath,
     PROVIDER_SCOPE_CAPTURE_PR_FILE: inputs.prPath,
     PROVIDER_SCOPE_CAPTURE_FILES_FILE: inputs.filesPath,
@@ -1132,7 +1138,10 @@ describe("provider-scope capture materializer guards", () => {
       await expect(
         runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
           HEAD_SHA: headSha,
-          PROVIDER_SCOPE_CAPTURE_FILE: path.relative(cwd, capturePath),
+          PROVIDER_SCOPE_CAPTURE_FILE: path
+            .relative(cwd, capturePath)
+            .split(path.sep)
+            .join("/"),
           PROVIDER_SCOPE_CAPTURE_TMP_FILE: path.join(scratch, temp),
           PROVIDER_SCOPE_CAPTURE_PR_FILE: inputs.prPath,
           PROVIDER_SCOPE_CAPTURE_FILES_FILE: inputs.filesPath,
@@ -1474,7 +1483,10 @@ describe("provider-scope capture materializer guards", () => {
         await expect(
           runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
             HEAD_SHA: headSha,
-            PROVIDER_SCOPE_CAPTURE_FILE: path.relative(cwd, capturePath),
+            PROVIDER_SCOPE_CAPTURE_FILE: path
+              .relative(cwd, capturePath)
+              .split(path.sep)
+              .join("/"),
             PROVIDER_SCOPE_CAPTURE_TMP_FILE: path.join(scratch, "capture.json"),
             PROVIDER_SCOPE_CAPTURE_PR_FILE: inputs.prPath,
             PROVIDER_SCOPE_CAPTURE_FILES_FILE: inputs.filesPath,
@@ -2522,6 +2534,9 @@ function serialPreparationRecoveryFixture(fourFileFamily = false) {
 }
 
 describe("pre-handoff preparation recovery", () => {
+  // These scenarios start several Bash, Git, and Node subprocesses per case.
+  const custodyTimeout = process.platform === "win32" ? 120_000 : 60_000;
+  const recoveryTimeout = process.platform === "win32" ? 90_000 : 30_000;
   describe.sequential("two-directory refusals", () => {
     const getFixture = serialPreparationRecoveryFixture();
     it.each([
@@ -2615,68 +2630,77 @@ describe("pre-handoff preparation recovery", () => {
       30_000,
     );
   });
-  it("recovers two distinct scope failures with exact history and retained custody", async () => {
-    const fixture = await makePreparationRecoveryFixture();
-    const {
-      cwd,
-      worktree,
-      dirs,
-      failures,
-      diagnostics,
-      handoffFile,
-      leaseHelper,
-      leaseFile,
-      bound,
-      firstFailedBytes,
-      failedBytes,
-      recovery,
-    } = fixture;
-    try {
-      const discovery = await runHelper(cwd, leaseHelper, "discover", recovery);
-      expect(JSON.parse(discovery.stdout).disposition).toBe("resume");
-      expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
+  it(
+    "recovers two distinct scope failures with exact history and retained custody",
+    async () => {
+      const fixture = await makePreparationRecoveryFixture();
+      const {
+        cwd,
+        worktree,
+        dirs,
+        failures,
+        diagnostics,
+        handoffFile,
+        leaseHelper,
+        leaseFile,
+        bound,
+        firstFailedBytes,
         failedBytes,
-      );
-      await runHelper(cwd, leaseHelper, "write", recovery);
-      const lease = JSON.parse(
-        await readFile(path.join(cwd, leaseFile), "utf8"),
-      );
-      expect(lease).toMatchObject({
-        state: "created",
-        created_at: "2026-06-11T00:00:00Z",
-        artifacts: { handoff_file: handoffFile, result_file: null },
-        preparation_failures: dirs.map((directory) => ({ directory })),
-      });
-      const archives = (await readdir(path.join(cwd, ".ephemeral"))).filter(
-        (name) => name.endsWith("-failed-archived-lease.json"),
-      );
-      expect(archives).toHaveLength(2);
-      const archivedBytes = await Promise.all(
-        archives.map((name) =>
-          readFile(path.join(cwd, ".ephemeral", name), "utf8"),
-        ),
-      );
-      expect(archivedBytes).toEqual(
-        expect.arrayContaining([firstFailedBytes, failedBytes]),
-      );
-      for (const [index, directory] of dirs.entries()) {
-        expect(
-          await readFile(
-            path.join(worktree, directory, "failed-scope.json"),
-            "utf8",
+        recovery,
+      } = fixture;
+      try {
+        const discovery = await runHelper(
+          cwd,
+          leaseHelper,
+          "discover",
+          recovery,
+        );
+        expect(JSON.parse(discovery.stdout).disposition).toBe("resume");
+        expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
+          failedBytes,
+        );
+        await runHelper(cwd, leaseHelper, "write", recovery);
+        const lease = JSON.parse(
+          await readFile(path.join(cwd, leaseFile), "utf8"),
+        );
+        expect(lease).toMatchObject({
+          state: "created",
+          created_at: "2026-06-11T00:00:00Z",
+          artifacts: { handoff_file: handoffFile, result_file: null },
+          preparation_failures: dirs.map((directory) => ({ directory })),
+        });
+        const archives = (await readdir(path.join(cwd, ".ephemeral"))).filter(
+          (name) => name.endsWith("-failed-archived-lease.json"),
+        );
+        expect(archives).toHaveLength(2);
+        const archivedBytes = await Promise.all(
+          archives.map((name) =>
+            readFile(path.join(cwd, ".ephemeral", name), "utf8"),
           ),
-        ).toBe(JSON.stringify(failures[index], null, 2));
-        expect(
-          await readFile(
-            path.join(worktree, directory, "validator.stderr"),
-            "utf8",
-          ),
-        ).toBe(diagnostics[index]);
+        );
+        expect(archivedBytes).toEqual(
+          expect.arrayContaining([firstFailedBytes, failedBytes]),
+        );
+        for (const [index, directory] of dirs.entries()) {
+          expect(
+            await readFile(
+              path.join(worktree, directory, "failed-scope.json"),
+              "utf8",
+            ),
+          ).toBe(JSON.stringify(failures[index], null, 2));
+          expect(
+            await readFile(
+              path.join(worktree, directory, "validator.stderr"),
+              "utf8",
+            ),
+          ).toBe(diagnostics[index]);
+        }
+      } finally {
+        await cleanupTempDir(cwd);
       }
-    } finally {
-      await cleanupTempDir(cwd);
-    }
-  }, 60_000);
+    },
+    custodyTimeout,
+  );
   it.each(["current-receipt", "guarded-snapshot"] as const)(
     "releases the enrolled failure family through the existing %s adapter",
     async (mode) => {
@@ -2797,96 +2821,105 @@ describe("pre-handoff preparation recovery", () => {
         await cleanupTempDir(cwd);
       }
     },
-    60_000,
+    custodyTimeout,
   );
-  it("retains custody through incomplete review, terminal state and cleanup", async () => {
-    const {
-      cwd,
-      worktree,
-      dirs,
-      diagnostics,
-      leaseHelper,
-      leaseFile,
-      bound,
-      recovery,
-    } = await makePreparationRecoveryFixture();
-    try {
-      await runHelper(cwd, leaseHelper, "write", recovery);
-      const lease = JSON.parse(
-        await readFile(path.join(cwd, leaseFile), "utf8"),
-      );
-      const recoveredBytes = await readFile(path.join(cwd, leaseFile), "utf8");
-      await writeFile(
-        path.join(worktree, dirs[0], "validator.stderr"),
-        "digest drift",
-      );
-      await expect(
-        runHelper(cwd, leaseHelper, "validate", bound),
-      ).rejects.toMatchObject({
-        code: 1,
-        stderr: expect.stringContaining("digest mismatch"),
-      });
-      expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
-        recoveredBytes,
-      );
-      await writeFile(
-        path.join(worktree, dirs[0], "validator.stderr"),
-        diagnostics[0] as string,
-      );
-      await runHelper(cwd, leaseHelper, "write", {
-        ...bound,
-        STATE: "failed",
-        EXPECTED_STATE: "created",
-        UPDATED_AT: "2026-06-11T00:03:00Z",
-        FINISHED_AT: "2026-06-11T00:03:00Z",
-        FAILURE_PHASE: "review",
-        FAILURE_REASON: "semantic review not complete",
-        FAILURE_RECOVERABILITY: "recoverable",
-      });
-      await expect(
-        runHelper(cwd, leaseHelper, "write", {
+  it(
+    "retains custody through incomplete review, terminal state and cleanup",
+    async () => {
+      const {
+        cwd,
+        worktree,
+        dirs,
+        diagnostics,
+        leaseHelper,
+        leaseFile,
+        bound,
+        recovery,
+      } = await makePreparationRecoveryFixture();
+      try {
+        await runHelper(cwd, leaseHelper, "write", recovery);
+        const lease = JSON.parse(
+          await readFile(path.join(cwd, leaseFile), "utf8"),
+        );
+        const recoveredBytes = await readFile(
+          path.join(cwd, leaseFile),
+          "utf8",
+        );
+        await writeFile(
+          path.join(worktree, dirs[0], "validator.stderr"),
+          "digest drift",
+        );
+        await expect(
+          runHelper(cwd, leaseHelper, "validate", bound),
+        ).rejects.toMatchObject({
+          code: 1,
+          stderr: expect.stringContaining("digest mismatch"),
+        });
+        expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
+          recoveredBytes,
+        );
+        await writeFile(
+          path.join(worktree, dirs[0], "validator.stderr"),
+          diagnostics[0] as string,
+        );
+        await runHelper(cwd, leaseHelper, "write", {
           ...bound,
-          STATE: "reviewed",
+          STATE: "failed",
+          EXPECTED_STATE: "created",
+          UPDATED_AT: "2026-06-11T00:03:00Z",
+          FINISHED_AT: "2026-06-11T00:03:00Z",
+          FAILURE_PHASE: "review",
+          FAILURE_REASON: "semantic review not complete",
+          FAILURE_RECOVERABILITY: "recoverable",
+        });
+        await expect(
+          runHelper(cwd, leaseHelper, "write", {
+            ...bound,
+            STATE: "reviewed",
+            EXPECTED_STATE: "failed",
+            UPDATED_AT: "2026-06-11T00:04:00Z",
+          }),
+        ).rejects.toMatchObject({ code: 1 });
+        await runHelper(cwd, leaseHelper, "write", {
+          ...bound,
+          STATE: "aborted",
           EXPECTED_STATE: "failed",
           UPDATED_AT: "2026-06-11T00:04:00Z",
-        }),
-      ).rejects.toMatchObject({ code: 1 });
-      await runHelper(cwd, leaseHelper, "write", {
-        ...bound,
-        STATE: "aborted",
-        EXPECTED_STATE: "failed",
-        UPDATED_AT: "2026-06-11T00:04:00Z",
-        FINISHED_AT: "2026-06-11T00:04:00Z",
-        TERMINAL_REASON: "user abandoned incomplete review",
-      });
-      const terminal = JSON.parse(
-        await readFile(path.join(cwd, leaseFile), "utf8"),
-      );
-      await expect(
-        runHelper(cwd, leaseHelper, "write", {
+          FINISHED_AT: "2026-06-11T00:04:00Z",
+          TERMINAL_REASON: "user abandoned incomplete review",
+        });
+        const terminal = JSON.parse(
+          await readFile(path.join(cwd, leaseFile), "utf8"),
+        );
+        await expect(
+          runHelper(cwd, leaseHelper, "write", {
+            ...bound,
+            STATE: "created",
+            EXPECTED_STATE: "aborted",
+            UPDATED_AT: "2026-06-11T00:05:00Z",
+          }),
+        ).rejects.toMatchObject({ code: 1 });
+        const { HEAD_SHA: _head, ...withoutHead } = bound;
+        const terminalDiscovery = JSON.parse(
+          (await runHelper(cwd, leaseHelper, "discover", withoutHead)).stdout,
+        );
+        expect(terminalDiscovery.active[0].classification).toBe("terminal");
+        expect(terminal.preparation_failures).toEqual(
+          lease.preparation_failures,
+        );
+        const cleanup = await runHelper(cwd, leaseHelper, "cleanup-worktree", {
           ...bound,
-          STATE: "created",
-          EXPECTED_STATE: "aborted",
-          UPDATED_AT: "2026-06-11T00:05:00Z",
-        }),
-      ).rejects.toMatchObject({ code: 1 });
-      const { HEAD_SHA: _head, ...withoutHead } = bound;
-      const terminalDiscovery = JSON.parse(
-        (await runHelper(cwd, leaseHelper, "discover", withoutHead)).stdout,
-      );
-      expect(terminalDiscovery.active[0].classification).toBe("terminal");
-      expect(terminal.preparation_failures).toEqual(lease.preparation_failures);
-      const cleanup = await runHelper(cwd, leaseHelper, "cleanup-worktree", {
-        ...bound,
-        ALLOW_POLICY_OVERRIDE: "yes",
-      });
-      expect(cleanup.stdout).toContain(
-        "REFUSAL_REASON=preparation-failure-history",
-      );
-    } finally {
-      await cleanupTempDir(cwd);
-    }
-  }, 60_000);
+          ALLOW_POLICY_OVERRIDE: "yes",
+        });
+        expect(cleanup.stdout).toContain(
+          "REFUSAL_REASON=preparation-failure-history",
+        );
+      } finally {
+        await cleanupTempDir(cwd);
+      }
+    },
+    custodyTimeout,
+  );
   it.each(["absolute", "primary-root-relative"])(
     "discovers and recovers through the public lease adapter without optional directory or manifest exports (%s)",
     async (identity) => {
@@ -2943,94 +2976,101 @@ describe("pre-handoff preparation recovery", () => {
         await cleanupTempDir(cwd);
       }
     },
-    30_000,
+    recoveryTimeout,
   );
 
-  it("recovers the exact four-file legacy family with explanatory note evolution", async () => {
-    const {
-      cwd,
-      worktree,
-      dirs,
-      leaseHelper,
-      leaseFile,
-      failedBytes,
-      recovery,
-      bound,
-    } = await makePreparationRecoveryFixture(true);
-    try {
-      const files = [
-        "failed-scope.json",
-        "validator.stderr",
-        "second-failed-scope.json",
-        "second-validator.stderr",
-      ];
-      const bytes = await Promise.all(
-        files.map((name) =>
-          readFile(path.join(worktree, dirs[0], name), "utf8"),
-        ),
-      );
-      const discovery = JSON.parse(
-        (await runHelper(cwd, leaseHelper, "discover", recovery)).stdout,
-      );
-      expect(discovery).toMatchObject({
-        disposition: "resume",
-        resume: { lease_file: leaseFile, worktree_path: worktree },
-      });
-      expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
+  it(
+    "recovers the exact four-file legacy family with explanatory note evolution",
+    async () => {
+      const {
+        cwd,
+        worktree,
+        dirs,
+        leaseHelper,
+        leaseFile,
         failedBytes,
-      );
-      await runHelper(cwd, leaseHelper, "write", recovery);
-      const recoveredBytes = await readFile(path.join(cwd, leaseFile), "utf8");
-      const lease = JSON.parse(recoveredBytes);
-      expect(lease).toMatchObject({
-        state: "created",
-        artifacts: { handoff_file: recovery.HANDOFF_FILE, result_file: null },
-        preparation_failures: [
-          {
-            directory: dirs[0],
-            scope_sha256: sha256(bytes[0] as string),
-            diagnostics_sha256: sha256(bytes[1] as string),
-            second_pair: {
-              scope_sha256: sha256(bytes[2] as string),
-              diagnostics_sha256: sha256(bytes[3] as string),
-            },
-          },
-        ],
-      });
-      expect(
-        await Promise.all(
+        recovery,
+        bound,
+      } = await makePreparationRecoveryFixture(true);
+      try {
+        const files = [
+          "failed-scope.json",
+          "validator.stderr",
+          "second-failed-scope.json",
+          "second-validator.stderr",
+        ];
+        const bytes = await Promise.all(
           files.map((name) =>
             readFile(path.join(worktree, dirs[0], name), "utf8"),
           ),
-        ),
-      ).toEqual(bytes);
-      const archives = (await readdir(path.join(cwd, ".ephemeral"))).filter(
-        (name) => name.endsWith("-failed-archived-lease.json"),
-      );
-      expect(
-        await Promise.all(
-          archives.map((name) =>
-            readFile(path.join(cwd, ".ephemeral", name), "utf8"),
+        );
+        const discovery = JSON.parse(
+          (await runHelper(cwd, leaseHelper, "discover", recovery)).stdout,
+        );
+        expect(discovery).toMatchObject({
+          disposition: "resume",
+          resume: { lease_file: leaseFile, worktree_path: worktree },
+        });
+        expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
+          failedBytes,
+        );
+        await runHelper(cwd, leaseHelper, "write", recovery);
+        const recoveredBytes = await readFile(
+          path.join(cwd, leaseFile),
+          "utf8",
+        );
+        const lease = JSON.parse(recoveredBytes);
+        expect(lease).toMatchObject({
+          state: "created",
+          artifacts: { handoff_file: recovery.HANDOFF_FILE, result_file: null },
+          preparation_failures: [
+            {
+              directory: dirs[0],
+              scope_sha256: sha256(bytes[0] as string),
+              diagnostics_sha256: sha256(bytes[1] as string),
+              second_pair: {
+                scope_sha256: sha256(bytes[2] as string),
+                diagnostics_sha256: sha256(bytes[3] as string),
+              },
+            },
+          ],
+        });
+        expect(
+          await Promise.all(
+            files.map((name) =>
+              readFile(path.join(worktree, dirs[0], name), "utf8"),
+            ),
           ),
-        ),
-      ).toContain(failedBytes);
-      await writeFile(
-        path.join(worktree, dirs[0], "second-validator.stderr"),
-        "second diagnostics drift",
-      );
-      await expect(
-        runHelper(cwd, leaseHelper, "validate", bound),
-      ).rejects.toMatchObject({
-        code: 1,
-        stderr: expect.stringContaining("digest mismatch"),
-      });
-      expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
-        recoveredBytes,
-      );
-    } finally {
-      await cleanupTempDir(cwd);
-    }
-  }, 30_000);
+        ).toEqual(bytes);
+        const archives = (await readdir(path.join(cwd, ".ephemeral"))).filter(
+          (name) => name.endsWith("-failed-archived-lease.json"),
+        );
+        expect(
+          await Promise.all(
+            archives.map((name) =>
+              readFile(path.join(cwd, ".ephemeral", name), "utf8"),
+            ),
+          ),
+        ).toContain(failedBytes);
+        await writeFile(
+          path.join(worktree, dirs[0], "second-validator.stderr"),
+          "second diagnostics drift",
+        );
+        await expect(
+          runHelper(cwd, leaseHelper, "validate", bound),
+        ).rejects.toMatchObject({
+          code: 1,
+          stderr: expect.stringContaining("digest mismatch"),
+        });
+        expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
+          recoveredBytes,
+        );
+      } finally {
+        await cleanupTempDir(cwd);
+      }
+    },
+    recoveryTimeout,
+  );
 
   describe.sequential("four-file refusals", () => {
     const getFixture = serialPreparationRecoveryFixture(true);

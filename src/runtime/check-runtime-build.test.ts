@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { runPackageManager } from "../__test-helpers__/npm-pack.js";
 
 const execFileAsync = promisify(execFile);
 const checker = path.resolve("scripts/check-runtime-build.mjs");
@@ -32,30 +33,28 @@ async function createIsolatedCheckout(): Promise<string> {
     await mkdir(path.dirname(destination), { recursive: true });
     await cp(path.join(repositoryRoot, sourcePath), destination);
   }
-  await cp(
-    path.join(repositoryRoot, "node_modules"),
-    path.join(checkout, "node_modules"),
-    {
-      recursive: true,
-      verbatimSymlinks: true,
-      mode: constants.COPYFILE_FICLONE,
-    },
-  );
-  return checkout;
-}
-
-async function runIsolatedRuntimeCheck(checkout: string) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), isolatedCheckTimeoutMs);
-  try {
-    return await execFileAsync("pnpm", ["run", "check:runtime"], {
-      cwd: checkout,
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timeout);
-    controller.abort();
+  if (process.platform === "win32") {
+    // A copied pnpm junction can still point to the original checkout.
+    await runPackageManager(
+      "pnpm",
+      ["install", "--offline", "--frozen-lockfile"],
+      {
+        cwd: checkout,
+        timeout: isolatedCheckTimeoutMs,
+      },
+    );
+  } else {
+    await cp(
+      path.join(repositoryRoot, "node_modules"),
+      path.join(checkout, "node_modules"),
+      {
+        recursive: true,
+        verbatimSymlinks: true,
+        mode: constants.COPYFILE_FICLONE,
+      },
+    );
   }
+  return checkout;
 }
 
 describe("runtime build checker", () => {
@@ -96,7 +95,9 @@ describe("runtime build checker", () => {
       stderr: "",
     });
     await expect(
-      readdir(path.resolve("skills/devcanon-runtime/scripts/runtime")),
+      readdir(path.resolve("skills/devcanon-runtime/scripts/runtime")).then(
+        (files) => files.sort(),
+      ),
     ).resolves.toEqual([
       "THIRD_PARTY_LICENSES",
       "devcanon-runtime.mjs",
@@ -123,15 +124,22 @@ describe("runtime build checker", () => {
         "skills/devcanon-runtime/scripts/runtime",
       );
       try {
-        await expect(runIsolatedRuntimeCheck(checkout)).resolves.toMatchObject({
-          stderr: "",
-        });
-        await expect(readdir(sourceProvider)).resolves.toEqual([
+        await expect(
+          runPackageManager("pnpm", ["run", "check:runtime"], {
+            cwd: checkout,
+            timeout: isolatedCheckTimeoutMs,
+          }),
+        ).resolves.toMatchObject({ stderr: "" });
+        await expect(
+          readdir(sourceProvider).then((files) => files.sort()),
+        ).resolves.toEqual([
           "THIRD_PARTY_LICENSES",
           "devcanon-runtime.mjs",
           "runtime-manifest.json",
         ]);
-        await expect(readdir(derivedRuntime)).resolves.toEqual([
+        await expect(
+          readdir(derivedRuntime).then((files) => files.sort()),
+        ).resolves.toEqual([
           "THIRD_PARTY_LICENSES",
           "devcanon-runtime.mjs",
           "runtime-manifest.json",
@@ -146,7 +154,10 @@ describe("runtime build checker", () => {
         const sentinel = '{"protected":true}\n';
         await writeFile(catalog, sentinel);
         await expect(
-          execFileAsync("pnpm", ["run", "dev", "validate"], { cwd: checkout }),
+          runPackageManager("pnpm", ["run", "dev", "validate"], {
+            cwd: checkout,
+            timeout: isolatedCheckTimeoutMs,
+          }),
         ).rejects.toMatchObject({
           stderr: expect.stringMatching(/invalid.*catalog/i),
         });
@@ -197,7 +208,7 @@ describe("runtime build checker", () => {
         await writeFile(runtimeCommand, incompatible, "utf8");
 
         await expect(
-          execFileAsync("pnpm", ["run", "prepack"], {
+          runPackageManager("pnpm", ["run", "prepack"], {
             cwd: checkout,
             timeout: isolatedCheckTimeoutMs,
           }),

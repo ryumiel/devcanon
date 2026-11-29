@@ -27,6 +27,15 @@ require_jq() {
   }
 }
 
+jq_bytes() {
+  # Native Windows jq can translate LF output. Older jq versions lack the flag.
+  if jq --binary --version >/dev/null 2>&1; then
+    jq --binary "$@"
+  else
+    jq "$@"
+  fi
+}
+
 require_repo_root() {
   local git_toplevel
   local physical_toplevel
@@ -368,7 +377,7 @@ publish_findings() {
     echo "failed to create UTF-8 validation file" >&2
     exit 1
   }
-  jq --raw-input --slurp --join-output '.' "$staging_file" \
+  jq_bytes --raw-input --slurp --join-output '.' "$staging_file" \
     > "$utf8_roundtrip_file" 2>/dev/null || {
     echo "findings input must be valid UTF-8" >&2
     exit 1
@@ -609,7 +618,7 @@ build_review_body() {
   if [ "${REVIEW_SURFACE:-}" = "pr-review" ]; then
     base_body="$(cat "$REVIEW_BODY_FILE")"
   fi
-  out_of_diff="$(project_findings all "$FINDINGS_FILE" | jq -r '
+  out_of_diff="$(project_findings all "$FINDINGS_FILE" | jq_bytes -r '
     map(select(.anchor == "out-of-diff") | .body)
     | if length == 0 then empty
       else "## Out-of-diff Findings\n\n" + join("\n\n")

@@ -10,7 +10,11 @@ const crossSpawn = createRequire(import.meta.url)("cross-spawn") as {
 export async function runPackageManager(
   command: "npm" | "pnpm",
   args: string[],
-  options: { cwd: string; env?: NodeJS.ProcessEnv },
+  options: {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    timeout?: number;
+  },
 ): Promise<{ stdout: string; stderr: string }> {
   if (process.platform !== "win32") {
     return promisify(execFile)(command, args, options);
@@ -22,8 +26,11 @@ export async function runPackageManager(
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(
-      `${command} ${args.join(" ")} failed:\n${result.stderr}\n${result.stdout}`,
+    throw Object.assign(
+      new Error(
+        `${command} ${args.join(" ")} failed:\n${result.stderr}\n${result.stdout}`,
+      ),
+      { stdout: result.stdout, stderr: result.stderr },
     );
   }
   return { stdout: result.stdout, stderr: result.stderr };

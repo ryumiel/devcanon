@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, writeSync } from "node:fs";
 import path from "node:path";
+import spawn from "cross-spawn";
 
 function getStagedFiles() {
   const output = execFileSync(
@@ -45,9 +46,8 @@ function writeCapturedOutput(result) {
   }
 }
 
-async function runScript(label, args, fileCount, verbose) {
+async function runScriptBatch(args) {
   const child = spawn("pnpm", ["run", ...args], {
-    shell: process.platform === "win32",
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -72,16 +72,39 @@ async function runScript(label, args, fileCount, verbose) {
       resolve(code ?? 1);
     });
   });
+  return { status, stdout, stderr, error };
+}
 
-  const prefix = status === 0 ? "OK" : "FAIL";
-  console.log(`${prefix} ${label} (${pluralize(fileCount, "staged file")})`);
-
-  if (error) {
-    console.error(error.message);
+function* markdownBatches(files) {
+  let batch = [];
+  let length = 0;
+  // Leave space in cmd.exe's limit for pnpm and cross-spawn shim escaping.
+  const budget = process.platform === "win32" ? 6000 : 24000;
+  for (const file of files) {
+    const argumentLength = file.length * 4 + 8;
+    if (batch.length > 0 && length + argumentLength > budget) {
+      yield batch;
+      batch = [];
+      length = 0;
+    }
+    batch.push(file);
+    length += argumentLength;
   }
+  if (batch.length > 0) yield batch;
+}
 
-  if (verbose || status !== 0 || error) {
-    writeCapturedOutput({ stdout, stderr });
+async function runScript(label, script, files, verbose) {
+  const batches = [];
+  for (const batch of markdownBatches(files)) {
+    batches.push(await runScriptBatch([script, "--", ...batch]));
+  }
+  const status = Math.max(0, ...batches.map((result) => result.status));
+  const prefix = status === 0 ? "OK" : "FAIL";
+  console.log(`${prefix} ${label} (${pluralize(files.length, "staged file")})`);
+
+  for (const result of batches) {
+    if (result.error) console.error(result.error.message);
+    if (verbose || result.status !== 0) writeCapturedOutput(result);
   }
 
   return status;
@@ -126,8 +149,8 @@ if (
   hasMarkdown &&
   (await runScript(
     "markdown format",
-    ["format:markdown:check", "--", ...stagedMarkdownFiles],
-    stagedMarkdownFiles.length,
+    "format:markdown:check",
+    stagedMarkdownFiles,
     verbose,
   )) !== 0
 ) {
@@ -138,8 +161,8 @@ if (
   hasMarkdown &&
   (await runScript(
     "markdown lint",
-    ["lint:markdown", "--", ...stagedMarkdownFiles],
-    stagedMarkdownFiles.length,
+    "lint:markdown",
+    stagedMarkdownFiles,
     verbose,
   )) !== 0
 ) {

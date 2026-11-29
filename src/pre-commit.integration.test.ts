@@ -166,8 +166,9 @@ async function stageFixtureFiles(
       `# changed ${path.basename(file)}\n`,
       "utf8",
     );
-    await execFileAsync("git", ["add", file], { cwd: rootDir });
   }
+  if (stagedFiles.length > 0)
+    await execFileAsync("git", ["add", "--", ...stagedFiles], { cwd: rootDir });
 }
 
 async function runCheckStagedFixture(
@@ -361,6 +362,24 @@ describe("pre-commit markdown scripts", () => {
       "docs/staged.md",
     ]);
     expect(result.invocations.flat()).not.toContain("docs/unrelated.md");
+  });
+
+  it("checks an oversized staged Markdown set in bounded batches", async () => {
+    const stagedFiles = Array.from(
+      { length: 90 },
+      (_, index) =>
+        `docs/${String(index).padStart(3, "0")}-${"a".repeat(100)}.md`,
+    );
+    const result = await runCheckStagedFixture({ stagedFiles });
+
+    expect(result.status, result.stderr).toBe(0);
+    for (const script of ["format:markdown:check", "lint:markdown"]) {
+      const batches = result.invocations.filter((args) => args[1] === script);
+      expect(batches.length).toBeGreaterThan(1);
+      expect(batches.flatMap((args) => args.slice(3))).toEqual(stagedFiles);
+    }
+    expect(result.stdout).toContain("OK markdown format (90 staged files)");
+    expect(result.stdout).toContain("OK markdown lint (90 staged files)");
   });
 
   it("formatter uses explicit file arguments instead of rediscovering tracked files", async () => {
