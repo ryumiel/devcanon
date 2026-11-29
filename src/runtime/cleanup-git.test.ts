@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { canCreateSymlinks } from "../__test-helpers__/fixtures.js";
 import {
@@ -564,46 +564,16 @@ describe("nested Git cleanup custody and removal", () => {
 });
 
 describe("raw squash equivalence", () => {
-  // CLEANUP-04, shared runtime proof: small patches lacked large-history coverage.
-  it.each(["single", "aggregate"])(
-    "recognizes squash delivery through %s history above the buffered limit",
-    async (kind) => {
-      const root = await mkdtemp(
-        path.join(os.tmpdir(), "devcanon-large-patch-"),
-      );
-      roots.push(root);
-      await initRepo(root);
-      await git(["checkout", "-b", "feature"], root);
-      await writeFile(path.join(root, "tracked.txt"), "small feature\n");
-      await git(["commit", "-am", "feature"], root);
-      await git(["checkout", "main"], root);
-      const count = kind === "single" ? 1 : 2;
-      const size = kind === "single" ? 11 : 6;
-      for (let index = 0; index < count; index++) {
-        await writeFile(
-          path.join(root, `unrelated-${index}`),
-          "unrelated text line\n".repeat(Math.ceil((size * 1024 * 1024) / 20)),
-        );
-        await git(["add", "."], root);
-        await git(["commit", "-m", "unrelated history"], root);
-      }
-      await git(["merge", "--squash", "feature"], root);
-      await git(["commit", "-m", "squash delivery"], root);
-      expect(await commitIsMerged(root, "feature", "main")).toBe(true);
-    },
-  );
-
-  // CLEANUP-04 shared proof owns complete producer/consumer termination, even after a match.
-  it.each(["producer", "consumer"])(
-    "rejects a failed %s after matching output and observes both child closes",
-    async (failure) => {
-      const root = await mkdtemp(
-        path.join(os.tmpdir(), "devcanon-failed-patch-"),
-      );
-      roots.push(root);
+  // CLEANUP-04 covers transfers above the old buffer limit and failures after a match.
+  it.each(["large history", "producer failure", "consumer failure"] as const)(
+    "handles %s during squash patch inspection",
+    async (scenario) => {
+      const root = path.resolve("patch-fixture");
       const patchId = "a".repeat(40);
       const ancestor = "b".repeat(40);
       const patch = "fixture patch bytes\n";
+      const historyChunk = Buffer.alloc(64 * 1024, 0x61);
+      const historyChunks = 192;
       function inspectionChild() {
         const child = Object.assign(new EventEmitter(), {
           stdin: new PassThrough(),
@@ -623,6 +593,7 @@ describe("raw squash equivalence", () => {
       }
       const children: ReturnType<typeof inspectionChild>[] = [];
       let deliveredMatches = 0;
+      let historyBytes = 0;
       let releaseSibling: (() => void) | undefined;
       const observation = new EventEmitter();
       const failureClosed = once(observation, "failed-close");
@@ -665,13 +636,18 @@ describe("raw squash equivalence", () => {
             const producer = children.at(-2);
             if (!producer) throw new Error("Missing patch producer");
             const second = children.length === 4;
+            const largeHistory = scenario === "large history" && second;
             let input = "";
             fixture.child.stdin.setEncoding("utf8");
             fixture.child.stdin.on("data", (chunk: string) => {
-              input += chunk;
+              if (largeHistory) historyBytes += Buffer.byteLength(chunk);
+              else input += chunk;
             });
             fixture.child.stdin.once("end", () => {
-              if (input !== patch) {
+              const inputMatches = largeHistory
+                ? historyBytes === historyChunks * historyChunk.length
+                : input === patch;
+              if (!inputMatches) {
                 observation.emit("error", new Error("Patch input differed"));
                 producer.close(0);
                 fixture.close(2);
@@ -680,13 +656,13 @@ describe("raw squash equivalence", () => {
               // Deliver the match synchronously before either close event.
               fixture.child.stdout.write(`${patchId} ${ancestor}\n`);
               deliveredMatches++;
-              if (!second) {
+              if (!second || largeHistory) {
                 producer.close(0);
                 fixture.close(0);
                 return;
               }
               const [failed, sibling] =
-                failure === "producer"
+                scenario === "producer failure"
                   ? [producer, fixture]
                   : [fixture, producer];
               releaseSibling = () => sibling.close(0);
@@ -706,7 +682,15 @@ describe("raw squash equivalence", () => {
             } else {
               expect(command).toEqual(["diff", ...flags, ancestor, "feature"]);
             }
-            fixture.child.stdout.end(patch);
+            if (scenario === "large history" && command?.[0] === "log") {
+              const chunks = Array.from(
+                { length: historyChunks },
+                () => historyChunk,
+              );
+              Readable.from(chunks).pipe(fixture.child.stdout);
+            } else {
+              fixture.child.stdout.end(patch);
+            }
           }
           return fixture.child as unknown as ReturnType<
             typeof childProcess.spawn
@@ -714,6 +698,14 @@ describe("raw squash equivalence", () => {
         });
       try {
         const outcome = commitIsMerged(root, "feature", "main");
+        if (scenario === "large history") {
+          await expect(outcome).resolves.toBe(true);
+          expect(historyBytes).toBe(historyChunks * historyChunk.length);
+          expect(children.map(({ child }) => child.exitCode)).toEqual([
+            0, 0, 0, 0,
+          ]);
+          return;
+        }
         let settled = false;
         const settlement = outcome.then(
           () => {
@@ -733,7 +725,7 @@ describe("raw squash equivalence", () => {
           "patch equivalence inspection failed",
         );
         expect(children.map(({ child }) => child.exitCode)).toEqual(
-          failure === "producer" ? [0, 0, 1, 0] : [0, 0, 0, 1],
+          scenario === "producer failure" ? [0, 0, 1, 0] : [0, 0, 0, 1],
         );
       } finally {
         spy.mockImplementation(
