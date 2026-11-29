@@ -474,88 +474,95 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
     }
   });
 
-  it.each(["natural", "missing-file", "out-of-diff"])(
-    "projects DOWNGRADE reclassification consistently for %s without granting APPROVE",
-    async (anchor) => {
-      const { cwd, reviewHeadSha, findingsFile, env } =
-        await makePayloadWorkspace();
-      try {
-        const value = currentReviewEnvelope(reviewHeadSha, [
-          sourceFinding({ critic: "DOWNGRADE", anchor }),
-        ]);
-        value.presentation_overrides = [
-          {
-            id: "F1",
+  it("projects DOWNGRADE overrides across anchors through the shell without granting APPROVE", async () => {
+    const { cwd, reviewHeadSha, findingsFile, env } =
+      await makePayloadWorkspace();
+    const anchors = ["natural", "missing-file", "out-of-diff"];
+    try {
+      const value = currentReviewEnvelope(
+        reviewHeadSha,
+        anchors.map((anchor) => sourceFinding({ critic: "DOWNGRADE", anchor })),
+        {
+          presentation_overrides: anchors.map((_, index) => ({
+            id: `F${index + 1}`,
             action: "reclassify",
             severity: "Blocking",
             category: "Documentation",
-          },
-        ];
-        await writeRawEnvelope(cwd, findingsFile, value);
-        const expected = buildApprovedReviewPayload({
-          headSha: reviewHeadSha,
-          reviewEvent: "COMMENT",
-          reviewBody: "Summary",
-          findings: value,
-        });
-        expect(
-          JSON.parse(
-            (
-              await runHelper(cwd, "build-github-review-payload", {
-                ...env,
-                REVIEW_EVENT: "COMMENT",
-              })
-            ).stdout,
-          ),
-        ).toEqual(expected);
-        expect(JSON.stringify(expected)).toContain(
-          "**Blocking | Documentation**",
+          })),
+        },
+      );
+      await writeRawEnvelope(cwd, findingsFile, value);
+      const expected = buildApprovedReviewPayload({
+        headSha: reviewHeadSha,
+        reviewEvent: "COMMENT",
+        reviewBody: "Summary",
+        findings: value,
+      });
+      const payload = await runHelper(cwd, "build-github-review-payload", {
+        ...env,
+        REVIEW_EVENT: "COMMENT",
+      });
+      const published = JSON.parse(payload.stdout) as {
+        body: string;
+        comments: Array<{ body: string }>;
+      };
+      expect(published).toEqual(expected);
+      expect(published.comments).toHaveLength(2);
+      const sectionTitle = "## Out-of-diff Findings\n\n";
+      const [, outOfDiffBody] = published.body.split(sectionTitle);
+      expect(outOfDiffBody).toContain("**Blocking | Documentation**");
+      const expectedBodies = [
+        ...published.comments.map(({ body }) => body),
+        outOfDiffBody,
+      ];
+      const preview = await runHelper(cwd, "render-review-preview", env);
+      const previewText = preview.stdout.replaceAll("\r\n", "\n");
+      const [, ...previewFindings] =
+        previewText.split(/^### Finding \d+\n\n/mu);
+      expect(previewFindings).toHaveLength(anchors.length);
+      anchors.forEach((anchor, index) => {
+        const entry = previewFindings[index];
+        expect(entry).toContain(`- **Anchor:** ${anchor}\n`);
+        expect(entry).toContain(
+          `#### Rendered Finding Body\n\n${expectedBodies[index].trimEnd()}\n`,
         );
-        expect(
-          (await runHelper(cwd, "render-review-preview", env)).stdout,
-        ).toContain("**Blocking | Documentation**");
-        expect(() =>
-          buildApprovedReviewPayload({
-            headSha: reviewHeadSha,
-            reviewEvent: "APPROVE",
-            reviewBody: "Summary",
-            findings: value,
-          }),
-        ).toThrow();
-        await expect(
-          runHelper(cwd, "build-github-review-payload", {
-            ...env,
-            REVIEW_EVENT: "APPROVE",
-          }),
-        ).rejects.toThrow();
-        const nits = (
-          await runHelper(cwd, "prepare-judgment-nits", {
-            ...env,
-            JUDGMENT_REQUIRED_FINDING_INDEXES: "0",
-          })
-        ).stdout.trim();
-        const projection = JSON.parse(
-          (
-            await runHelper(cwd, "project-nits", {
-              HEAD_SHA: reviewHeadSha,
-              NITS_FILE: nits,
-            })
-          ).stdout,
-        );
-        expect(projection[0].body).toContain("**Blocking | Documentation**");
-        const evidence = JSON.parse(
-          await readFile(path.join(cwd, nits), "utf8"),
-        );
-        expect(evidence.findings).toEqual(value.findings);
-        expect(evidence.verification).toEqual(value.verification);
-        expect(evidence.presentation_overrides).toEqual(
-          value.presentation_overrides,
-        );
-      } finally {
-        await cleanupTempDir(cwd);
-      }
-    },
-  );
+      });
+      expect(previewText).toContain(
+        `${sectionTitle}${outOfDiffBody.trimEnd()}\n`,
+      );
+      await expect(
+        runHelper(cwd, "build-github-review-payload", {
+          ...env,
+          REVIEW_EVENT: "APPROVE",
+        }),
+      ).rejects.toThrow();
+
+      const { stdout } = await runHelper(cwd, "prepare-judgment-nits", {
+        ...env,
+        JUDGMENT_REQUIRED_FINDING_INDEXES: "0,1,2",
+      });
+      const nits = stdout.trim();
+      const projected = await runHelper(cwd, "project-nits", {
+        HEAD_SHA: reviewHeadSha,
+        NITS_FILE: nits,
+      });
+      expect(JSON.parse(projected.stdout)).toMatchObject(
+        anchors.map((anchor, index) => ({
+          id: `F${index + 1}`,
+          anchor,
+          body: expect.stringContaining("**Blocking | Documentation**"),
+        })),
+      );
+      const evidence = JSON.parse(await readFile(path.join(cwd, nits), "utf8"));
+      expect(evidence.findings).toEqual(value.findings);
+      expect(evidence.verification).toEqual(value.verification);
+      expect(evidence.presentation_overrides).toEqual(
+        value.presentation_overrides,
+      );
+    } finally {
+      await cleanupTempDir(cwd);
+    }
+  });
 
   it("rejects malformed presentation overrides in both validators and retains failed verification after a drop", async () => {
     const { cwd, reviewHeadSha, findingsFile } =

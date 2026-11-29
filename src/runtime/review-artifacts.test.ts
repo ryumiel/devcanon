@@ -18,6 +18,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
+import {
+  captureGitEnv,
+  captureGitFixtures,
+  makeCaptureWorkspace,
+} from "../__test-helpers__/pr-review-capture-fixture.js";
 import { createReviewEnvelope } from "../__test-helpers__/review-evidence.js";
 import { parseGitNumstatZ } from "./git-diff-parser.js";
 import {
@@ -32,7 +37,39 @@ import {
   runPrReviewProviderScopeEvidenceCommand,
   runReviewArtifactsCommand,
   validateProviderScopeSnapshot,
+  validateTargetedReviewEvidence,
 } from "./review-artifacts.js";
+
+type AnalysisHelperOptions = { cwd?: string; env?: NodeJS.ProcessEnv };
+let runAnalysisHelper:
+  | ((
+      args: string[],
+      options?: AnalysisHelperOptions,
+    ) => Promise<{ stdout: string; stderr: string }>)
+  | undefined;
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const fixtureModule = new URL(
+    "../__test-helpers__/pr-review-capture-git.mjs",
+    import.meta.url,
+  ).href;
+  const { createGitFixtureProcesses } = await import(fixtureModule);
+  const fixture = createGitFixtureProcesses(actual);
+  const { promisify: promisifyFixture } = await import("node:util");
+  const execFixture = promisifyFixture(fixture.execFile);
+  const exec = Object.assign(fixture.execFile, {
+    [promisifyFixture.custom]: async (
+      file: string,
+      args: string[],
+      options?: AnalysisHelperOptions,
+    ) =>
+      runAnalysisHelper && file === "bash"
+        ? runAnalysisHelper(args, options)
+        : execFixture(file, args, options),
+  });
+  return { ...actual, ...fixture, execFile: exec };
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -3350,10 +3387,15 @@ describe("provider scope capture scratch subcommands", () => {
       );
     }
   });
-  it("produces and consumes a complete lease-free analysis with real scope validation", async () => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
+  it("produces and consumes a complete lease-free analysis with controlled Git and real artifact validation", async () => {
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const originalEnv = { ...process.env };
     try {
+      for (const [key, value] of Object.entries(captureGitEnv(cwd))) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      process.chdir(cwd);
       const range = `${baseSha}..${headSha}`;
       Object.assign(process.env, {
         REPOSITORY: "owner/repo",
@@ -3559,6 +3601,50 @@ describe("provider scope capture scratch subcommands", () => {
         "validate-family-binding",
       ]);
       expect(familyCheck.exitCode, familyCheck.stderr).toBe(0);
+      const helperCalls = new Set<string>();
+      runAnalysisHelper = async (args, options) => {
+        const command = args[1];
+        const env = options?.env;
+        expect(options?.cwd).toBe(cwd);
+        expect(env?.HEAD_SHA).toBe(headSha);
+        expect(env?.REVIEW_ANALYSIS_BINDING).toBe(
+          process.env.REVIEW_ANALYSIS_BINDING,
+        );
+        helperCalls.add(command);
+        if (command === "validate-scope-decision") {
+          expect(args).toEqual([
+            path.join(
+              originalCwd,
+              "skills/pr-review/scripts/prior-thread-artifacts.sh",
+            ),
+            command,
+          ]);
+          expect(env).toMatchObject({
+            BASE_REF: baseSha,
+            SCOPE_DECISION_FILE: scope,
+            PROVIDER_SCOPE_EVIDENCE_FILE: evidence,
+          });
+          expect(env?.PRIOR_THREADS_FILE).toBeUndefined();
+          const result = await runReviewArtifactsCommand(
+            providerScopeArgs(headSha, baseSha, evidence, scope),
+          );
+          if (result.exitCode !== 0) {
+            throw Object.assign(new Error(result.stderr), {
+              stderr: result.stderr,
+            });
+          }
+          return { stdout: result.stdout, stderr: result.stderr };
+        }
+        expect(command).toBe("validate-findings");
+        expect(args).toEqual([process.env.PLAY_REVIEW_HELPER, command]);
+        expect(env?.FINDINGS_FILE).toBe(findings);
+        const evidenceEnvelope = JSON.parse(
+          await readFile(path.join(cwd, findings), "utf8"),
+        );
+        expect(evidenceEnvelope.review_head_sha).toBe(headSha);
+        validateTargetedReviewEvidence(evidenceEnvelope);
+        return { stdout: "", stderr: "" };
+      };
       const { runPrReviewManifestsCommand } = await import(
         "./pr-review-manifests.js"
       );
@@ -3578,6 +3664,9 @@ describe("provider scope capture scratch subcommands", () => {
         "read-result-for-analysis",
       ]);
       expect(current.exitCode, current.stderr).toBe(0);
+      expect(helperCalls).toEqual(
+        new Set(["validate-scope-decision", "validate-findings"]),
+      );
       expect(JSON.parse(current.stdout)).toMatchObject({
         complete: true,
         verdict: "passing",
@@ -3593,8 +3682,10 @@ describe("provider scope capture scratch subcommands", () => {
         ),
       ).toBe(false);
     } finally {
+      runAnalysisHelper = undefined;
       process.chdir(originalCwd);
       process.env = originalEnv;
+      captureGitFixtures.delete(cwd);
       await cleanupTempDir(cwd);
     }
   }, 90_000);

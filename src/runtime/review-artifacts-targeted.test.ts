@@ -161,6 +161,50 @@ describe("targeted review evidence", () => {
     );
     expect(value.findings[0].severity).toBe("Blocking");
   });
+  it.each(["natural", "missing-file", "out-of-diff"])(
+    "routes reclassified DOWNGRADE %s feedback without permitting APPROVE",
+    (anchor) => {
+      const value = {
+        ...envelope(),
+        presentation_overrides: [
+          {
+            id: "F1",
+            action: "reclassify",
+            severity: "Blocking",
+            category: "Documentation",
+          },
+        ],
+      };
+      const claim = finding();
+      claim.assessment.selection = "disputed";
+      claim.assessment.verification = "completed";
+      value.findings.push({ ...claim, anchor, critic: "DOWNGRADE" });
+      value.verification = {
+        state: "completed",
+        reason: "Severity settled",
+        selected_ids: ["F1"],
+      };
+      const original = structuredClone(value);
+      const input = { headSha: head, reviewBody: "Summary", findings: value };
+      const payload = buildApprovedReviewPayload({
+        ...input,
+        reviewEvent: "COMMENT",
+      });
+      if (anchor === "out-of-diff") {
+        expect(payload.comments).toEqual([]);
+        expect(payload.body).toContain("**Blocking | Documentation**");
+      } else {
+        expect(payload.comments).toMatchObject([
+          { body: expect.stringContaining("**Blocking | Documentation**") },
+        ]);
+      }
+      expect(() =>
+        buildApprovedReviewPayload({ ...input, reviewEvent: "APPROVE" }),
+      ).toThrow("incomplete or blocking review cannot approve");
+      expect(value).toEqual(original);
+    },
+  );
+
   it("rejects malformed presentation evidence in v3", () => {
     const value = envelope();
     value.findings.push({ ...finding(), why: " ", body: "invented" });
