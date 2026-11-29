@@ -123,65 +123,86 @@ describe("PR merge cleanup reducer", () => {
   });
 
   it.each([
-    "dirty-or-untracked-submodule:/repo/feature/module",
-    "ignored-content:ignored/fixture.json",
-  ])("retains the worktree and branch on %s", (worktreeBlocker) => {
-    expect(reduceCleanup({ ...base, worktreeBlocker })).toMatchObject({
-      worktreeCleanup: "retained",
-      worktreeCleanupReason: worktreeBlocker,
-      localBranchCleanup: "retained",
-    });
-  });
-
-  it("refuses to remove a clean checkout registered to a different branch", async () => {
-    for (const [name, value] of Object.entries(commandEnv))
-      vi.stubEnv(name, value);
-    vi.mocked(cleanupGit.validateBranchName).mockResolvedValue(true);
-    vi.mocked(cleanupGit.requireCanonicalDirectory).mockResolvedValue(
-      base.primaryWorktreeReal,
-    );
-    vi.mocked(cleanupGit.canonicalPath).mockImplementation(
-      async (root) => root,
-    );
-    vi.mocked(cleanupGit.worktreeStatus).mockResolvedValue("");
-    vi.mocked(cleanupGit.collectWorktrees).mockResolvedValue(
-      [
-        { realPath: base.primaryWorktreeReal, branch: base.prBaseBranch },
-        { realPath: base.headWorktreeReal, branch: "feature/unrelated" },
-      ].map((entry) => ({
-        ...entry,
-        path: entry.realPath,
-        locked: false,
-        lockedReason: "",
-        prunable: false,
-      })),
-    );
-    vi.mocked(cleanupGit.showRefExists).mockResolvedValue(true);
-    vi.mocked(cleanupGit.revParse).mockResolvedValue(commandEnv.PR_HEAD_SHA);
-    vi.mocked(cleanupGit.inspectNestedRepositories).mockResolvedValue([]);
-    vi.mocked(cleanupGit.ignoredContentBlocker).mockResolvedValue("");
-    vi.mocked(cleanupGit.removeLinkedWorktree).mockResolvedValue(undefined);
-    vi.mocked(cleanupGit.git).mockResolvedValue({
-      exitCode: 0,
-      stdout: "",
-      stderr: "",
-    });
-    try {
-      const result = await runPrMergeWorktreeCommand(["cleanup"]);
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain(
-        "WORKTREE_CLEANUP_REASON=head-worktree-binding-mismatch",
+    {
+      branch: "feature/unrelated",
+      nested: [],
+      ignored: "",
+      reason: "head-worktree-binding-mismatch",
+    },
+    {
+      branch: base.prHeadBranch,
+      nested: [
+        {
+          path: "/repo/feature/module",
+          kind: "submodule" as const,
+          gitDir: "/repo/main/.git/worktrees/feature/modules/module",
+          commonDir: "/repo/main/.git/worktrees/feature/modules/module",
+          reason: "dirty-or-untracked-submodule",
+        },
+      ],
+      ignored: "",
+      reason: "dirty-or-untracked-submodule:/repo/feature/module",
+    },
+    {
+      branch: base.prHeadBranch,
+      nested: [],
+      ignored: "ignored-content:ignored/fixture.json",
+      reason: "ignored-content:ignored/fixture.json",
+    },
+  ])(
+    "retains the worktree and branch on $reason",
+    async ({ branch, nested, ignored, reason }) => {
+      for (const [name, value] of Object.entries(commandEnv))
+        vi.stubEnv(name, value);
+      vi.mocked(cleanupGit.validateBranchName).mockResolvedValue(true);
+      vi.mocked(cleanupGit.requireCanonicalDirectory).mockResolvedValue(
+        base.primaryWorktreeReal,
       );
-      expect(result.stdout).toContain("LOCAL_BRANCH_CLEANUP=retained");
-      expect(cleanupGit.removeLinkedWorktree).not.toHaveBeenCalled();
-      expect(
-        vi.mocked(cleanupGit.git).mock.calls.map(([args]) => args),
-      ).not.toContainEqual(["branch", "-D", base.prHeadBranch]);
-    } finally {
-      vi.restoreAllMocks();
-      vi.unstubAllEnvs();
-    }
-  });
+      vi.mocked(cleanupGit.canonicalPath).mockImplementation(
+        async (root) => root,
+      );
+      vi.mocked(cleanupGit.worktreeStatus).mockResolvedValue("");
+      vi.mocked(cleanupGit.collectWorktrees).mockResolvedValue(
+        [
+          { realPath: base.primaryWorktreeReal, branch: base.prBaseBranch },
+          { realPath: base.headWorktreeReal, branch },
+        ].map((entry) => ({
+          ...entry,
+          path: entry.realPath,
+          locked: false,
+          lockedReason: "",
+          prunable: false,
+        })),
+      );
+      vi.mocked(cleanupGit.showRefExists).mockResolvedValue(true);
+      vi.mocked(cleanupGit.revParse).mockResolvedValue(commandEnv.PR_HEAD_SHA);
+      vi.mocked(cleanupGit.inspectNestedRepositories).mockResolvedValue(nested);
+      vi.mocked(cleanupGit.ignoredContentBlocker).mockResolvedValue(ignored);
+      vi.mocked(cleanupGit.removeLinkedWorktree).mockResolvedValue(undefined);
+      vi.mocked(cleanupGit.git).mockResolvedValue({
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+      });
+      try {
+        const result = await runPrMergeWorktreeCommand(["cleanup"]);
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain("WORKTREE_CLEANUP=retained");
+        expect(result.stdout).toContain(`WORKTREE_CLEANUP_REASON=${reason}`);
+        expect(result.stdout).toContain("LOCAL_BRANCH_CLEANUP=retained");
+        expect(result.stdout).toContain(
+          `LOCAL_BRANCH_CLEANUP_REASON=${reason}`,
+        );
+        expect(cleanupGit.removeLinkedWorktree).not.toHaveBeenCalled();
+        expect(
+          vi.mocked(cleanupGit.git).mock.calls.map(([args]) => args),
+        ).not.toContainEqual(["branch", "-D", base.prHeadBranch]);
+      } finally {
+        vi.resetAllMocks();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("rejects a disposable path outside the worktree before inspecting Git", async () => {
     for (const [name, value] of Object.entries(commandEnv))
