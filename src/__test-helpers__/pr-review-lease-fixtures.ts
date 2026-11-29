@@ -1493,9 +1493,8 @@ export function createPrReviewLeaseFixtures() {
         ),
       ).toBe(validatedFile);
     }
-    // The successful-posting retirement test retains the complete command-driven
-    // enrollment/lifecycle proof. Other retirement cases need the same starting
-    // evidence, not another replay of those already-covered transitions.
+    // The lifecycle test exercises command-driven enrollment and posting.
+    // Retirement tests start with the evidence that lifecycle leaves behind.
     if (replayLifecycle) {
       expect(outcome).toBe("posted");
       await fsPromises.rm(

@@ -44,9 +44,18 @@ async function initRepo(directory: string) {
   await git(["commit", "-m", "initial"], directory);
 }
 
-async function fixture(nested = false) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-cleanup-"));
-  roots.push(root);
+async function fixture({
+  nested = false,
+  ownedRoot,
+  withOrigin = true,
+}: {
+  nested?: boolean;
+  ownedRoot?: string;
+  withOrigin?: boolean;
+} = {}) {
+  const root =
+    ownedRoot ?? (await mkdtemp(path.join(os.tmpdir(), "devcanon-cleanup-")));
+  if (ownedRoot === undefined) roots.push(root);
   const source = path.join(root, "submodule-source");
   await initRepo(source);
   if (nested) {
@@ -67,11 +76,13 @@ async function fixture(nested = false) {
   await writeFile(path.join(primary, ".gitignore"), "ignored/\n");
   await git(["add", "."], primary);
   await git(["commit", "-m", "module delivered"], primary);
-  const origin = path.join(root, "origin.git");
-  await git(["clone", "--bare", primary, origin], root);
-  await git(["remote", "add", "origin", origin], primary);
-  await git(["fetch", "origin"], primary);
-  await git(["branch", "--set-upstream-to=origin/main", "main"], primary);
+  if (withOrigin) {
+    const origin = path.join(root, "origin.git");
+    await git(["clone", "--bare", primary, origin], root);
+    await git(["remote", "add", "origin", origin], primary);
+    await git(["fetch", "origin"], primary);
+    await git(["branch", "--set-upstream-to=origin/main", "main"], primary);
+  }
   const linked = path.join(root, "linked");
   await git(["worktree", "add", "-b", "feature/delivered", linked], primary);
   await git(
@@ -86,6 +97,22 @@ async function fixture(nested = false) {
     linked,
   );
   return { root, primary, linked, source };
+}
+
+async function scopedCleanupEnv(primary: string, linked: string) {
+  return {
+    PR_STATE: "MERGED",
+    PR_HEAD_BRANCH: "feature/delivered",
+    PR_BASE_BRANCH: "main",
+    PR_HEAD_SHA: (await git(["rev-parse", "HEAD"], linked)).stdout.trim(),
+    PR_HEAD_REPO: "fork/repo",
+    PR_BASE_REPO: "base/repo",
+    PR_BASE_DEFAULT_BRANCH: "main",
+    PR_BASE_REMOTE_URL: "unused",
+    PRIMARY_WORKTREE: primary,
+    HEAD_WORKTREE: linked,
+    CURRENT_WORKTREE: primary,
+  };
 }
 
 describe("nested Git cleanup custody and removal", () => {
@@ -160,7 +187,7 @@ describe("nested Git cleanup custody and removal", () => {
   });
 
   it("removes recursive clean submodules and classifies each separately", async () => {
-    const { primary, linked } = await fixture(true);
+    const { primary, linked } = await fixture({ nested: true });
     const facts = await inspectNestedRepositories(linked);
     expect(facts.map((fact) => fact.reason)).toEqual([
       "clean-initialized-submodule",
@@ -435,60 +462,24 @@ describe("nested Git cleanup custody and removal", () => {
   );
 
   it("uses nested handling in scoped PR cleanup and leaves an unrelated active worktree", async () => {
-    const { root, primary, linked } = await fixture();
-    const unrelated = path.join(root, "active");
-    await git(["worktree", "add", "-b", "feature/active", unrelated], primary);
-    const head = (await git(["rev-parse", "HEAD"], linked)).stdout.trim();
+    const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-scoped-"));
     const previous = { ...process.env };
-    Object.assign(process.env, {
-      PR_STATE: "MERGED",
-      PR_HEAD_BRANCH: "feature/delivered",
-      PR_BASE_BRANCH: "main",
-      PR_HEAD_SHA: head,
-      PR_HEAD_REPO: "fork/repo",
-      PR_BASE_REPO: "base/repo",
-      PR_BASE_DEFAULT_BRANCH: "main",
-      PR_BASE_REMOTE_URL: "unused",
-      PRIMARY_WORKTREE: primary,
-      HEAD_WORKTREE: linked,
-      CURRENT_WORKTREE: primary,
-    });
     try {
-      process.env.HEAD_WORKTREE = unrelated;
-      const mismatched = await runPrMergeWorktreeCommand(["cleanup"]);
-      expect(mismatched.stdout).toContain("WORKTREE_CLEANUP=retained");
-      expect(mismatched.stdout).toContain(
-        "WORKTREE_CLEANUP_REASON=head-worktree-binding-mismatch",
+      const { primary, linked } = await fixture({
+        ownedRoot: root,
+        withOrigin: false,
+      });
+      const unrelated = path.join(root, "active");
+      await git(
+        ["worktree", "add", "-b", "feature/active", unrelated],
+        primary,
       );
-      expect(await canonicalPath(unrelated)).not.toBeNull();
-      process.env.HEAD_WORKTREE = linked;
-      const artifact = path.join(linked, "module", "local-artifact.txt");
-      await writeFile(artifact, "preserve me\n");
-      const dirtyNested = await runPrMergeWorktreeCommand(["cleanup"]);
-      expect(dirtyNested.stdout).toContain(
-        `WORKTREE_CLEANUP_REASON=dirty-or-untracked-submodule:${path.join((await canonicalPath(linked)) ?? linked, "module")}`,
-      );
-      expect(dirtyNested.stdout).toContain("LOCAL_BRANCH_CLEANUP=retained");
-      expect(await readFile(artifact, "utf8")).toBe("preserve me\n");
-      await rm(artifact);
+      Object.assign(process.env, await scopedCleanupEnv(primary, linked));
       await mkdir(path.join(linked, "ignored"));
       await writeFile(
         path.join(linked, "ignored", "fixture.json"),
         "generated",
       );
-      const ignored = await runPrMergeWorktreeCommand(["cleanup"]);
-      expect(ignored.stdout).toContain("WORKTREE_CLEANUP=retained");
-      expect(ignored.stdout).toContain(
-        "WORKTREE_CLEANUP_REASON=ignored-content:ignored/fixture.json",
-      );
-      expect(ignored.stderr).not.toContain("git worktree remove failed");
-      const invalid = await runPrMergeWorktreeCommand([
-        "cleanup",
-        "--disposable-file",
-        "../outside",
-      ]);
-      expect(invalid.exitCode).toBe(2);
-      expect(await canonicalPath(linked)).not.toBeNull();
       const result = await runPrMergeWorktreeCommand([
         "cleanup",
         "--disposable-file",
@@ -504,6 +495,7 @@ describe("nested Git cleanup custody and removal", () => {
       ).toBe("feature/active");
     } finally {
       process.env = previous;
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
