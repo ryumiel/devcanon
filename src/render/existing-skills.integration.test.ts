@@ -369,7 +369,7 @@ describe("shipped skill rendering", () => {
                 .map(
                   async (file) =>
                     [
-                      `${skill}/${file}`,
+                      `${skill}/${file.split(path.sep).join("/")}`,
                       await readFile(path.join(root, file), "utf8"),
                     ] as const,
                 ),

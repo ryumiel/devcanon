@@ -88,6 +88,7 @@ describe("PR-review shared handoff validation", () => {
         reviewHeadSha: workspace.headSha,
       });
     } finally {
+      process.chdir(originalCwd);
       await rm(workspace.root, { recursive: true, force: true });
     }
   });
@@ -172,6 +173,7 @@ describe("PR-review shared handoff validation", () => {
         ),
       ).rejects.toThrow(error);
     } finally {
+      process.chdir(originalCwd);
       await rm(workspace.root, { recursive: true, force: true });
     }
   });

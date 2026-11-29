@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupTempDir, createTempDir } from "../__test-helpers__/fixtures.js";
+import { runPackageManager } from "../__test-helpers__/npm-pack.js";
 import { produceProvider, verifySourceProvider } from "./producer.js";
 import { sha256, verifyProvider } from "./provider.js";
 
@@ -203,7 +204,7 @@ async function packInstalledPackageProvider(): Promise<{
     ),
   });
   await mkdir(archives);
-  await execFileAsync(
+  await runPackageManager(
     "npm",
     ["pack", "--ignore-scripts", "--pack-destination", archives],
     { cwd: workspace },
@@ -212,7 +213,7 @@ async function packInstalledPackageProvider(): Promise<{
     entry.endsWith(".tgz"),
   );
   if (archive === undefined)
-    throw new Error("pnpm pack did not produce a tarball");
+    throw new Error("npm pack did not produce a tarball");
   await mkdir(installedPackage);
   await execFileAsync("tar", [
     "-xzf",

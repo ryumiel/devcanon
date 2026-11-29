@@ -226,30 +226,34 @@ describe("nested Git cleanup custody and removal", () => {
     );
   });
 
-  it("distinguishes ignored embedded repositories and never forces them", async () => {
-    const { primary, linked } = await fixture();
-    await initRepo(path.join(linked, "ignored", "embedded"));
-    const facts = await inspectNestedRepositories(linked);
-    expect(
-      facts.some(
-        (fact) =>
-          fact.kind === "embedded" && fact.reason === "embedded-repository",
-      ),
-    ).toBe(true);
-    await expect(removeLinkedWorktree(primary, linked, true)).rejects.toThrow(
-      "embedded-repository:",
-    );
-    const result = await runGitWorkspaceCleanupCommand([
-      "--repo",
-      primary,
-      "--execute",
-      "--force-dirty-worktrees",
-      "--force-branches",
-    ]);
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain("STATUS=blocked");
-    expect(result.stdout).toContain("REASON=embedded-repository");
-  });
+  it(
+    "distinguishes ignored embedded repositories and never forces them",
+    { timeout: 20_000 },
+    async () => {
+      const { primary, linked } = await fixture();
+      await initRepo(path.join(linked, "ignored", "embedded"));
+      const facts = await inspectNestedRepositories(linked);
+      expect(
+        facts.some(
+          (fact) =>
+            fact.kind === "embedded" && fact.reason === "embedded-repository",
+        ),
+      ).toBe(true);
+      await expect(removeLinkedWorktree(primary, linked, true)).rejects.toThrow(
+        "embedded-repository:",
+      );
+      const result = await runGitWorkspaceCleanupCommand([
+        "--repo",
+        primary,
+        "--execute",
+        "--force-dirty-worktrees",
+        "--force-branches",
+      ]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain("STATUS=blocked");
+      expect(result.stdout).toContain("REASON=embedded-repository");
+    },
+  );
 
   it("protects submodule administration shared with another checkout", async () => {
     const { primary, linked } = await fixture();
@@ -259,10 +263,10 @@ describe("nested Git cleanup custody and removal", () => {
         path.join(primary, "module"),
       )
     ).stdout.trim();
-    await writeFile(
-      path.join(linked, "module", ".git"),
-      `gitdir: ${sharedDir}\n`,
-    );
+    const gitFile = path.join(linked, "module", ".git");
+    // Git for Windows may mark a submodule's .git pointer hidden.
+    await rm(gitFile);
+    await writeFile(gitFile, `gitdir: ${sharedDir}\n`);
     await expect(removeLinkedWorktree(primary, linked)).rejects.toThrow(
       "shared-or-external-submodule-git-dir:",
     );

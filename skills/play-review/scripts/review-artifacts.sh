@@ -27,6 +27,15 @@ require_jq() {
   }
 }
 
+jq_bytes() {
+  # Native Windows jq can translate LF output. Older jq versions lack the flag.
+  if jq --binary --version >/dev/null 2>&1; then
+    jq --binary "$@"
+  else
+    jq "$@"
+  fi
+}
+
 require_repo_root() {
   local git_toplevel
   local physical_toplevel
@@ -368,7 +377,7 @@ publish_findings() {
     echo "failed to create UTF-8 validation file" >&2
     exit 1
   }
-  jq --raw-input --slurp --join-output '.' "$staging_file" \
+  jq_bytes --raw-input --slurp --join-output '.' "$staging_file" \
     > "$utf8_roundtrip_file" 2>/dev/null || {
     echo "findings input must be valid UTF-8" >&2
     exit 1
@@ -560,7 +569,7 @@ render_entry() {
   category="$(jq -r '.category' <<<"$entry_json")"
   critic="$(jq -r 'if .critic != null then .critic elif .assessment.verification == "not-required" then "(not required — unverified)" elif .severity == "Nit" then "(not recorded)" else "(unverified — critic unavailable)" end' <<<"$entry_json")"
   anchor="$(jq -r '.anchor' <<<"$entry_json")"
-  body="$(jq -r 'if .critic == "DOWNGRADE" then "**Nit | " + .category + "** — " + .why + "\n\n**Recommendation:** " + .recommendation else .body end' <<<"$entry_json")"
+  body="$(jq_bytes -r 'if .critic == "DOWNGRADE" then "**Nit | " + .category + "** — " + .why + "\n\n**Recommendation:** " + .recommendation else .body end' <<<"$entry_json")"
   if [ "${REVIEW_SURFACE:-}" = "pr-review" ] && [ "$anchor" = "missing-file" ]; then
     body="$(printf 'Missing-file finding (no natural anchor — see body):\n\n%s' "$body")"
   fi
@@ -584,7 +593,7 @@ render_entry() {
   override="$(jq -c --arg id "$(jq -r .id <<<"$entry_json")" '.presentation_overrides[]? | select(.id == $id)' "$FINDINGS_FILE")"
   if [ -n "$override" ]; then
     printf -- '- **Presentation override:** %s (raw evidence and approval gates unchanged)\n' "$override"
-    body="$(project_findings all "$FINDINGS_FILE" | jq -r --arg id "$(jq -r .id <<<"$entry_json")" '[.[] | select(.id == $id) | .body][0] // "Omitted from publication; retained evidence above remains authoritative."')"
+    body="$(project_findings all "$FINDINGS_FILE" | jq_bytes -r --arg id "$(jq -r .id <<<"$entry_json")" '[.[] | select(.id == $id) | .body][0] // "Omitted from publication; retained evidence above remains authoritative."')"
     if [ "${REVIEW_SURFACE:-}" = "pr-review" ] && [ "$anchor" = "missing-file" ] && [ "$(jq -r .action <<<"$override")" != "drop" ]; then
       body="$(printf 'Missing-file finding (no natural anchor — see body):\n\n%s' "$body")"
     fi
@@ -609,7 +618,7 @@ build_review_body() {
   if [ "${REVIEW_SURFACE:-}" = "pr-review" ]; then
     base_body="$(cat "$REVIEW_BODY_FILE")"
   fi
-  out_of_diff="$(project_findings all "$FINDINGS_FILE" | jq -r '
+  out_of_diff="$(project_findings all "$FINDINGS_FILE" | jq_bytes -r '
     map(select(.anchor == "out-of-diff") | .body)
     | if length == 0 then empty
       else "## Out-of-diff Findings\n\n" + join("\n\n")

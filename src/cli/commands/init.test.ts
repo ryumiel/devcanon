@@ -149,9 +149,17 @@ describe("initAction", () => {
     await initAction({ runtimeSourceDir: packageRuntime }, provider);
 
     expect(
-      await readdir(
-        path.join(tempDir, "skills", "devcanon-runtime", "scripts", "runtime"),
-      ),
+      (
+        await readdir(
+          path.join(
+            tempDir,
+            "skills",
+            "devcanon-runtime",
+            "scripts",
+            "runtime",
+          ),
+        )
+      ).sort(),
     ).toEqual([
       "THIRD_PARTY_LICENSES",
       "devcanon-runtime.mjs",

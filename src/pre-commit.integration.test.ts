@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import {
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -166,8 +167,9 @@ async function stageFixtureFiles(
       `# changed ${path.basename(file)}\n`,
       "utf8",
     );
-    await execFileAsync("git", ["add", file], { cwd: rootDir });
   }
+  if (stagedFiles.length > 0)
+    await execFileAsync("git", ["add", "--", ...stagedFiles], { cwd: rootDir });
 }
 
 async function runCheckStagedFixture(
@@ -183,10 +185,26 @@ async function runCheckStagedFixture(
   await writeFile(invocationLogPath, "[]\n", "utf8");
   await stageFixtureFiles(rootDir, trackedMarkdownFiles, options.stagedFiles);
   const shimDir = await createPnpmShim(rootDir, invocationLogPath);
+  const scriptsDir = path.join(rootDir, "scripts");
+  const runner = "run-pre-commit-checks.mjs";
+  await mkdir(scriptsDir);
+  await cp(
+    path.join(repoRoot, "scripts", runner),
+    path.join(scriptsDir, runner),
+  );
+  for (const [file, script] of [
+    ["format-tracked-markdown.mjs", "format:markdown:check"],
+    ["lint-tracked-markdown.mjs", "lint:markdown"],
+  ]) {
+    await writeFile(
+      path.join(scriptsDir, file),
+      `process.argv.splice(2, 0, "run", ${JSON.stringify(script)});\nawait import("../bin/pnpm-shim.cjs");\n`,
+    );
+  }
 
   const result = await runExecResult(
-    "node",
-    [path.join(repoRoot, "scripts", "run-pre-commit-checks.mjs")],
+    process.execPath,
+    [path.join(scriptsDir, runner)],
     rootDir,
     {
       ...process.env,
@@ -361,6 +379,45 @@ describe("pre-commit markdown scripts", () => {
       "docs/staged.md",
     ]);
     expect(result.invocations.flat()).not.toContain("docs/unrelated.md");
+  });
+
+  it("checks an oversized staged Markdown set in bounded batches", async () => {
+    const stagedFiles = Array.from(
+      { length: 120 },
+      (_, index) =>
+        `docs/${String(index).padStart(3, "0")}-${"a".repeat(100)}.md`,
+    );
+    const result = await runCheckStagedFixture({ stagedFiles });
+
+    expect(result.status, result.stderr).toBe(0);
+    for (const script of ["format:markdown:check", "lint:markdown"]) {
+      const batches = result.invocations.filter((args) => args[1] === script);
+      expect(batches.length).toBeGreaterThan(1);
+      expect(batches.flatMap((args) => args.slice(3))).toEqual(stagedFiles);
+    }
+    expect(result.stdout).toContain("OK markdown format (120 staged files)");
+    expect(result.stdout).toContain("OK markdown lint (120 staged files)");
+  });
+
+  it("checks a staged Markdown path containing literal percent signs and spaces", async () => {
+    const rootDir = await mkdtemp(
+      path.join(os.tmpdir(), "am-pre-commit-path-"),
+    );
+    tempDirs.push(rootDir);
+    const file = "docs/%OS% spaced.md";
+    await initializeGitRepo(rootDir);
+    await stageFixtureFiles(rootDir, [file], []);
+    await writeFile(path.join(rootDir, file), "#  Unformatted\n");
+    await execFileAsync("git", ["add", "--", file], { cwd: rootDir });
+
+    const result = await runExecResult(
+      process.execPath,
+      [path.join(repoRoot, "scripts", "run-pre-commit-checks.mjs")],
+      rootDir,
+    );
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("FAIL markdown format (1 staged file)");
+    expect(result.stderr).toContain("%OS% spaced.md");
   });
 
   it("formatter uses explicit file arguments instead of rediscovering tracked files", async () => {

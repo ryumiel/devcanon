@@ -7,15 +7,11 @@ import path from "node:path";
 function getStagedFiles() {
   const output = execFileSync(
     "git",
-    ["diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+    ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
     { encoding: "utf8" },
-  ).trim();
+  );
 
-  if (!output) {
-    return [];
-  }
-
-  return output.split("\n").filter(Boolean);
+  return output.split("\0").filter(Boolean);
 }
 
 function hasCaseMismatch(filePath) {
@@ -45,11 +41,14 @@ function writeCapturedOutput(result) {
   }
 }
 
-async function runScript(label, args, fileCount, verbose) {
-  const child = spawn("pnpm", ["run", ...args], {
-    shell: process.platform === "win32",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+async function runScriptBatch(script, files) {
+  const child = spawn(
+    process.execPath,
+    [path.join(import.meta.dirname, script), "--", ...files],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
 
   let stdout = "";
   let stderr = "";
@@ -72,16 +71,39 @@ async function runScript(label, args, fileCount, verbose) {
       resolve(code ?? 1);
     });
   });
+  return { status, stdout, stderr, error };
+}
 
-  const prefix = status === 0 ? "OK" : "FAIL";
-  console.log(`${prefix} ${label} (${pluralize(fileCount, "staged file")})`);
-
-  if (error) {
-    console.error(error.message);
+function* markdownBatches(files) {
+  let batch = [];
+  let length = 0;
+  // Leave room for Node's executable path and Windows argument quoting.
+  const budget = 24_000;
+  for (const file of files) {
+    const argumentLength = file.length * 2 + 3;
+    if (batch.length > 0 && length + argumentLength > budget) {
+      yield batch;
+      batch = [];
+      length = 0;
+    }
+    batch.push(file);
+    length += argumentLength;
   }
+  if (batch.length > 0) yield batch;
+}
 
-  if (verbose || status !== 0 || error) {
-    writeCapturedOutput({ stdout, stderr });
+async function runScript(label, script, files, verbose) {
+  const batches = [];
+  for (const batch of markdownBatches(files)) {
+    batches.push(await runScriptBatch(script, batch));
+  }
+  const status = Math.max(0, ...batches.map((result) => result.status));
+  const prefix = status === 0 ? "OK" : "FAIL";
+  console.log(`${prefix} ${label} (${pluralize(files.length, "staged file")})`);
+
+  for (const result of batches) {
+    if (result.error) console.error(result.error.message);
+    if (verbose || result.status !== 0) writeCapturedOutput(result);
   }
 
   return status;
@@ -126,8 +148,8 @@ if (
   hasMarkdown &&
   (await runScript(
     "markdown format",
-    ["format:markdown:check", "--", ...stagedMarkdownFiles],
-    stagedMarkdownFiles.length,
+    "format-tracked-markdown.mjs",
+    stagedMarkdownFiles,
     verbose,
   )) !== 0
 ) {
@@ -138,8 +160,8 @@ if (
   hasMarkdown &&
   (await runScript(
     "markdown lint",
-    ["lint:markdown", "--", ...stagedMarkdownFiles],
-    stagedMarkdownFiles.length,
+    "lint-tracked-markdown.mjs",
+    stagedMarkdownFiles,
     verbose,
   )) !== 0
 ) {

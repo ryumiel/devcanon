@@ -55,10 +55,6 @@ async function runGit(args: string[], cwd: string): Promise<string> {
   return runCommand("git", args, cwd);
 }
 
-async function runBashPwdP(cwd: string): Promise<string> {
-  return runCommand("bash", ["-lc", "pwd -P"], cwd);
-}
-
 function normalizeFsPath(value: string): string {
   const normalized = path.normalize(value).replaceAll("\\", "/");
   if (process.platform !== "win32") return normalized;
@@ -758,8 +754,8 @@ describe(
       );
 
       const submodulePath = path.join(parentDir, "nested");
-      const expectedSubmodulePath = await runBashPwdP(submodulePath);
-      const expectedParentPath = await runBashPwdP(parentDir);
+      const expectedSubmodulePath = await realpath(submodulePath);
+      const expectedParentPath = await realpath(parentDir);
       const result = await runSetup(helperScript, submodulePath, {
         BRANCH_NAME: "feat/from-submodule",
         WORKTREE_LEAF: "from-submodule",
