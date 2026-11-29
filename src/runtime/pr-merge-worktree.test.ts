@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { reduceCleanup, reducePreflight } from "./pr-merge-worktree.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  reduceCleanup,
+  reducePreflight,
+  runPrMergeWorktreeCommand,
+} from "./pr-merge-worktree.js";
 
 describe("PR merge worktree preflight reducer", () => {
   const base = {
@@ -99,6 +103,45 @@ describe("PR merge cleanup reducer", () => {
       localBranchCleanup: "retained",
       localBranchCleanupReason: "dirty-or-untracked-head-worktree",
     });
+  });
+
+  it.each([
+    "head-worktree-binding-mismatch",
+    "dirty-or-untracked-submodule:/repo/feature/module",
+    "ignored-content:ignored/fixture.json",
+  ])("retains the worktree and branch on %s", (worktreeBlocker) => {
+    expect(reduceCleanup({ ...base, worktreeBlocker })).toMatchObject({
+      worktreeCleanup: "retained",
+      worktreeCleanupReason: worktreeBlocker,
+      localBranchCleanup: "retained",
+    });
+  });
+
+  it("rejects a disposable path outside the worktree before inspecting Git", async () => {
+    const env = {
+      PR_STATE: base.prState,
+      PR_HEAD_BRANCH: base.prHeadBranch,
+      PR_HEAD_SHA: "a".repeat(40),
+      PR_BASE_BRANCH: base.prBaseBranch,
+      PR_BASE_DEFAULT_BRANCH: base.prBaseDefaultBranch,
+      PR_HEAD_REPO: base.prHeadRepo,
+      PR_BASE_REPO: base.prBaseRepo,
+      PR_BASE_REMOTE_URL: "unused",
+      PRIMARY_WORKTREE: base.primaryWorktreeReal,
+      HEAD_WORKTREE: base.headWorktreeReal,
+    };
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    try {
+      const result = await runPrMergeWorktreeCommand([
+        "cleanup",
+        "--disposable-file",
+        "../outside",
+      ]);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain("must be a safe relative directory");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("retains local branches while recorded head worktrees are locked", () => {

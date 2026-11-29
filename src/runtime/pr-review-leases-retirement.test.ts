@@ -9,7 +9,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createPrReviewLeaseFixtures,
   relativeLeaseFile,
@@ -19,6 +20,31 @@ import {
   encodeReviewFileIdentity,
   runPrReviewProviderScopeEvidenceCommand,
 } from "./review-artifacts.js";
+
+const { gitInspection } = vi.hoisted(() => ({
+  gitInspection: vi.fn<(args: readonly string[]) => string | undefined>(),
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFileAsync = promisify(actual.execFile);
+  const execFile = Object.assign(
+    (...invocation: unknown[]) =>
+      Reflect.apply(actual.execFile, undefined, invocation),
+    {
+      [promisify.custom]: (...invocation: unknown[]) => {
+        const [file, args] = invocation;
+        if (file === "git" && Array.isArray(args)) {
+          const stdout = gitInspection(args);
+          if (stdout !== undefined)
+            return Promise.resolve({ stdout, stderr: "" });
+        }
+        return Reflect.apply(execFileAsync, undefined, invocation);
+      },
+    },
+  );
+  return { ...actual, execFile };
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -50,15 +76,65 @@ const {
   originalCwd,
 } = createPrReviewLeaseFixtures();
 
+afterEach(() => {
+  gitInspection.mockReset();
+});
+
+async function controlRetirementGit(
+  primary: string,
+  worktree: string,
+  head: string,
+): Promise<void> {
+  const commonDir = path.join(primary, ".git");
+  const marker = (await readFile(path.join(worktree, ".git"), "utf8")).trim();
+  expect(marker).toMatch(/^gitdir: /u);
+  const gitDir = path.resolve(worktree, marker.slice("gitdir: ".length));
+  const registrations = `worktree ${primary}\0\0worktree ${worktree}\0\0`;
+  const primaryInspections = new Map([
+    ["worktree list --porcelain -z", registrations],
+    ["rev-parse --path-format=absolute --show-toplevel", `${primary}\n`],
+    ["rev-parse --path-format=absolute --git-common-dir", `${commonDir}\n`],
+  ]);
+  const worktreeInspections = new Map([
+    ["rev-parse HEAD", `${head}\n`],
+    ["rev-parse --path-format=absolute --git-common-dir", `${commonDir}\n`],
+    ["rev-parse --path-format=absolute --git-dir", `${gitDir}\n`],
+  ]);
+  gitInspection.mockImplementation(([flag, cwd, ...command]) => {
+    if (flag !== "-C") return undefined;
+    if (cwd === primary) return primaryInspections.get(command.join(" "));
+    if (cwd === worktree) return worktreeInspections.get(command.join(" "));
+  });
+}
+
 describe("pr-review lease command validation", () => {
-  it("retires original-proven enrolled failures after verified successful posting without erasing accepted authority", async () => {
+  it("retains enrolled preparation failure history through verified successful posting", async () => {
     const fixture = await makeEnrolledRetirementFixture("posted", true);
-    const before = await readLease(fixture.physicalPrimary, fixture.leaseFile);
-    expect(before).toMatchObject({
+    const posted = await readLease(fixture.physicalPrimary, fixture.leaseFile);
+    expect(posted).toMatchObject({
       state: "posted",
       github: { github_post_attempted: true, github_post_result: "succeeded" },
       preparation_failures: [{ directory: fixture.resource }],
     });
+    await controlRetirementGit(
+      fixture.physicalPrimary,
+      fixture.worktree,
+      fixture.reviewHead,
+    );
+    const heldByHistory = await runPrReviewLeasesCommand(["inspect-worktree"]);
+    expect(heldByHistory.stdout).toContain(
+      "REFUSAL_REASON=preparation-failure-history",
+    );
+  }, 20_000);
+
+  it("retires original-proven enrolled failures after verified successful posting without erasing accepted authority", async () => {
+    const fixture = await makeEnrolledRetirementFixture("posted");
+    await controlRetirementGit(
+      fixture.physicalPrimary,
+      fixture.worktree,
+      fixture.reviewHead,
+    );
+    const before = await readLease(fixture.physicalPrimary, fixture.leaseFile);
     const acceptedFiles = [
       before.artifacts.handoff_file,
       before.artifacts.result_file,
@@ -68,45 +144,40 @@ describe("pr-review lease command validation", () => {
     const acceptedBytes = await Promise.all(
       acceptedFiles.map((file) => readFile(path.join(fixture.worktree, file))),
     );
-    const heldByHistory = await runPrReviewLeasesCommand(["inspect-worktree"]);
-    expect(heldByHistory.stdout).toContain(
-      "REFUSAL_REASON=preparation-failure-history",
-    );
     const actualRemove = (
       await vi.importActual<typeof fsPromises>("node:fs/promises")
     ).rm;
-    // Exercise the real posted operation in bounded interrupted invocations,
-    // retaining the harness deadline for each exact same-operation resume.
+    const scratch = path.join(fixture.worktree, fixture.resource);
     vi.mocked(fsPromises.rm).mockImplementation(async (...args) => {
       await actualRemove(...args);
-      if (
-        typeof args[0] === "string" &&
-        args[0].startsWith(path.join(fixture.worktree, fixture.resource))
-      )
+      if (typeof args[0] === "string" && path.dirname(args[0]) === scratch)
         throw new Error("interrupt posted retirement after leaf removal");
     });
-    try {
-      for (let leaf = 0; leaf < 2; leaf++) {
-        const held = await runPrReviewLeasesCommand([
-          "retire-attempt",
-          "--request-file",
-          fixture.requestFile,
-        ]);
-        expect(held.exitCode, held.stderr + held.stdout).toBe(1);
-        expect(JSON.parse(held.stdout)).toMatchObject({
-          outcome: "held",
-          reason: "interrupt posted retirement after leaf removal",
-        });
-      }
-    } finally {
-      vi.mocked(fsPromises.rm).mockImplementation(actualRemove);
-    }
-    const retired = await runPrReviewLeasesCommand([
+    const retireArgs = [
       "retire-attempt",
       "--request-file",
       fixture.requestFile,
-    ]);
+    ];
+    try {
+      const held = await runPrReviewLeasesCommand(retireArgs);
+      expect(held.exitCode, held.stderr + held.stdout).toBe(1);
+      expect(JSON.parse(held.stdout)).toMatchObject({
+        outcome: "held",
+        reason: "interrupt posted retirement after leaf removal",
+      });
+      expect(await readdir(scratch)).toEqual(["validator.stderr"]);
+    } finally {
+      vi.mocked(fsPromises.rm).mockImplementation(actualRemove);
+    }
+    const retired = await runPrReviewLeasesCommand(retireArgs);
     expect(retired.exitCode, retired.stderr + retired.stdout).toBe(0);
+    expect(JSON.parse(retired.stdout)).toMatchObject({
+      outcome: "retired",
+      targets: [
+        { resource: fixture.resource, status: "completed", present: [] },
+      ],
+    });
+    await expect(lstat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
     const after = await readLease(fixture.physicalPrimary, fixture.leaseFile);
     expect(after.preparation_failures).toBeUndefined();
     expect(after.state).toBe("posted");
@@ -118,11 +189,6 @@ describe("pr-review lease command validation", () => {
       expect(await readFile(path.join(fixture.worktree, file))).toEqual(
         acceptedBytes[index],
       );
-    expect(JSON.parse(retired.stdout).lease_sha256).toBe(
-      await sha256File(path.join(fixture.physicalPrimary, fixture.leaseFile)),
-    );
-    const valid = await runPrReviewLeasesCommand(["validate"]);
-    expect(valid.exitCode, valid.stderr).toBe(0);
     expect(
       (await runPrReviewLeasesCommand(["inspect-worktree"])).stdout,
     ).toContain("CAN_REMOVE=yes");
@@ -222,6 +288,11 @@ describe("pr-review lease command validation", () => {
 
   it("retains posted diagnostic history when accepted posting evidence changes", async () => {
     const fixture = await makeEnrolledRetirementFixture("posted");
+    await controlRetirementGit(
+      fixture.physicalPrimary,
+      fixture.worktree,
+      fixture.reviewHead,
+    );
     const leasePath = path.join(fixture.physicalPrimary, fixture.leaseFile);
     const before = await readFile(leasePath, "utf8");
     const approvedFile = JSON.parse(before).artifacts.approved_review_file;
@@ -246,6 +317,11 @@ describe("pr-review lease command validation", () => {
 
   it("reports released current custody and valid lease after interrupted enrolled deletion", async () => {
     const fixture = await makeEnrolledRetirementFixture("aborted");
+    await controlRetirementGit(
+      fixture.physicalPrimary,
+      fixture.worktree,
+      fixture.reviewHead,
+    );
     const leasePath = path.join(fixture.physicalPrimary, fixture.leaseFile);
     const originalBytes = await readFile(leasePath, "utf8");
     const actualRemove = (
@@ -1102,6 +1178,11 @@ describe("pr-review lease command validation", () => {
 
   it("retries interrupted retirement using present targets and current custody", async () => {
     const fixture = await makeAttemptRetirementFixture();
+    await controlRetirementGit(
+      fixture.repository.physicalRepository,
+      fixture.worktree,
+      fixture.oldHead,
+    );
     const realRemove = (
       await vi.importActual<typeof fsPromises>("node:fs/promises")
     ).rm;

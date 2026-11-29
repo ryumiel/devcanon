@@ -939,7 +939,6 @@ async function retireAttempt(
           "released current custody publication uncertain",
         );
     }
-    await binding();
     for (const record of records)
       await removePresentOwnedTarget(
         request.worktree_path,
@@ -5548,7 +5547,10 @@ async function validateReferencedArtifacts(
       scopeBaseRef,
     );
   }
-  if (options.validateResultAuthority === true) {
+  if (
+    options.validateResultAuthority === true &&
+    lease.artifacts.approved_review_file === null
+  ) {
     await validateResultCommandAuthority(
       lease,
       worktreePath,
