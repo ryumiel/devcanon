@@ -10,6 +10,8 @@ interface ReviewGitFixture {
   head?: string;
   baseTip?: string;
   changedFile?: string;
+  previousHead?: string;
+  nameOnlyByRange?: Record<string, readonly string[]>;
 }
 
 export const captureGitFixtures = new Map<string, ReviewGitFixture>();
@@ -30,6 +32,10 @@ export function captureGitEnv(cwd: string): NodeJS.ProcessEnv {
     DEVCANON_TEST_GIT_HEAD: fixture.head,
     DEVCANON_TEST_GIT_BASE_TIP: fixture.baseTip,
     DEVCANON_TEST_GIT_CHANGED_FILE: fixture.changedFile,
+    DEVCANON_TEST_GIT_PREVIOUS_HEAD: fixture.previousHead,
+    DEVCANON_TEST_GIT_NAME_ONLY_BY_RANGE: JSON.stringify(
+      fixture.nameOnlyByRange,
+    ),
     DEVCANON_TEST_GIT_PRELOAD: preload,
     DEVCANON_TEST_REAL_NODE: process.execPath.replaceAll("\\", "/"),
     NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import="${preload}"`]

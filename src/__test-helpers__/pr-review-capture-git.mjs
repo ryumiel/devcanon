@@ -22,6 +22,8 @@ function gitResult(args, cwd) {
   const reviewHead = process.env.DEVCANON_TEST_GIT_HEAD ?? headSha;
   const baseTip = process.env.DEVCANON_TEST_GIT_BASE_TIP ?? baseSha;
   const changedFile = process.env.DEVCANON_TEST_GIT_CHANGED_FILE ?? "src/app.ts";
+  const previousHead = process.env.DEVCANON_TEST_GIT_PREVIOUS_HEAD;
+  const nameOnlyByRange = process.env.DEVCANON_TEST_GIT_NAME_ONLY_BY_RANGE;
   const gitDir = path.join(root, ".git");
   const [command, ...operands] = args.filter(
     (arg) => !["--no-replace-objects", "--no-optional-locks", "--literal-pathspecs"].includes(arg),
@@ -38,7 +40,8 @@ function gitResult(args, cwd) {
     ({ HEAD: current, "HEAD^": baseSha, main: baseTip, topic: reviewHead })[
       name.replace(/\^\{(?:commit|object)\}$/, "")
     ] ?? name.replace(/\^\{(?:commit|object)\}$/, "");
-  const known = (name) => [baseSha, reviewHead, baseTip, wrongBaseSha].includes(ref(name));
+  const known = (name) =>
+    [baseSha, reviewHead, baseTip, wrongBaseSha, previousHead].includes(ref(name));
   const out = (stdout) => ({ code: 0, stdout });
   const line = (stdout) => out(stdout + "\n");
   const fail = (code = 128) => ({ code, stderr: "Git fixture refused the operation\n" });
@@ -71,13 +74,25 @@ function gitResult(args, cwd) {
       if (operands[0] === "--is-ancestor" && known(operands[1]) && known(operands[2])) {
         const ancestor = ref(operands[1]);
         const descendant = ref(operands[2]);
-        return ancestor === baseSha || ancestor === descendant ? out("") : fail(1);
+        const isAncestor =
+          ancestor === baseSha ||
+          ancestor === descendant ||
+          (ancestor === previousHead && descendant === reviewHead);
+        return isAncestor ? out("") : fail(1);
       }
       break;
     case "diff": {
       if (key === "--no-ext-diff --no-textconv --binary HEAD --") return out("");
       const range = operands.find((arg) => arg.includes(".."));
       if (!range || !range.split(/\.{2,3}/).every(known)) return fail();
+      if (nameOnlyByRange && (key === `--quiet ${range}` || key === `-z --name-only ${range}`)) {
+        const [left, separator, right] = range.split(/(\.{2,3})/);
+        const canonicalRange = `${ref(left)}${separator}${ref(right)}`;
+        const files = JSON.parse(nameOnlyByRange)[canonicalRange];
+        if (!files) return fail();
+        if (key === `--quiet ${range}`) return files.length ? fail(1) : out("");
+        return out(files.map((file) => `${file}\0`).join(""));
+      }
       if (operands.includes("--quiet")) return fail(1);
       if (operands.includes("--name-only")) return out(`${changedFile}\0`);
       if (operands.includes("--name-status")) return out(`A\0${changedFile}\0`);

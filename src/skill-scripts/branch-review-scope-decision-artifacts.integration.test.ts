@@ -35,60 +35,22 @@ async function commandAvailable(command: string): Promise<boolean> {
   }
 }
 
-async function makeRealGitWorkspace() {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-branch-scope-"));
-  await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
-  await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
-  await execFileAsync("git", ["config", "user.email", "test@example.com"], {
-    cwd,
-  });
-  await writeFile(path.join(cwd, "README.md"), "baseline\n");
-  await execFileAsync("git", ["add", "README.md"], { cwd });
-  await execFileAsync("git", ["commit", "-m", "chore: baseline"], { cwd });
-  const baseSha = await git(cwd, "rev-parse", "HEAD");
-  await execFileAsync("git", ["switch", "-C", "topic"], { cwd });
-  await mkdir(path.join(cwd, "src"), { recursive: true });
-  await writeFile(path.join(cwd, "src/app.ts"), "export const value = 1;\n");
-  await execFileAsync("git", ["add", "."], { cwd });
-  await execFileAsync("git", ["commit", "-m", "feat: add app"], { cwd });
-  const headSha = await git(cwd, "rev-parse", "HEAD");
-  await mkdir(path.join(cwd, ".ephemeral"));
-  return { cwd, baseSha, headSha };
-}
+const baseCommit = "1".repeat(40);
+const reviewHead = "2".repeat(40);
 
-async function git(cwd: string, ...args: string[]) {
-  const { stdout } = await execFileAsync("git", args, { cwd });
-  return stdout.trim();
-}
-
-async function commitFile(cwd: string, filePath: string, content: string) {
-  await mkdir(path.dirname(path.join(cwd, filePath)), { recursive: true });
-  await writeFile(path.join(cwd, filePath), content);
-  await execFileAsync("git", ["add", "--", filePath], { cwd });
-  await execFileAsync("git", ["commit", "-m", `test: add ${filePath}`], {
-    cwd,
-  });
-  return git(cwd, "rev-parse", "HEAD");
-}
-
-// Exercise the full and corrective ranges against distinct real Git path sets.
 async function makeFollowupWorkspace() {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-branch-scope-"));
-  await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
-  await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
-  await execFileAsync("git", ["config", "user.email", "test@example.com"], {
-    cwd,
+  const lastReviewedSha = "4".repeat(40);
+  const workspace = await makeCaptureWorkspace({
+    previousHead: lastReviewedSha,
+    nameOnlyByRange: {
+      [`${baseCommit}...${reviewHead}`]: [
+        "notes/followup.md",
+        "src/full-only.ts",
+      ],
+      [`${lastReviewedSha}..${reviewHead}`]: ["notes/followup.md"],
+    },
   });
-  await writeFile(path.join(cwd, "README.md"), "baseline\n");
-  await execFileAsync("git", ["add", "README.md"], { cwd });
-  await execFileAsync("git", ["commit", "-m", "chore: baseline"], { cwd });
-  await execFileAsync("git", ["switch", "-C", "topic"], { cwd });
-  await commitFile(cwd, "src/full-only.ts", "export const fullOnly = 1;\n");
-  const lastReviewedSha = await git(cwd, "rev-parse", "HEAD");
-  await commitFile(cwd, "notes/followup.md", "narrow\n");
-  const headSha = await git(cwd, "rev-parse", "HEAD");
-  await mkdir(path.join(cwd, ".ephemeral"));
-  return { cwd, lastReviewedSha, headSha };
+  return { ...workspace, lastReviewedSha };
 }
 
 function scopePath(headSha: string) {
@@ -317,7 +279,7 @@ async function copyInstalledBranchAdapter(root: string) {
 
 describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   it("preserves prepare and validate commands in the source skill layout", async () => {
-    const { cwd, baseSha, headSha } = await makeRealGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
       await writeJson(cwd, decisionPath, initialScope(baseSha, headSha));
@@ -1421,19 +1383,23 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("finalizes mechanical full escalation with file-count and governed-path reason fields", async () => {
-    const { cwd, baseSha } = await makeRealGitWorkspace();
+    const changedFiles = [
+      "docs/adr/adr-9999.md",
+      "src/app.ts",
+      ...Array.from({ length: 6 }, (_, index) => `src/multi-${index}.ts`),
+    ];
+    const {
+      cwd,
+      baseSha,
+      headSha: newHead,
+    } = await makeCaptureWorkspace({
+      nameOnlyByRange: {
+        [`${baseCommit}...${reviewHead}`]: changedFiles,
+        [`${baseCommit}..${reviewHead}`]: changedFiles,
+      },
+    });
     try {
       const lastReviewedSha = baseSha;
-      await mkdir(path.join(cwd, "docs/adr"), { recursive: true });
-      await writeFile(path.join(cwd, "docs/adr/adr-9999.md"), "ADR\n");
-      for (let index = 0; index < 6; index += 1) {
-        await writeFile(path.join(cwd, `src/multi-${index}.ts`), "x\n");
-      }
-      await execFileAsync("git", ["add", "."], { cwd });
-      await execFileAsync("git", ["commit", "-m", "test: multi trigger"], {
-        cwd,
-      });
-      const newHead = await git(cwd, "rev-parse", "HEAD");
       const decisionPath = scopePath(newHead);
 
       await expect(
@@ -1450,11 +1416,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
           FOLLOWUP_SHA_USABLE: "true",
           MECHANICAL_ESCALATE_FULL: "true",
           MECHANICAL_ESCALATION_REASON: "file-count,governance-path",
-          FINAL_CHANGED_FILES_JSON: JSON.stringify([
-            "docs/adr/adr-9999.md",
-            ...Array.from({ length: 6 }, (_, index) => `src/multi-${index}.ts`),
-            "src/app.ts",
-          ]),
+          FINAL_CHANGED_FILES_JSON: JSON.stringify(changedFiles),
           FINAL_LANGUAGE_HINTS_JSON: JSON.stringify(["md", "ts"]),
         }),
       ).resolves.toMatchObject({ stdout: "" });
