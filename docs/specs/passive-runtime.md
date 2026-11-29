@@ -540,7 +540,8 @@ symlink, junction, or reparse point before dereference, and proves with
 relative-path semantics that the physical entrypoint is contained by the
 physical selected runtime. It rejects an invalid override, an attempt to use
 the override as bootstrap authority, or a target escaping the selected runtime
-before child execution.
+before child execution. On Windows, the physical typed entrypoint must
+round-trip through a file URL to the same path.
 
 ## Canonical build and attribution
 

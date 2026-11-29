@@ -11,6 +11,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createPrReviewLeaseFixtures } from "../__test-helpers__/pr-review-lease-fixtures.js";
 import type { PrReviewLease } from "./pr-review-leases.js";
+import { encodeReviewFileIdentity } from "./review-artifacts.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -572,7 +573,7 @@ describe("pr-review lease command validation", () => {
       });
       const primary = fixture.repository.physicalRepository;
       const originalTarget = path.join(fixture.worktree, fixture.handoffFile);
-      const originalIdentity = await lstat(originalTarget);
+      const originalIdentity = await lstat(originalTarget, { bigint: true });
       const parked = path.join(primary, ".ephemeral/parked-hook-original.json");
       const unknown = path.join(
         fixture.worktree,
@@ -648,22 +649,22 @@ describe("pr-review lease command validation", () => {
         expect(intent.artifacts).toContainEqual({
           file: fixture.handoffFile,
           sha256: await sha256File(originalTarget),
-          dev: originalIdentity.dev,
-          ino: originalIdentity.ino,
+          ...encodeReviewFileIdentity(originalIdentity),
         });
         if (effect === "unknown")
           expect(await readFile(unknown, "utf8")).toBe("foreign\n");
         else {
-          const replacement = await lstat(originalTarget);
+          const replacement = await lstat(originalTarget, { bigint: true });
           expect([replacement.dev, replacement.ino]).not.toEqual([
             originalIdentity.dev,
             originalIdentity.ino,
           ]);
           expect(await readFile(parked, "utf8")).toBe(fixture.handoffBytes);
-          expect([
-            (await lstat(parked)).dev,
-            (await lstat(parked)).ino,
-          ]).toEqual([originalIdentity.dev, originalIdentity.ino]);
+          const parkedIdentity = await lstat(parked, { bigint: true });
+          expect([parkedIdentity.dev, parkedIdentity.ino]).toEqual([
+            originalIdentity.dev,
+            originalIdentity.ino,
+          ]);
         }
       }
     },
@@ -1216,6 +1217,62 @@ describe("pr-review lease command validation", () => {
       });
     } finally {
       mockedRm.mockImplementation(actualFs.rm);
+      process.chdir(originalCwd);
+      await rm(fixture.repository.tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("holds the reservation when a failed operation receipt is replaced", async () => {
+    const fixture = await makeTerminalAdvanceRefusalFixture({
+      canonical: true,
+    });
+    const primary = fixture.repository.physicalRepository;
+    const actual = await vi.importActual<typeof fsPromises>("node:fs/promises");
+    let replaced: string | undefined;
+    try {
+      process.chdir(primary);
+      setTerminalAdvanceEnv(primary, fixture.newHead);
+      vi.mocked(fsPromises.open).mockImplementation(async (...args) => {
+        const handle = await actual.open(...args);
+        const opened = String(args[0]);
+        if (!opened.includes("-session-advance-") || args[1] !== "wx")
+          return handle;
+        const close = handle.close.bind(handle);
+        vi.spyOn(handle, "writeFile").mockRejectedValueOnce(
+          new Error("publication failed"),
+        );
+        vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+          await close();
+          await actual.rename(opened, `${opened}.original`);
+          await actual.writeFile(opened, "replacement\n");
+          replaced = opened;
+        });
+        return handle;
+      });
+
+      const result = await runPrReviewLeasesCommand(["session-create"]);
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        outcome: "manual-cleanup",
+        reason: "rollback-incomplete",
+      });
+      expect(replaced).toBeDefined();
+      await expect(readFile(replaced as string, "utf8")).resolves.toBe(
+        "replacement\n",
+      );
+      await expect(
+        lstat(
+          path.join(
+            primary,
+            ".ephemeral/pr-432-session-create-reservation.json",
+          ),
+        ),
+      ).resolves.toBeDefined();
+      await expect(readFile(fixture.leasePath, "utf8")).resolves.toBe(
+        fixture.leaseBytes,
+      );
+    } finally {
+      vi.mocked(fsPromises.open).mockImplementation(actual.open);
       process.chdir(originalCwd);
       await rm(fixture.repository.tempRoot, { recursive: true, force: true });
     }

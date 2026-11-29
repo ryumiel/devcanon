@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import {
   access,
   link,
@@ -30,8 +30,12 @@ import { runTargetedCleanup } from "./targeted-workspace-cleanup.js";
 
 import {
   type ProviderScopeSnapshot,
+  type ReviewFileIdentity,
   assertClosedOriginalObject,
   assertOriginalRecordPath,
+  encodeReviewFileIdentity,
+  isReviewFileId,
+  matchesReviewFileIdentity,
   parseOriginalReviewJson,
   readOriginalReviewRecord,
   validateProviderScopeSnapshot,
@@ -166,8 +170,8 @@ interface TerminalAdvanceCandidate {
 interface TerminalArtifactSnapshot {
   file: string;
   bytes: Buffer;
-  dev: number;
-  ino: number;
+  dev: bigint;
+  ino: bigint;
 }
 
 export interface PrReviewLease {
@@ -590,12 +594,10 @@ async function verifyScratchIsUntracked(
 
 type OwnedCleanupTarget =
   | ProviderScopeSnapshot
-  | {
+  | (ReviewFileIdentity & {
       file: string;
       sha256: string;
-      dev: number;
-      ino: number;
-    };
+    });
 
 async function readPresentOwnedTarget(
   worktree: string,
@@ -606,31 +608,28 @@ async function readPresentOwnedTarget(
   validateDirectChild("cleanup target", resource);
   await verifyScratchIsUntracked(worktree, [{ resource }]);
   const full = path.join(worktree, resource);
-  const stat = await lstat(full).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  });
+  const stat = await lstat(full, { bigint: true }).catch(
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    },
+  );
   if (stat === null) return [];
-  if (
-    stat.isSymbolicLink() ||
-    stat.dev !== target.dev ||
-    stat.ino !== target.ino
-  )
+  if (stat.isSymbolicLink() || !matchesReviewFileIdentity(stat, target))
     throw new PrReviewLeaseError("cleanup target physical identity changed");
   const verifyFile = async (
     file: string,
-    expected: { dev: number; ino: number; sha256: string },
+    expected: ReviewFileIdentity & { sha256: string },
   ) => {
-    const entry = await lstat(file);
+    const entry = await lstat(file, { bigint: true });
     if (
       !entry.isFile() ||
       entry.isSymbolicLink() ||
-      entry.dev !== expected.dev ||
-      entry.ino !== expected.ino
+      !matchesReviewFileIdentity(entry, expected)
     )
       throw new PrReviewLeaseError("cleanup leaf physical identity changed");
     const bytes = await readFile(file);
-    const after = await lstat(file);
+    const after = await lstat(file, { bigint: true });
     if (
       after.dev !== entry.dev ||
       after.ino !== entry.ino ||
@@ -1018,7 +1017,7 @@ interface SessionAdvanceOperation {
   successor_bytes: string;
   continuation_file: string | null;
   continuation_sha256: string | null;
-  artifacts: { file: string; sha256: string; dev: number; ino: number }[];
+  artifacts: (ReviewFileIdentity & { file: string; sha256: string })[];
   outcome: "held" | "complete";
 }
 function sessionAdvanceOperationFile(
@@ -1127,8 +1126,8 @@ async function reconcileSession(
     if (
       files.has(artifact.file) ||
       !SHA256_RE.test(artifact.sha256) ||
-      !Number.isSafeInteger(artifact.dev) ||
-      !Number.isSafeInteger(artifact.ino)
+      !isReviewFileId(artifact.dev) ||
+      !isReviewFileId(artifact.ino)
     )
       throw new PrReviewLeaseError("invalid session reconciliation artifacts");
     files.add(artifact.file);
@@ -1851,8 +1850,7 @@ async function sessionCreateTerminalAdvance({
       artifacts: snapshots.map((snapshot) => ({
         file: snapshot.file,
         sha256: createHash("sha256").update(snapshot.bytes).digest("hex"),
-        dev: snapshot.dev,
-        ino: snapshot.ino,
+        ...encodeReviewFileIdentity(snapshot),
       })),
       outcome: "held",
     };
@@ -1863,22 +1861,22 @@ async function sessionCreateTerminalAdvance({
     await assertOriginalRecordPath(operationFile, true);
     const operationBytes = `${JSON.stringify(operation)}\n`;
     let operationHandle: Awaited<ReturnType<typeof open>> | null = null;
-    let allocatedOperation: Awaited<ReturnType<typeof lstat>> | null = null;
+    let allocatedOperation: BigIntStats | null = null;
     try {
       operationHandle = await open(operationFile, "wx");
-      allocatedOperation = await operationHandle.stat();
+      allocatedOperation = await operationHandle.stat({ bigint: true });
       await operationHandle.writeFile(operationBytes, "utf8");
       await operationHandle.sync();
       await operationHandle.close();
       operationHandle = null;
     } catch {
       await operationHandle?.close().catch(() => undefined);
-      const currentOperation = await lstat(operationFile).catch(
-        (err: NodeJS.ErrnoException) => {
-          if (err.code === "ENOENT") return null;
-          throw err;
-        },
-      );
+      const currentOperation = await lstat(operationFile, {
+        bigint: true,
+      }).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return null;
+        throw err;
+      });
       const failedOperationBytes =
         currentOperation === null ? null : await readFile(operationFile);
       if (currentOperation !== null) {
@@ -1928,7 +1926,7 @@ async function sessionCreateTerminalAdvance({
           "operation publication old custody is uncertain",
         );
       if (currentOperation !== null) {
-        const verified = await lstat(operationFile);
+        const verified = await lstat(operationFile, { bigint: true });
         if (
           verified.dev !== currentOperation.dev ||
           verified.ino !== currentOperation.ino ||
@@ -2480,14 +2478,14 @@ async function snapshotTerminalArtifacts(
       throw new PrReviewLeaseError("terminal artifact is tracked");
     }
     const target = path.join(worktreePath, file);
-    const before = await lstat(target);
+    const before = await lstat(target, { bigint: true });
     if (!before.isFile() || before.isSymbolicLink()) {
       throw new PrReviewLeaseError(
         "terminal artifact missing or not a regular file",
       );
     }
     const bytes = await readFile(target);
-    const after = await lstat(target);
+    const after = await lstat(target, { bigint: true });
     if (
       !after.isFile() ||
       after.isSymbolicLink() ||
@@ -2508,8 +2506,7 @@ async function removeTerminalArtifacts(
 ): Promise<boolean> {
   const targets = snapshots.map((snapshot) => ({
     file: snapshot.file,
-    dev: snapshot.dev,
-    ino: snapshot.ino,
+    ...encodeReviewFileIdentity(snapshot),
     sha256: createHash("sha256").update(snapshot.bytes).digest("hex"),
   }));
   try {
@@ -2547,7 +2544,7 @@ async function terminalArtifactsMatchSnapshots(
     }
     try {
       const target = path.join(worktreePath, snapshot.file);
-      const before = await lstat(target);
+      const before = await lstat(target, { bigint: true });
       if (
         !before.isFile() ||
         before.isSymbolicLink() ||

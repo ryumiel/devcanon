@@ -18,6 +18,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
+import { encodeReviewFileIdentity } from "../runtime/review-artifacts.js";
 
 const execFileAsync = promisify(execFile);
 const helperScript = path.join(
@@ -2741,14 +2742,15 @@ describe("pre-handoff preparation recovery", () => {
           request.expected_scratch = [];
           for (const resource of dirs) {
             const directory = path.join(worktree, resource);
-            const stat = await lstat(directory);
+            const stat = await lstat(directory, { bigint: true });
             const entries = [];
             for (const name of (await readdir(directory)).sort()) {
-              const leaf = await lstat(path.join(directory, name));
+              const leaf = await lstat(path.join(directory, name), {
+                bigint: true,
+              });
               entries.push({
                 name,
-                dev: leaf.dev,
-                ino: leaf.ino,
+                ...encodeReviewFileIdentity(leaf),
                 sha256: createHash("sha256")
                   .update(await readFile(path.join(directory, name)))
                   .digest("hex"),
@@ -2756,8 +2758,7 @@ describe("pre-handoff preparation recovery", () => {
             }
             request.expected_scratch.push({
               resource,
-              dev: stat.dev,
-              ino: stat.ino,
+              ...encodeReviewFileIdentity(stat),
               entries,
             });
           }

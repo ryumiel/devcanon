@@ -21,13 +21,17 @@ import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
 import { createReviewEnvelope } from "../__test-helpers__/review-evidence.js";
 import { parseGitNumstatZ } from "./git-diff-parser.js";
 import {
+  type ReviewFileIdentity,
   buildApprovedReviewPayload,
   diffHunkForLine,
+  encodeReviewFileIdentity,
   extractPreFindingsMarkdown,
   gateResultForApprovalTerminalState,
+  matchesReviewFileIdentity,
   readOriginalReviewRecord,
   runPrReviewProviderScopeEvidenceCommand,
   runReviewArtifactsCommand,
+  validateProviderScopeSnapshot,
 } from "./review-artifacts.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -3319,6 +3323,32 @@ async function writeCaptureText(text: string): Promise<string> {
 }
 
 describe("provider scope capture scratch subcommands", () => {
+  it("keeps adjacent large file identities distinct and accepts legacy safe IDs", () => {
+    const stat = { dev: 42n, ino: 9_007_199_254_740_993n };
+    const identity = encodeReviewFileIdentity(stat);
+    expect(identity).toEqual({ dev: 42, ino: "9007199254740993" });
+    expect(matchesReviewFileIdentity(stat, identity)).toBe(true);
+    expect(
+      matchesReviewFileIdentity({ ...stat, ino: stat.ino - 1n }, identity),
+    ).toBe(false);
+
+    const snapshot = {
+      resource: ".ephemeral/provider-scope-capture.exact",
+      ...identity,
+      entries: [{ name: "leaf", sha256: "a".repeat(64), dev: 42, ino: 10 }],
+    };
+    expect(() => validateProviderScopeSnapshot(snapshot)).not.toThrow();
+    for (const ino of [
+      Number(stat.ino),
+      "09007199254740993",
+      "42",
+      "18446744073709551616",
+    ]) {
+      expect(() => validateProviderScopeSnapshot({ ...snapshot, ino })).toThrow(
+        "invalid provider scratch snapshot",
+      );
+    }
+  });
   it("produces and consumes a complete lease-free analysis with real scope validation", async () => {
     const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
     const originalEnv = { ...process.env };
@@ -3752,7 +3782,7 @@ describe("provider scope capture scratch subcommands", () => {
         ".ephemeral/allocation-receipt.json",
       );
       let resource = "";
-      let originalIdentity: readonly [number, number] | null = null;
+      let originalIdentity: ReviewFileIdentity | null = null;
       try {
         await execFileAsync(
           "git",
@@ -3781,15 +3811,19 @@ describe("provider scope capture scratch subcommands", () => {
               "must survive\n",
             );
           if (failure === "replaced") {
-            originalIdentity = [record.dev, record.ino];
-            const original = await actual.lstat(allocation);
-            expect([original.dev, original.ino]).toEqual(originalIdentity);
+            originalIdentity = { dev: record.dev, ino: record.ino };
+            const original = await actual.lstat(allocation, { bigint: true });
+            expect(encodeReviewFileIdentity(original)).toEqual(
+              originalIdentity,
+            );
             // Keep this identity alive so mkdir cannot recycle its inode.
             const parkedOriginal = `${allocation}.parked-original`;
             await actual.rename(allocation, parkedOriginal);
             await actual.mkdir(allocation);
-            const replacement = await actual.lstat(allocation);
-            expect([replacement.dev, replacement.ino]).not.toEqual(
+            const replacement = await actual.lstat(allocation, {
+              bigint: true,
+            });
+            expect(encodeReviewFileIdentity(replacement)).not.toEqual(
               originalIdentity,
             );
           }
@@ -3851,10 +3885,10 @@ describe("provider scope capture scratch subcommands", () => {
           ).toBe("must survive\n");
         if (failure === "replaced") {
           const parkedOriginal = `${allocation}.parked-original`;
-          const original = await actual.lstat(parkedOriginal);
-          const replacement = await actual.lstat(allocation);
-          expect([original.dev, original.ino]).toEqual(originalIdentity);
-          expect([replacement.dev, replacement.ino]).not.toEqual(
+          const original = await actual.lstat(parkedOriginal, { bigint: true });
+          const replacement = await actual.lstat(allocation, { bigint: true });
+          expect(encodeReviewFileIdentity(original)).toEqual(originalIdentity);
+          expect(encodeReviewFileIdentity(replacement)).not.toEqual(
             originalIdentity,
           );
           expect(await actual.readdir(parkedOriginal)).toEqual([]);
