@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
@@ -235,7 +235,9 @@ async function runHelperScriptFixture(input: {
   const reportedFiles =
     input.script === "scripts/format-tracked-markdown.mjs"
       ? Array.from(
-          result.stdout.matchAll(/^(.+\.md) \d+ms(?: \(unchanged\))?\r?$/gmu),
+          stripVTControlCharacters(result.stdout).matchAll(
+            /^(.+\.md) \d+ms(?: \(unchanged\))?\r?$/gmu,
+          ),
           (match) => match[1],
         )
       : (/^Finding: (.+)\r?$/mu.exec(result.stdout)?.[1]?.split(" ") ?? []);
