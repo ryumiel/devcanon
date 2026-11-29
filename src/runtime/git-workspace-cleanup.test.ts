@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { reduceWorkspaceStatus } from "./git-workspace-cleanup.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as cleanupGit from "./cleanup-git.js";
+import {
+  reduceWorkspaceStatus,
+  runGitWorkspaceCleanupCommand,
+} from "./git-workspace-cleanup.js";
 
 describe("git workspace cleanup reducer", () => {
   const base = {
@@ -69,4 +73,299 @@ describe("git workspace cleanup reducer", () => {
       }),
     ).toBe("blocked");
   });
+});
+
+describe("git workspace cleanup command", () => {
+  const primary = "/workspace/primary";
+  const linked = "/workspace/linked";
+  const feature = "feature/topic";
+  const baseRef = "refs/heads/main";
+  const featureRef = `refs/heads/${feature}`;
+  const remoteRef = "refs/remotes/origin/main";
+  const head = "a".repeat(40);
+  const deleteRef = ["update-ref", "--no-deref", "-d", featureRef, head];
+  const dirty = "?? dirty.txt";
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function stubWorkspace({
+    registration,
+    merge = "ancestor",
+  }: {
+    registration?: Partial<cleanupGit.WorktreeRecord>;
+    merge?: "ancestor" | "squash" | "unique";
+  } = {}) {
+    const main = {
+      path: primary,
+      realPath: primary,
+      branch: "main",
+      locked: false,
+      lockedReason: "",
+      prunable: false,
+    };
+    const records = [main];
+    if (registration)
+      records.push({
+        ...main,
+        path: linked,
+        realPath: linked,
+        branch: feature,
+        ...registration,
+      });
+
+    const refs = new Set([baseRef, featureRef, remoteRef]);
+    vi.spyOn(cleanupGit, "isInsideWorktree").mockResolvedValue(true);
+    vi.spyOn(cleanupGit, "isBareRepository").mockResolvedValue(false);
+    vi.spyOn(cleanupGit, "showTopLevel").mockResolvedValue(primary);
+    vi.spyOn(cleanupGit, "resolveDefaultBranch").mockResolvedValue("main");
+    vi.spyOn(cleanupGit, "collectWorktrees").mockResolvedValue(records);
+    vi.spyOn(cleanupGit, "canonicalPath").mockImplementation(async (entry) =>
+      entry === linked ? linked : null,
+    );
+    vi.spyOn(cleanupGit, "localBranches").mockResolvedValue([
+      baseRef,
+      featureRef,
+    ]);
+    vi.spyOn(cleanupGit, "showRefExists").mockImplementation(async (_, ref) =>
+      refs.has(ref),
+    );
+    vi.spyOn(cleanupGit, "revParse").mockResolvedValue(head);
+    vi.spyOn(cleanupGit, "commitIsMerged").mockResolvedValue(
+      merge !== "unique",
+    );
+    vi.spyOn(cleanupGit, "inspectNestedRepositories").mockResolvedValue([]);
+    vi.spyOn(cleanupGit, "ignoredContentBlocker").mockResolvedValue("");
+    const status = vi.spyOn(cleanupGit, "worktreeStatus").mockResolvedValue("");
+    const removeWorktree = vi
+      .spyOn(cleanupGit, "removeLinkedWorktree")
+      .mockRejectedValue(new Error("unexpected worktree removal"));
+    const git = vi
+      .spyOn(cleanupGit, "git")
+      .mockImplementation(async (args, cwd) => {
+        if (cwd !== primary) throw new Error(`unexpected Git cwd: ${cwd}`);
+        const result = { exitCode: 0, stdout: "", stderr: "" };
+        switch (args.join(" ")) {
+          case "fetch origin --prune":
+          case "checkout main":
+          case `merge --ff-only ${remoteRef}`:
+            return result;
+          case `rev-list --count ${remoteRef}..${baseRef}`:
+            return { ...result, stdout: "0\n" };
+          case `merge-base --is-ancestor ${featureRef} ${remoteRef}`:
+            return { ...result, exitCode: merge === "ancestor" ? 0 : 1 };
+          case `symbolic-ref --quiet ${featureRef}`:
+            return { ...result, exitCode: 1 };
+          case deleteRef.join(" "):
+            refs.delete(featureRef);
+            return result;
+          default:
+            throw new Error(`unexpected Git command: ${args.join(" ")}`);
+        }
+      });
+
+    return { git, removeWorktree, status };
+  }
+
+  const run = (...args: string[]) =>
+    runGitWorkspaceCleanupCommand(["--repo", primary, ...args]);
+
+  it("reports a dirty linked worktree and a unique branch on dry-run even with force flags", async () => {
+    const { git, removeWorktree, status } = stubWorkspace({
+      registration: {},
+      merge: "unique",
+    });
+    status.mockImplementation(async (entry) => (entry === linked ? dirty : ""));
+
+    const result = await run(
+      "--dry-run",
+      "--force-branches",
+      "--force-dirty-worktrees",
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("STATUS=blocked");
+    expect(result.stdout).toContain("DIRTY_WORKTREES=1");
+    expect(result.stdout).toContain(
+      `DIRTY_WORKTREE=${linked}|FILES=1|PRIMARY=false`,
+    );
+    expect(result.stdout).toContain("LOCAL_BRANCHES_WITH_UNIQUE_COMMITS=1");
+    expect(result.stdout).toContain(`UNIQUE_BRANCH=${feature}`);
+    expect(git.mock.calls.map(([args]) => args[0])).toEqual([
+      "fetch",
+      "merge-base",
+      "symbolic-ref",
+      "rev-list",
+    ]);
+    expect(removeWorktree).not.toHaveBeenCalled();
+  });
+
+  it("keeps a branch with unique commits on execute without branch force", async () => {
+    const { git } = stubWorkspace({ merge: "unique" });
+
+    const result = await run("--execute");
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(
+      `BRANCH_RESULT=${feature}|STATUS=retained|REASON=unique-commits`,
+    );
+    expect(git.mock.calls.some(([args]) => args[0] === "update-ref")).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    {
+      registration: { locked: true, lockedReason: "manual review" },
+      reason: "locked-worktree",
+      report: `LOCKED_WORKTREE=${linked}|REASON=manual review`,
+    },
+    {
+      registration: { prunable: true },
+      reason: "unavailable-registration",
+      report: `PRUNABLE_WORKTREE=${linked}`,
+    },
+  ])(
+    "preserves $reason registrations and their branches",
+    async ({ registration, reason, report }) => {
+      const { git, removeWorktree } = stubWorkspace({ registration });
+
+      const dryRun = await run("--dry-run");
+      const execute = await run(
+        "--execute",
+        "--force-branches",
+        "--force-dirty-worktrees",
+      );
+
+      expect(dryRun.exitCode).toBe(0);
+      expect(dryRun.stdout).toContain("STATUS=blocked");
+      expect(dryRun.stdout).toContain(report);
+      expect(execute.exitCode).toBe(1);
+      expect(execute.stdout).toContain(
+        `WORKTREE_RESULT=${linked}|STATUS=retained|REASON=${reason}`,
+      );
+      expect(execute.stdout).toContain(
+        `BRANCH_RESULT=${feature}|STATUS=retained|REASON=branch-in-retained-worktree`,
+      );
+      expect(removeWorktree).not.toHaveBeenCalled();
+      expect(git.mock.calls.some(([args]) => args[0] === "update-ref")).toBe(
+        false,
+      );
+    },
+  );
+
+  it("preserves a dirty primary worktree even with dirty-worktree force", async () => {
+    const { git, status } = stubWorkspace();
+    status.mockResolvedValue(dirty);
+
+    const result = await run("--execute", "--force-dirty-worktrees");
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(
+      "BASE_UPDATE_REASON=dirty-primary-worktree",
+    );
+    expect(result.stdout).toContain(
+      `DIRTY_WORKTREE=${primary}|FILES=1|PRIMARY=true`,
+    );
+    expect(
+      git.mock.calls.some(
+        ([args]) => args[0] === "checkout" || args[0] === "merge",
+      ),
+    ).toBe(false);
+  });
+
+  it("rechecks linked worktree status before removal and preserves its branch on drift", async () => {
+    const { git, removeWorktree, status } = stubWorkspace({ registration: {} });
+    const linkedStatuses = ["", dirty];
+    status.mockImplementation(async (entry) =>
+      entry === linked ? (linkedStatuses.shift() ?? dirty) : "",
+    );
+
+    const result = await run("--execute");
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(
+      `WORKTREE_RESULT=${linked}|STATUS=retained|REASON=dirty-worktree`,
+    );
+    expect(result.stdout).toContain(
+      `BRANCH_RESULT=${feature}|STATUS=retained|REASON=branch-in-retained-worktree`,
+    );
+    expect(removeWorktree).not.toHaveBeenCalled();
+    expect(git.mock.calls.some(([args]) => args[0] === "update-ref")).toBe(
+      false,
+    );
+  });
+
+  it("removes a verified linked worktree before fast-forwarding the primary and deleting the forced branch", async () => {
+    const { git, removeWorktree } = stubWorkspace({
+      registration: { branch: "" },
+      merge: "unique",
+    });
+    const linkedHead = "b".repeat(40);
+    vi.mocked(cleanupGit.revParse).mockImplementation(async (dir) =>
+      dir === linked ? linkedHead : head,
+    );
+    vi.mocked(cleanupGit.commitIsMerged).mockImplementation(
+      async (_, tip) => tip === linkedHead,
+    );
+    removeWorktree.mockResolvedValue(undefined);
+
+    const result = await run("--execute", "--force-branches");
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(
+      "BASE_UPDATE_REASON=default-checkout-fast-forwarded",
+    );
+    expect(result.stdout).toContain(
+      `WORKTREE_RESULT=${linked}|STATUS=removed|REASON=directory-and-registration-removal-verified`,
+    );
+    expect(result.stdout).toContain(
+      `BRANCH_RESULT=${feature}|STATUS=removed|REASON=expected-local-ref-deleted`,
+    );
+    expect(removeWorktree.mock.calls).toEqual([
+      [
+        primary,
+        linked,
+        false,
+        [".ephemeral"],
+        { head: linkedHead, branch: "" },
+        [],
+      ],
+    ]);
+    const checkoutCall = git.mock.calls.findIndex(
+      ([args]) => args[0] === "checkout",
+    );
+    expect(git.mock.invocationCallOrder[checkoutCall]).toBeGreaterThan(
+      removeWorktree.mock.invocationCallOrder[0],
+    );
+    expect(git.mock.calls.slice(checkoutCall)).toEqual([
+      [["checkout", "main"], primary],
+      [["merge", "--ff-only", remoteRef], primary],
+      [["symbolic-ref", "--quiet", featureRef], primary, [0, 1]],
+      [deleteRef, primary],
+    ]);
+  });
+
+  it.each(["ancestor", "squash"] as const)(
+    "compares and deletes a branch matched by %s using its full ref and verified tip",
+    async (merge) => {
+      const { git } = stubWorkspace({ merge });
+
+      const result = await run("--execute");
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain(
+        `BRANCH_RESULT=${feature}|STATUS=removed|REASON=expected-local-ref-deleted`,
+      );
+      expect(result.stdout).toContain(
+        `MERGED_BRANCH=${feature}|REASON=${merge}`,
+      );
+      expect(
+        git.mock.calls.filter(([args]) => args[0] === "update-ref"),
+      ).toEqual([[deleteRef, primary]]);
+      expect(git.mock.calls).toContainEqual([
+        ["rev-list", "--count", `${remoteRef}..${baseRef}`],
+        primary,
+      ]);
+    },
+  );
 });
