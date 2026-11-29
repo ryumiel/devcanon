@@ -483,6 +483,41 @@ describe("pre-commit markdown scripts", () => {
     ]);
   });
 
+  it("checks relative Markdown links against exact committed paths", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "am-doc-links-"));
+    tempDirs.push(rootDir);
+    await initializeGitRepo(rootDir);
+    await writeFile(path.join(rootDir, "README.md"), "# Quick start\n");
+    await writeFile(
+      path.join(rootDir, "guide.md"),
+      [
+        "[valid](README.md#quick-start)",
+        "[wrong case](readme.md#quick-start)",
+        "[untracked](scratch.md)",
+        "",
+      ].join("\n"),
+    );
+    await execFileAsync("git", ["add", "--", "README.md", "guide.md"], {
+      cwd: rootDir,
+    });
+    await execFileAsync("git", ["commit", "-m", "docs: fixture"], {
+      cwd: rootDir,
+    });
+    await writeFile(path.join(rootDir, "scratch.md"), "# Local only\n");
+
+    const result = await runExecResult(
+      process.execPath,
+      [path.join(repoRoot, "scripts/check-doc-links.mjs"), "guide.md"],
+      rootDir,
+    );
+
+    expect(result.code).toBe(1);
+    expect(result.stderr.trim().split(/\r?\n/u)).toEqual([
+      "guide.md:2: path is absent from the committed tree or has different casing: readme.md#quick-start",
+      "guide.md:3: path is absent from the committed tree or has different casing: scratch.md",
+    ]);
+  });
+
   it("selects explicit paths or tracked fallback at the shared Markdown selector", async () => {
     const rootDir = await mkdtemp(
       path.join(os.tmpdir(), "am-markdown-selection-"),

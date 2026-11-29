@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -50,6 +51,19 @@ function document(file) {
 
 const root = process.cwd();
 
+const files = process.argv.slice(2);
+if (files.length === 0) {
+  console.error("Pass the affected Markdown paths to check.");
+  process.exit(2);
+}
+const candidatePaths = new Set(
+  execFileSync(
+    "git",
+    ["ls-tree", "-r", "-t", "--name-only", "-z", "--full-tree", "HEAD"],
+    { cwd: root, encoding: "utf8" },
+  ).split("\0"),
+);
+
 function inspectRepositoryPath(file) {
   const relative = path.relative(root, file);
   if (
@@ -58,6 +72,12 @@ function inspectRepositoryPath(file) {
     path.isAbsolute(relative)
   ) {
     throw new Error("path escapes the repository");
+  }
+  const candidatePath = relative.split(path.sep).join("/");
+  if (candidatePath && !candidatePaths.has(candidatePath)) {
+    throw new Error(
+      "path is absent from the committed tree or has different casing",
+    );
   }
   let cursor = root;
   let entry = lstatSync(root);
@@ -89,11 +109,6 @@ function checkLink(file, url) {
   }
 }
 
-const files = process.argv.slice(2);
-if (files.length === 0) {
-  console.error("Pass the affected Markdown paths to check.");
-  process.exit(2);
-}
 for (const relative of files) {
   const file = path.resolve(relative);
   inspectRepositoryPath(file);

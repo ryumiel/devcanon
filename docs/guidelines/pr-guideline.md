@@ -75,8 +75,9 @@ complete these checks.
 1. `pnpm run format:markdown:check -- <paths>` and
    `pnpm run lint:markdown -- <paths>` for the affected Markdown files.
 2. `node scripts/check-doc-links.mjs <paths>` for affected repository-relative
-   links and heading fragments. Include inbound links when removing, renaming,
-   or moving a target or heading. Verify changed external links against the
+   links and heading fragments. The checker uses exact path spelling in the
+   committed candidate. Include inbound links when removing, renaming, or
+   moving a target or heading. Verify changed external links against the
    resources they cite.
 3. Verify the affected rendered Markdown. For installed skill prose,
    run `pnpm run build:runtime` and `node dist/cli/source.js render`, then compare
