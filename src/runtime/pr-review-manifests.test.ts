@@ -1086,10 +1086,15 @@ describe("pr-review Phase 5 audit summary renderer", () => {
   }>)(
     "fails closed for malformed or inconsistent read-status output: $name",
     async (testCase) => {
+      useControlledGit = true;
       const workspace = await makeManifestWorkspace(
         `pr-review-summary-${testCase.name}-`,
       );
       setSummaryEnv(workspace);
+      const leasePath = path.join(workspace.primary, workspace.leaseFile);
+      const resultPath = path.join(workspace.worktree, workspace.resultFile);
+      const leaseBefore = await readFile(leasePath);
+      const resultBefore = await readFile(resultPath);
       vi.doMock("./pr-review-leases.js", () => ({
         runPrReviewLeasesCommand: vi.fn(async () => ({
           exitCode: testCase.stderr === undefined ? 0 : 1,
@@ -1106,6 +1111,8 @@ describe("pr-review Phase 5 audit summary renderer", () => {
         expect(result.exitCode, testCase.name).toBe(1);
         expect(result.stdout, testCase.name).toBe("");
         expect(result.stderr, testCase.name).toContain(testCase.expectStderr);
+        await expect(readFile(leasePath)).resolves.toEqual(leaseBefore);
+        await expect(readFile(resultPath)).resolves.toEqual(resultBefore);
       } finally {
         vi.doUnmock("./pr-review-leases.js");
         vi.resetModules();
