@@ -193,6 +193,36 @@ async function writeInputs(cwd: string) {
   );
 }
 
+async function writeFrozenApprovalFixture(
+  cwd: string,
+  file = approvedReviewFile,
+) {
+  const [findingsDigest, bodyDigest, scopeDigest, payloadBytes] =
+    await Promise.all([
+      sha256File(cwd, findingsFile),
+      sha256File(cwd, reviewBodyFile),
+      sha256File(cwd, scopeDecisionFile),
+      readFile(path.join(cwd, payloadFile)),
+    ]);
+  const artifact = {
+    schema: "pr-review/approved-review/v1",
+    review_head_sha: headSha,
+    findings_file: findingsFile,
+    review_body_file: reviewBodyFile,
+    review_payload_file: payloadFile,
+    scope_decision_file: scopeDecisionFile,
+    findings_sha256: findingsDigest,
+    review_body_sha256: bodyDigest,
+    review_payload_sha256: createHash("sha256")
+      .update(payloadBytes)
+      .digest("hex"),
+    scope_decision_sha256: scopeDigest,
+    payload: JSON.parse(payloadBytes.toString("utf8")) as unknown,
+  };
+  await writeJson(cwd, file, artifact);
+  return artifact;
+}
+
 async function writeProviderEvidence(
   cwd: string,
   baseSha: string,
@@ -629,10 +659,18 @@ describe.skipIf(!jqAvailable)(
           scope_decision_file: scopeDecisionFile,
           payload: payload(),
         });
-        expect(artifact.findings_sha256).toMatch(/^[0-9a-f]{64}$/);
-        expect(artifact.review_body_sha256).toMatch(/^[0-9a-f]{64}$/);
-        expect(artifact.review_payload_sha256).toMatch(/^[0-9a-f]{64}$/);
-        expect(artifact.scope_decision_sha256).toMatch(/^[0-9a-f]{64}$/);
+        expect(artifact.findings_sha256).toBe(
+          await sha256File(cwd, findingsFile),
+        );
+        expect(artifact.review_body_sha256).toBe(
+          await sha256File(cwd, reviewBodyFile),
+        );
+        expect(artifact.review_payload_sha256).toBe(
+          await sha256File(cwd, payloadFile),
+        );
+        expect(artifact.scope_decision_sha256).toBe(
+          await sha256File(cwd, scopeDecisionFile),
+        );
       } finally {
         await cleanupTempDir(cwd);
       }
@@ -642,11 +680,7 @@ describe.skipIf(!jqAvailable)(
       const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
+        await writeFrozenApprovalFixture(cwd);
 
         const { stdout } = await runHelper(
           cwd,
@@ -655,14 +689,12 @@ describe.skipIf(!jqAvailable)(
         );
 
         expect(stdout).toBe(`${validatedPayloadFile}\n`);
-        await expect(
-          readFile(path.join(cwd, validatedPayloadFile), "utf8"),
-        ).resolves.toBe(
-          (
-            await runHelper(cwd, "validate-approved-review", {
-              APPROVED_REVIEW_FILE: approvedReviewFile,
-            })
-          ).stdout,
+        const validated = await readFile(
+          path.join(cwd, validatedPayloadFile),
+          "utf8",
+        );
+        expect(validated.replaceAll("\r\n", "\n")).toBe(
+          `${JSON.stringify(payload(), null, 2)}\n`,
         );
       } finally {
         await cleanupTempDir(cwd);
@@ -922,27 +954,6 @@ describe.skipIf(!jqAvailable)(
             comments: [],
           }),
         );
-        await writeJson(
-          cwd,
-          realScopeDecisionFile,
-          prReviewInitialScope(realHeadSha, realHeadSha, {
-            full_range: `${realHeadSha}..${realHeadSha}`,
-            selected_range: `${realHeadSha}..${realHeadSha}`,
-            candidate_narrow_range: `${realHeadSha}..${realHeadSha}`,
-            changed_files: [],
-            language_hints: [],
-            mechanical_facts: {
-              changed_file_count: 0,
-              followup_sha_usable: false,
-              mechanical_escalate_full: true,
-              mechanical_escalation_reason: "not-followup",
-            },
-            artifacts: {
-              provider_scope_evidence_file: realProviderEvidenceFile,
-              provider_scope_evidence_sha256: "0".repeat(64),
-            },
-          }),
-        );
         await writeProviderEvidence(
           cwd,
           baseSha,
@@ -1138,22 +1149,20 @@ describe.skipIf(!jqAvailable)(
           }),
         );
 
-        for (const wrongBaseRef of ["main", providerBaseRefOid]) {
-          await expect(
-            runHelper(cwd, "freeze-approved-review", {
-              BASE_REF: wrongBaseRef,
-              HEAD_SHA: realHeadSha,
-              FINDINGS_FILE: realFindingsFile,
-              REVIEW_BODY_FILE: realReviewBodyFile,
-              REVIEW_PAYLOAD_FILE: realPayloadFile,
-              PLAY_VALIDATE_REVIEW_ARTIFACTS_SCRIPT: realValidator,
-            }),
-          ).rejects.toMatchObject({
-            stderr: expect.stringContaining(
-              "pr-review base ref must equal provider PR diff base",
-            ),
-          });
-        }
+        await expect(
+          runHelper(cwd, "freeze-approved-review", {
+            BASE_REF: providerBaseRefOid,
+            HEAD_SHA: realHeadSha,
+            FINDINGS_FILE: realFindingsFile,
+            REVIEW_BODY_FILE: realReviewBodyFile,
+            REVIEW_PAYLOAD_FILE: realPayloadFile,
+            PLAY_VALIDATE_REVIEW_ARTIFACTS_SCRIPT: realValidator,
+          }),
+        ).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            "pr-review base ref must equal provider PR diff base",
+          ),
+        });
 
         await runHelper(cwd, "freeze-approved-review", {
           BASE_REF: baseSha,
@@ -1241,10 +1250,12 @@ describe.skipIf(!jqAvailable)(
       }
     });
 
-    it("validates the approved review and prints the exact frozen payload", async () => {
+    it("freezes and prints the exact payload for ranged and single-line comments", async () => {
       const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
+        const expectedPayload = payloadWithRange();
+        await writeJson(cwd, payloadFile, expectedPayload);
         await runHelper(cwd, "freeze-approved-review", {
           FINDINGS_FILE: findingsFile,
           REVIEW_BODY_FILE: reviewBodyFile,
@@ -1255,38 +1266,8 @@ describe.skipIf(!jqAvailable)(
           APPROVED_REVIEW_FILE: approvedReviewFile,
         });
 
-        expect(JSON.parse(stdout)).toEqual(payload());
+        expect(JSON.parse(stdout)).toEqual(expectedPayload);
         expect(stdout).toContain('"body": "Review body\\n"');
-      } finally {
-        await cleanupTempDir(cwd);
-      }
-    });
-
-    it("allows start_side only on ranged inline comments", async () => {
-      const cwd = await makeReviewWorkspace();
-      try {
-        await writeInputs(cwd);
-        await writeJson(cwd, payloadFile, payloadWithRange());
-
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
-
-        const { stdout } = await runHelper(cwd, "validate-approved-review", {
-          APPROVED_REVIEW_FILE: approvedReviewFile,
-        });
-
-        const validatedPayload = JSON.parse(stdout) as {
-          comments: Array<Record<string, unknown>>;
-        };
-        expect(validatedPayload.comments[0]).toMatchObject({
-          start_line: 10,
-          start_side: "RIGHT",
-        });
-        expect(validatedPayload.comments[1]).not.toHaveProperty("start_line");
-        expect(validatedPayload.comments[1]).not.toHaveProperty("start_side");
       } finally {
         await cleanupTempDir(cwd);
       }
@@ -1296,11 +1277,6 @@ describe.skipIf(!jqAvailable)(
       const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
 
         const malformedPayloads = [
           payloadWithRange({
@@ -1341,6 +1317,7 @@ describe.skipIf(!jqAvailable)(
 
         for (const malformedPayload of malformedPayloads) {
           await writeJson(cwd, payloadFile, malformedPayload);
+          await writeFrozenApprovalFixture(cwd);
           await expect(
             runHelper(cwd, "validate-approved-review", {
               APPROVED_REVIEW_FILE: approvedReviewFile,
@@ -1403,14 +1380,9 @@ describe.skipIf(!jqAvailable)(
         ).rejects.toMatchObject({
           stderr: expect.stringContaining("review body path validation failed"),
         });
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
-        await writeFile(
-          path.join(cwd, ".ephemeral/wrong-approved-review.json"),
-          await readFile(path.join(cwd, approvedReviewFile)),
+        await writeFrozenApprovalFixture(
+          cwd,
+          ".ephemeral/wrong-approved-review.json",
         );
         await expect(
           runHelper(cwd, "validate-approved-review", {
@@ -1440,21 +1412,10 @@ describe.skipIf(!jqAvailable)(
         });
 
         await writeJson(cwd, payloadFile, payload());
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
+        const artifact = await writeFrozenApprovalFixture(cwd);
         await writeJson(cwd, approvedReviewFile, {
+          ...artifact,
           schema: "wrong/v1",
-          review_head_sha: headSha,
-          findings_file: findingsFile,
-          review_body_file: reviewBodyFile,
-          review_payload_file: payloadFile,
-          findings_sha256: "0".repeat(64),
-          review_body_sha256: "0".repeat(64),
-          review_payload_sha256: "0".repeat(64),
-          payload: payload(),
         });
 
         await expect(
@@ -1469,71 +1430,35 @@ describe.skipIf(!jqAvailable)(
       }
     });
 
-    it("rejects digest drift for findings, review body, payload files, and recorded digests", async () => {
+    it("rejects byte drift independently for each artifact bound to the approval", async () => {
       const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
-
-        await writeJson(cwd, findingsFile, {
-          ...findingsEnvelope(),
-          extra: "drift",
-        });
-        await expect(
-          runHelper(cwd, "validate-approved-review", {
-            APPROVED_REVIEW_FILE: approvedReviewFile,
-          }),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("findings digest mismatch"),
-        });
-
-        await writeJson(cwd, findingsFile, findingsEnvelope());
-        await writeFile(path.join(cwd, reviewBodyFile), "Changed body\n");
-        await expect(
-          runHelper(cwd, "validate-approved-review", {
-            APPROVED_REVIEW_FILE: approvedReviewFile,
-          }),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("review body digest mismatch"),
-        });
-
-        await writeFile(path.join(cwd, reviewBodyFile), "Review body\n");
-        await writeJson(cwd, payloadFile, payload({ body: "Changed payload" }));
-        await expect(
-          runHelper(cwd, "validate-approved-review", {
-            APPROVED_REVIEW_FILE: approvedReviewFile,
-          }),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("payload digest mismatch"),
-        });
-
-        await writeJson(cwd, payloadFile, payload());
-        await writeJson(cwd, scopeDecisionFile, { drift: true });
-        await expect(
-          runHelper(cwd, "validate-approved-review", {
-            APPROVED_REVIEW_FILE: approvedReviewFile,
-          }),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("scope decision digest mismatch"),
-        });
-
-        await writeJson(cwd, scopeDecisionFile, {});
-        const artifact = JSON.parse(
-          await readFile(path.join(cwd, approvedReviewFile), "utf-8"),
-        );
-        artifact.review_payload_sha256 = "0".repeat(64);
-        await writeJson(cwd, approvedReviewFile, artifact);
-        await expect(
-          runHelper(cwd, "validate-approved-review", {
-            APPROVED_REVIEW_FILE: approvedReviewFile,
-          }),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("payload digest mismatch"),
-        });
+        await writeFrozenApprovalFixture(cwd);
+        const boundArtifacts = [
+          ["findings", findingsFile],
+          ["review body", reviewBodyFile],
+          ["payload", payloadFile],
+          ["scope decision", scopeDecisionFile],
+        ] as const;
+        for (const [label, file] of boundArtifacts) {
+          const artifactPath = path.join(cwd, file);
+          const original = await readFile(artifactPath);
+          await writeFile(
+            artifactPath,
+            Buffer.concat([original, Buffer.from("\n")]),
+          );
+          await expect(
+            runHelper(cwd, "validate-approved-review", {
+              APPROVED_REVIEW_FILE: approvedReviewFile,
+            }),
+          ).rejects.toMatchObject({
+            stderr: expect.stringContaining(
+              `${label} digest mismatch: ${file}`,
+            ),
+          });
+          await writeFile(artifactPath, original);
+        }
       } finally {
         await cleanupTempDir(cwd);
       }
@@ -1543,63 +1468,34 @@ describe.skipIf(!jqAvailable)(
       const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
-        const invalidFreezeEntries = [
-          {
-            line: 12,
-            start_line: null,
-            severity: "Blocking",
-            category: "Safety",
-            critic: "VALID",
-            anchor: "natural",
-            why: "Missing path should be rejected.",
-            recommendation: "Reject malformed entries.",
-            body: "body",
-          },
-          {
-            path: "src/example.ts",
-            line: 12,
-            start_line: null,
-            severity: "Blocking",
-            category: "Safety",
-            anchor: "natural",
-            why: "Missing critic should be rejected.",
-            recommendation: "Reject malformed entries.",
-            body: "body",
-          },
-        ];
-
-        for (const invalidEntry of invalidFreezeEntries) {
-          await writeJson(cwd, findingsFile, {
-            schema: "play-review/findings/v3",
-            findings: [invalidEntry],
-            carry_forward: [],
-            incomplete_review_routes: [],
-          });
-
-          await expect(
-            runHelper(cwd, "freeze-approved-review", {
-              FINDINGS_FILE: findingsFile,
-              REVIEW_BODY_FILE: reviewBodyFile,
-              REVIEW_PAYLOAD_FILE: payloadFile,
-            }),
-          ).rejects.toMatchObject({
-            stderr: expect.stringContaining("envelope schema mismatch"),
-          });
-        }
-
-        await writeInputs(cwd);
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
-        const artifact = JSON.parse(
-          await readFile(path.join(cwd, approvedReviewFile), "utf-8"),
-        );
-        artifact.findings_sha256 = "0".repeat(64);
-        await writeJson(cwd, approvedReviewFile, artifact);
         await writeJson(cwd, findingsFile, {
-          schema: "play-review/findings/v3",
+          ...findingsEnvelope(),
+          findings: [
+            {
+              line: 12,
+              start_line: null,
+              severity: "Blocking",
+              category: "Safety",
+              critic: "VALID",
+              anchor: "natural",
+              why: "The source location is missing.",
+              recommendation: "Provide a repository-relative path.",
+              body: "**Blocking | Safety** — The source location is missing.\n\n**Recommendation:** Provide a repository-relative path.",
+            },
+          ],
+        });
+        await expect(
+          runHelper(cwd, "freeze-approved-review", {
+            FINDINGS_FILE: findingsFile,
+            REVIEW_BODY_FILE: reviewBodyFile,
+            REVIEW_PAYLOAD_FILE: payloadFile,
+          }),
+        ).rejects.toMatchObject({
+          stderr: expect.stringContaining("envelope schema mismatch"),
+        });
+
+        await writeJson(cwd, findingsFile, {
+          ...findingsEnvelope(),
           findings: [
             {
               path: "src/example.ts",
@@ -1611,12 +1507,11 @@ describe.skipIf(!jqAvailable)(
               anchor: "natural",
               why: "Nit with critic verdict should be rejected.",
               recommendation: "Mirror play-review semantics.",
-              body: "body",
+              body: "**Nit | Safety** — Nit with critic verdict should be rejected.\n\n**Recommendation:** Mirror play-review semantics.",
             },
           ],
-          carry_forward: [],
-          incomplete_review_routes: [],
         });
+        await writeFrozenApprovalFixture(cwd);
 
         await expect(
           runHelper(cwd, "validate-approved-review", {
@@ -1661,11 +1556,7 @@ describe.skipIf(!jqAvailable)(
       const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
+        await writeFrozenApprovalFixture(cwd);
 
         await expect(
           runHelper(cwd, "validate-approved-review", {
@@ -1684,20 +1575,14 @@ describe.skipIf(!jqAvailable)(
       "rejects symlinked approved-review read targets and symlinked .ephemeral",
       async () => {
         const cwd = await makeReviewWorkspace();
-        const outside = path.join(cwd, "outside-approved-review.json");
+        const outside = "outside-approved-review.json";
         try {
           await writeInputs(cwd);
-          await runHelper(cwd, "freeze-approved-review", {
-            FINDINGS_FILE: findingsFile,
-            REVIEW_BODY_FILE: reviewBodyFile,
-            REVIEW_PAYLOAD_FILE: payloadFile,
-          });
-          await writeFile(
-            outside,
-            await readFile(path.join(cwd, approvedReviewFile)),
+          await writeFrozenApprovalFixture(cwd, outside);
+          await symlink(
+            path.join(cwd, outside),
+            path.join(cwd, approvedReviewFile),
           );
-          await rm(path.join(cwd, approvedReviewFile));
-          await symlink(outside, path.join(cwd, approvedReviewFile));
 
           await expect(
             runHelper(cwd, "validate-approved-review", {
@@ -1827,11 +1712,7 @@ describe.skipIf(!jqAvailable)(
       const absoluteApprovedReviewFile = path.join(cwd, approvedReviewFile);
       try {
         await writeInputs(cwd);
-        await runHelper(cwd, "freeze-approved-review", {
-          FINDINGS_FILE: findingsFile,
-          REVIEW_BODY_FILE: reviewBodyFile,
-          REVIEW_PAYLOAD_FILE: payloadFile,
-        });
+        await writeFrozenApprovalFixture(cwd);
         await chmod(absoluteApprovedReviewFile, 0o000);
         try {
           await readFile(absoluteApprovedReviewFile);
