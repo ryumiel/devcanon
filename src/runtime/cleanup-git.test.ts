@@ -62,29 +62,11 @@ async function initRepo(directory: string) {
   await git(["commit", "-m", "initial"], directory);
 }
 
-async function fixture({
-  nested = false,
-  ownedRoot,
-  withOrigin = true,
-}: {
-  nested?: boolean;
-  ownedRoot?: string;
-  withOrigin?: boolean;
-} = {}) {
-  const root =
-    ownedRoot ?? (await mkdtemp(path.join(os.tmpdir(), "devcanon-cleanup-")));
-  if (ownedRoot === undefined) roots.push(root);
+async function fixture() {
+  const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-cleanup-"));
+  roots.push(root);
   const source = path.join(root, "submodule-source");
   await initRepo(source);
-  if (nested) {
-    const inner = path.join(root, "inner-source");
-    await initRepo(inner);
-    await git(
-      ["-c", "protocol.file.allow=always", "submodule", "add", inner, "inner"],
-      source,
-    );
-    await git(["commit", "-am", "nested module"], source);
-  }
   const primary = path.join(root, "primary");
   await initRepo(primary);
   await git(
@@ -94,13 +76,11 @@ async function fixture({
   await writeFile(path.join(primary, ".gitignore"), "ignored/\n");
   await git(["add", "."], primary);
   await git(["commit", "-m", "module delivered"], primary);
-  if (withOrigin) {
-    const origin = path.join(root, "origin.git");
-    await git(["clone", "--bare", primary, origin], root);
-    await git(["remote", "add", "origin", origin], primary);
-    await git(["fetch", "origin"], primary);
-    await git(["branch", "--set-upstream-to=origin/main", "main"], primary);
-  }
+  const origin = path.join(root, "origin.git");
+  await git(["clone", "--bare", primary, origin], root);
+  await git(["remote", "add", "origin", origin], primary);
+  await git(["fetch", "origin"], primary);
+  await git(["branch", "--set-upstream-to=origin/main", "main"], primary);
   const linked = path.join(root, "linked");
   await git(["worktree", "add", "-b", "feature/delivered", linked], primary);
   await git(
@@ -117,23 +97,7 @@ async function fixture({
   return { root, primary, linked, source };
 }
 
-async function scopedCleanupEnv(primary: string, linked: string) {
-  return {
-    PR_STATE: "MERGED",
-    PR_HEAD_BRANCH: "feature/delivered",
-    PR_BASE_BRANCH: "main",
-    PR_HEAD_SHA: (await git(["rev-parse", "HEAD"], linked)).stdout.trim(),
-    PR_HEAD_REPO: "fork/repo",
-    PR_BASE_REPO: "base/repo",
-    PR_BASE_DEFAULT_BRANCH: "main",
-    PR_BASE_REMOTE_URL: "unused",
-    PRIMARY_WORKTREE: primary,
-    HEAD_WORKTREE: linked,
-    CURRENT_WORKTREE: primary,
-  };
-}
-
-async function nestedPolicyFixture() {
+async function nestedPolicyFixture(recursive = false) {
   const root = await mkdtemp(
     path.join(os.tmpdir(), "devcanon-cleanup-policy-"),
   );
@@ -144,6 +108,8 @@ async function nestedPolicyFixture() {
   const linkedAdmin = path.join(primary, ".git", "worktrees", "linked");
   const privateModule = path.join(linkedAdmin, "modules", "module");
   const sharedModule = path.join(primary, ".git", "modules", "module");
+  const inner = path.join(module, "inner");
+  const innerAdmin = path.join(privateModule, "modules", "inner");
   for (const directory of [module, privateModule, sharedModule]) {
     await mkdir(directory, { recursive: true });
   }
@@ -151,7 +117,20 @@ async function nestedPolicyFixture() {
   for (const file of ["HEAD", "config"]) {
     await writeFile(path.join(privateModule, file), "fixture administration\n");
   }
-  const state = { moduleAdmin: privateModule, status: "", locked: false };
+  if (recursive) {
+    await mkdir(inner, { recursive: true });
+    await mkdir(innerAdmin, { recursive: true });
+    await writeFile(path.join(inner, ".git"), "fixture admin pointer\n");
+    for (const file of ["HEAD", "config"]) {
+      await writeFile(path.join(innerAdmin, file), "fixture administration\n");
+    }
+  }
+  const state = {
+    moduleAdmin: privateModule,
+    status: "",
+    innerStatus: "",
+    locked: false,
+  };
   const record = (directory: string) =>
     `worktree ${directory}\0branch refs/heads/main\0\0`;
   const attempts: string[][] = [];
@@ -169,20 +148,26 @@ async function nestedPolicyFixture() {
         if (request === "ls-files --stage -z")
           return `160000 ${"a".repeat(40)} 0\tmodule\0`;
       }
-      if (cwd === module) {
+      if (cwd === module || (recursive && cwd === inner)) {
         if (
           request === "rev-parse --absolute-git-dir" ||
           request === "rev-parse --git-common-dir"
         ) {
-          return `${state.moduleAdmin}\n`;
+          return `${cwd === inner ? innerAdmin : state.moduleAdmin}\n`;
         }
-        if (request === "worktree list --porcelain -z") return record(module);
-        if (request === "ls-files --stage -z") return "";
+        if (request === "worktree list --porcelain -z") return record(cwd);
+        if (request === "ls-files --stage -z") {
+          return recursive && cwd === module
+            ? `160000 ${"b".repeat(40)} 0\tinner\0`
+            : "";
+        }
+        if (request === "rev-list --all --reflog HEAD --not --remotes")
+          return "";
         if (
           request ===
           "--no-optional-locks status --porcelain=v1 --untracked-files=all --ignored --ignore-submodules=none"
         )
-          return state.status;
+          return cwd === inner ? state.innerStatus : state.status;
       }
       if (
         cwd === primary &&
@@ -200,6 +185,7 @@ async function nestedPolicyFixture() {
     primary,
     linked,
     module,
+    inner,
     privateModule,
     sharedModule,
     state,
@@ -267,15 +253,23 @@ describe("nested Git cleanup custody and removal", () => {
     expect((await git(["status", "--porcelain"], unrelated)).stdout).toBe("");
   });
 
-  it("removes recursive clean submodules and classifies each separately", async () => {
-    const { primary, linked } = await fixture({ nested: true });
+  it("classifies recursive submodules and blocks removal if a nested child contains local work", async () => {
+    const { linked, primary, module, inner, state, attempts } =
+      await nestedPolicyFixture(true);
     const facts = await inspectNestedRepositories(linked);
-    expect(facts.map((fact) => fact.reason)).toEqual([
-      "clean-initialized-submodule",
-      "clean-initialized-submodule",
+    expect(facts.map(({ path, reason }) => [path, reason])).toEqual([
+      [module, "clean-initialized-submodule"],
+      [inner, "clean-initialized-submodule"],
     ]);
-    await removeLinkedWorktree(primary, linked);
-    expect(await canonicalPath(linked)).toBeNull();
+
+    const artifact = path.join(inner, "local.txt");
+    await writeFile(artifact, "preserve\n");
+    state.innerStatus = "?? local.txt\n";
+    await expect(removeLinkedWorktree(primary, linked)).rejects.toThrow(
+      `dirty-or-untracked-submodule:${inner}`,
+    );
+    expect(attempts).toEqual([]);
+    await expect(readFile(artifact, "utf8")).resolves.toBe("preserve\n");
   });
 
   it.each([
@@ -523,44 +517,6 @@ describe("nested Git cleanup custody and removal", () => {
       expect(await canonicalPath(linked)).not.toBeNull();
     },
   );
-
-  it("uses nested handling in scoped PR cleanup and leaves an unrelated active worktree", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-scoped-"));
-    const previous = { ...process.env };
-    try {
-      const { primary, linked } = await fixture({
-        ownedRoot: root,
-        withOrigin: false,
-      });
-      const unrelated = path.join(root, "active");
-      await git(
-        ["worktree", "add", "-b", "feature/active", unrelated],
-        primary,
-      );
-      Object.assign(process.env, await scopedCleanupEnv(primary, linked));
-      await mkdir(path.join(linked, "ignored"));
-      await writeFile(
-        path.join(linked, "ignored", "fixture.json"),
-        "generated",
-      );
-      const result = await runPrMergeWorktreeCommand([
-        "cleanup",
-        "--disposable-file",
-        "ignored/fixture.json",
-      ]);
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain("WORKTREE_CLEANUP=removed");
-      expect(result.stdout).toContain("LOCAL_BRANCH_CLEANUP=deleted");
-      expect(await canonicalPath(linked)).toBeNull();
-      expect(await canonicalPath(unrelated)).not.toBeNull();
-      expect(
-        (await git(["branch", "--show-current"], unrelated)).stdout.trim(),
-      ).toBe("feature/active");
-    } finally {
-      process.env = previous;
-      await rm(root, { recursive: true, force: true });
-    }
-  });
 });
 
 describe("raw squash equivalence", () => {

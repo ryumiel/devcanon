@@ -395,6 +395,86 @@ describe("PR merge cleanup reducer", () => {
     },
   );
 
+  it("scopes clean nested worktree removal and branch deletion to the merged PR", async () => {
+    for (const [name, value] of Object.entries(commandEnv))
+      vi.stubEnv(name, value);
+    const active = "/repo/active";
+    const record = (realPath: string, branch: string) => ({
+      path: realPath,
+      realPath,
+      branch,
+      locked: false,
+      lockedReason: "",
+      prunable: false,
+    });
+    const registered = [
+      record(base.primaryWorktreeReal, base.prBaseBranch),
+      record(base.headWorktreeReal, base.prHeadBranch),
+      record(active, "feature/active"),
+    ];
+    const list = vi
+      .mocked(cleanupGit.collectWorktrees)
+      .mockResolvedValue(registered);
+    vi.mocked(cleanupGit.validateBranchName).mockResolvedValue(true);
+    vi.mocked(cleanupGit.requireCanonicalDirectory).mockResolvedValue(
+      base.primaryWorktreeReal,
+    );
+    vi.mocked(cleanupGit.canonicalPath).mockImplementation(
+      async (entry) => entry,
+    );
+    vi.mocked(cleanupGit.worktreeStatus).mockResolvedValue("");
+    vi.mocked(cleanupGit.showRefExists).mockResolvedValue(true);
+    vi.mocked(cleanupGit.revParse).mockResolvedValue(commandEnv.PR_HEAD_SHA);
+    vi.mocked(cleanupGit.inspectNestedRepositories).mockResolvedValue([
+      {
+        path: "/repo/feature/module",
+        kind: "submodule",
+        gitDir: "/repo/main/.git/worktrees/feature/modules/module",
+        commonDir: "/repo/main/.git/worktrees/feature/modules/module",
+        reason: "clean-initialized-submodule",
+      },
+    ]);
+    vi.mocked(cleanupGit.ignoredContentBlocker).mockResolvedValue("");
+    const remove = vi
+      .mocked(cleanupGit.removeLinkedWorktree)
+      .mockImplementation(async () => {
+        list.mockResolvedValue(
+          registered.filter(({ branch }) => branch !== base.prHeadBranch),
+        );
+      });
+    const git = vi
+      .mocked(cleanupGit.git)
+      .mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" });
+    try {
+      const result = await runPrMergeWorktreeCommand([
+        "cleanup",
+        "--disposable-file",
+        "ignored/fixture.json",
+      ]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stdout).toContain("WORKTREE_CLEANUP=removed");
+      expect(result.stdout).toContain("LOCAL_BRANCH_CLEANUP=deleted");
+      expect(remove.mock.calls).toEqual([
+        [
+          base.primaryWorktreeReal,
+          base.headWorktreeReal,
+          false,
+          [".ephemeral"],
+          { head: commandEnv.PR_HEAD_SHA, branch: base.prHeadBranch },
+          ["ignored/fixture.json"],
+        ],
+      ]);
+      expect(git.mock.calls.map(([args, cwd]) => [args, cwd])).toEqual([
+        [["checkout", base.prBaseBranch], base.primaryWorktreeReal],
+        [["pull", "--ff-only"], base.primaryWorktreeReal],
+        [["branch", "-D", base.prHeadBranch], base.primaryWorktreeReal],
+      ]);
+    } finally {
+      vi.resetAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("rejects a disposable path outside the worktree before inspecting Git", async () => {
     for (const [name, value] of Object.entries(commandEnv))
       vi.stubEnv(name, value);
