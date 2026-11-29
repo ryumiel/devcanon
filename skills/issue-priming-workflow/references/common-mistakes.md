@@ -73,7 +73,7 @@ procedural step in `SKILL.md` from a "what goes wrong if you skip it" angle.
 - **Problem:** Size is mistaken for settled scope, ownership, approach and proof.
 - **Fix:** Apply Preparation Selection. Use a guarded Execution Note only when
   the facts are complete and authorized; otherwise retain needed preparation.
-  For PR delivery, both routes reach candidate closure, full checks and
+  For PR delivery, both routes reach candidate closure, required checks and
   independent Phase 7.
 
 ## Dropping remaining nits or reposting resolved feedback
@@ -98,7 +98,7 @@ procedural step in `SKILL.md` from a "what goes wrong if you skip it" angle.
 
 ## Entering PR validation or review before closing source impact
 
-- **Problem:** Phase 6 completion goes directly to acceptance, full validation,
+- **Problem:** Phase 6 completion goes directly to acceptance, required validation,
   or Branch Review while a known direct consumer, focused proof, governance
   surface, or derived target is still unreconciled.
 - **Fix:** Run Candidate Closure and Source Freeze first: reconcile the

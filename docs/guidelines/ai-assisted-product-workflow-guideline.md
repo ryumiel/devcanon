@@ -205,8 +205,8 @@ roadmap-scale target output.
    requirement ID, or scenario ID.
 3. Check blockers in the external issue tracker before starting work.
 4. Implement on a branch scoped to one issue.
-5. Run the repository validation commands that cover the changed files, such as
-   markdown formatting, markdown linting, and full checks before PR creation.
+5. Complete the [local publication checks](pr-guideline.md#local-validation-before-publication)
+   for the candidate.
 6. Apply the documentation impact gate.
 7. Open a PR that links the issue and states any "no product requirements or
    behavior spec needed" rationale.

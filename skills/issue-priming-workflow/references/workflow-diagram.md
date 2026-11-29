@@ -40,7 +40,7 @@ digraph priming {
   plan [label="5. Plan\nWrite implementation plan"];
   implement [label="6. Implement reviewed plan\nInteractive inline or auto executor"];
   candidate_closure [label="Candidate Closure and Source Freeze\nreconcile direct consumers + focused proof/render\nclean exact HEAD"];
-  downstream_evidence [label="Applicable acceptance + full validation\nonly for frozen candidate"];
+  downstream_evidence [label="Applicable acceptance + required validation\nonly for frozen candidate"];
   stop_interactive [label="Prepared\nStop or await endpoint choice", shape=doublecircle];
 
   worktree -> helpers -> selection;

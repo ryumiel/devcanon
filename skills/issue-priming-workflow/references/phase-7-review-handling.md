@@ -66,7 +66,7 @@ Branch Review may group, edit, and commit its fixes. The first Phase 7 pass is
 the full-diff `branch-review --fix` route. After a Branch Review fix commit,
 the parent workflow invalidates the prior candidate and downstream evidence and
 returns through Candidate Closure and Source Freeze. That checkpoint reconciles
-the new head, reruns applicable acceptance and full validation, and freezes the
+the new head, reruns applicable acceptance and required validation, and freezes the
 new candidate before Phase 7 uses its existing paired follow-up route with the
 validated prior evidence. Preserve base, regenerated risk-signal, and
 full-scope facts; prior findings remain non-authorizing context only. Only

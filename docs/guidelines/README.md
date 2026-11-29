@@ -63,5 +63,7 @@ owns the decision rationale, historical runtime evidence, and exclusions.
   journeys.
 - [Shared Skill Reporting Workflow](shared-skill-reporting-workflow.md) - how
   to report reusable shared-skill or shared-agent needs upstream.
+- [Testing and Validation Guide](testing-and-validation.md) - local check
+  selection, test boundaries, and verification evidence.
 - [Writing Skills](writing-skills.md) - source skill authoring and rendering
   guidance.

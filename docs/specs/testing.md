@@ -4,11 +4,19 @@
 
 ## Required Validation Budget
 
-`pnpm test` runs every retained test locally. On pull requests that change code,
-every retained test remains required; documentation-only changes run their
-applicable documentation checks. There is no separate exhaustive, scheduled,
-manual, or main-only test lane. Hosted Ubuntu CI runs the four existing Vitest
-projects as parallel required legs, with the unit and POSIX integration
+`pnpm test` runs every retained test locally. The
+[PR guideline](../guidelines/pr-guideline.md#local-validation-before-publication)
+owns the local publication check selection. Hosted CI uses a path-based
+classification. Only Markdown under `docs/` outside `docs/adr/`,
+`docs/arch/`, `docs/specs/`, `docs/guidelines/` and `docs/product-requirements/`,
+plus root `README.md` and `CHANGELOG.md`, qualify for Markdown-only CI.
+The root `MAP.md` triggers runtime checks because a test covers its required
+navigation links.
+Changes to installed skills, policy, runtime, configuration, tests, and any
+other paths trigger the runtime matrix. Markdown style runs for Markdown
+changes. There is no separate exhaustive, scheduled, manual, or main-only
+test lane. Hosted Ubuntu CI runs the four existing Vitest projects as parallel
+required legs, with the unit and POSIX integration
 projects each split into two disjoint Vitest shards. Both shards of each project
 are required; together they run every project file once. Ubuntu legs have a
 75-second runtime budget, except POSIX integration shard 2/2, which has 180
@@ -40,6 +48,13 @@ discovery, and cleanup behavior. The required end-to-end safety net covers CLI
 registration, copy and symlink sync where supported, runtime bootstrap and
 termination, source-immutability capture/verify/cleanup plus mutation failure,
 and PR-review success with a failure or cleanup path.
+
+PR-review recovery and terminal advancement tests use controlled Git responses
+to cover command arguments, interpreted exit codes, custody, and follow-up
+decisions. Use real files for DevCanon's evidence bytes, physical identity and
+publication boundaries. Model a concurrent change at the operation that exposes
+it and assert the retained state. Other public integration tests continue to
+cover CLI and installed-layout behavior at their own boundaries.
 
 For the ordinary unit-only two-shard selection, the runtime build checker runs
 in shard two. Vitest's built-in hash partitioning assigns every other unit file.

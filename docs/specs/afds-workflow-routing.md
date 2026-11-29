@@ -1566,11 +1566,12 @@ Local implementation runs applicable acceptance and required repository checks
 and stops before push or PR creation.
 
 PR delivery on either preparation route enters Candidate Closure and Source
-Freeze on a clean, committed candidate, then applicable acceptance, full
-checks, independent Phase 7 branch review and exact publication authority. Full validation uses the target repository's command or required
+Freeze on a clean, committed candidate, then applicable acceptance, required local
+checks, independent Phase 7 branch review and exact publication authority. Validation uses the target repository's command or required
 command set from applicable repository instructions, corroborated by build
 scripts and CI, with every required command accounted for. No language or
-package-manager heuristic supplies a default; DevCanon retains `pnpm run check`.
+package-manager heuristic supplies a default. DevCanon check selection follows
+its [PR guideline](../guidelines/pr-guideline.md#local-validation-before-publication).
 Setup and resource options must follow supported repository policy without
 weakening required checks. Evidence records actual commands, relevant
 setup/options, results and gaps against the frozen candidate. Missing,
@@ -1885,7 +1886,7 @@ automatic budget-limit approval or user-home installation is introduced.
 
 | Scenario                                                                                                 | Required behavior                                                                                                                                                                 |
 | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Settled instruction edit for PR delivery names source owner, accepted intent, consumers and verification | One guarded Execution Note, same-owner inline implementation, candidate closure/full checks/independent Phase 7; no combined planning review or auto-handoff claims.              |
+| Settled instruction edit for PR delivery names source owner, accepted intent, consumers and verification | One guarded Execution Note, same-owner inline implementation, candidate closure/required checks/independent Phase 7; no combined planning review or auto-handoff claims.          |
 | Provider/device findings expose unresolved input custody                                                 | Needed investigation and coordinated design/planning resolve custody before dependent edits; reuse current settled decisions and retain focused correction/material reassessment. |
 | Note claims a combined planning review producer without an actual reviewed plan                          | Planned consumer refuses fabricated provenance; note identity is not approval.                                                                                                    |
 | Note bytes change while the retained hash stays old                                                      | Inline consumer stops for stale note identity before dependent edits.                                                                                                             |
