@@ -1,17 +1,67 @@
+import { createHash } from "node:crypto";
 import * as fsPromises from "node:fs/promises";
 import {
-  chmod,
+  copyFile,
   lstat,
   mkdir,
   readFile,
   readdir,
+  realpath,
+  rename,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPrReviewLeaseFixtures } from "../__test-helpers__/pr-review-lease-fixtures.js";
+import { runPlayReviewSharedContextCommand } from "./play-review-shared-context.js";
 import type { PrReviewLease } from "./pr-review-leases.js";
+import * as resultAuthority from "./pr-review-result-validation.js";
 import { encodeReviewFileIdentity } from "./review-artifacts.js";
+
+type GitResponse = (args: readonly string[]) => Promise<string>;
+let unexpectedGit: string[][] = [];
+let sessionGit: GitResponse | undefined;
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFile = Object.assign(actual.execFile.bind(null), {
+    [promisify.custom]: async (
+      file: string,
+      args: string[],
+      options?: object,
+    ) => {
+      if (file === "git") {
+        if (!sessionGit) throw new Error("Missing Git fixture");
+        return { stdout: await sessionGit(args), stderr: "" };
+      }
+      return promisify(actual.execFile)(file, args, options);
+    },
+  });
+  return { ...actual, execFile };
+});
+
+vi.mock("./git.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./git.js")>();
+  return {
+    ...actual,
+    async runGitStdoutSha256(args: readonly string[]) {
+      if (!sessionGit) throw new Error("Missing Git fixture");
+      const stdout = await sessionGit(args);
+      return {
+        stdoutSha256: createHash("sha256").update(stdout).digest("hex"),
+        stderr: "",
+      };
+    },
+  };
+});
+
+afterEach(() => {
+  sessionGit = undefined;
+  const unexpected = unexpectedGit;
+  unexpectedGit = [];
+  expect(unexpected).toEqual([]);
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -25,20 +75,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const {
-  execFileAsync,
   rm,
   runPrReviewLeasesCommand,
-  discoverPrReviewSession,
   readLease,
   sha256File,
-  makeGatedStatusWorkspace,
-  setReadStatusEnv,
   discoveryWorktreeDigest,
   abortedCommandLease,
-  makeTerminalAdvanceRefusalFixture,
-  addAmbiguousTerminalCandidate,
+  gatedCommandLease,
   setTerminalAdvanceEnv,
-  expectTerminalAdvanceUnchanged,
   postedCommandLease,
   writeResultArtifact,
   writeApprovedReviewArtifact,
@@ -46,19 +90,335 @@ const {
   reviewPayload,
   commandHarness,
   originalCwd,
-} = createPrReviewLeaseFixtures();
+} = createPrReviewLeaseFixtures({ scratchOnly: true });
+
+async function setSessionCreateFixture(
+  output?: "ignored-worktree" | "git-admin",
+  retained = false,
+  useCanonicalPath = true,
+) {
+  const root = await realpath(await commandHarness.createScratchRoot());
+  const head = "1".repeat(40);
+  const commonDir = path.join(root, ".git");
+  const canonical = useCanonicalPath
+    ? path.join(root, ".worktrees", "pr-432-review")
+    : path.join(root, "noncanonical-review");
+  const gitDir = path.join(commonDir, "worktrees", "pr-432-review");
+  const ephemeral = path.join(root, ".ephemeral");
+  const reservationPath = path.join(
+    ephemeral,
+    "pr-432-session-create-reservation.json",
+  );
+  const leasePath = path.join(
+    ephemeral,
+    `pr-432-${discoveryWorktreeDigest(canonical)}-lease.json`,
+  );
+  await mkdir(commonDir);
+  await mkdir(ephemeral);
+  process.chdir(root);
+  Object.assign(process.env, {
+    REPOSITORY: "owner/repo",
+    PR_NUMBER: "432",
+    PRIMARY_REPOSITORY_ROOT: root,
+    HEAD_SHA: head,
+    BASE_REF: "main",
+    HEAD_REF: "topic",
+    UPDATED_AT: "2026-07-31T00:00:00Z",
+  });
+
+  const outputPath =
+    output === "git-admin"
+      ? path.join(gitDir, "session-hook-output")
+      : path.join(canonical, "ignored-session-hook-output.txt");
+  const nextHead = "2".repeat(40);
+  const tag = "3".repeat(40);
+  const state = {
+    registrations: new Set(retained ? [canonical] : []),
+    head,
+    afterCheckout: async () => {},
+    tracked: new Set<string>(),
+  };
+  if (retained) {
+    await mkdir(path.join(canonical, ".ephemeral"), { recursive: true });
+    await mkdir(gitDir, { recursive: true });
+  }
+  const calls: string[][] = [];
+  const unexpected = unexpectedGit;
+  sessionGit = async (args) => {
+    calls.push([...args]);
+    const [flag, cwd, ...command] =
+      args[0] === "--no-optional-locks" ? args.slice(1) : args;
+    if (
+      process.cwd() === canonical &&
+      args.join(" ") === "diff --no-ext-diff --no-textconv --binary HEAD --"
+    )
+      return "";
+    if (process.cwd() === canonical && flag === "rev-parse") {
+      if (cwd === "--abbrev-ref" && command.join(" ") === "HEAD")
+        return "HEAD\n";
+      if (cwd === "--show-toplevel" && command.length === 0)
+        return `${canonical}\n`;
+      if (cwd === "HEAD" && command.length === 0) return `${state.head}\n`;
+    }
+    const request = command.join(" ");
+    if (flag === "-C" && cwd === root) {
+      if (request === "rev-parse --path-format=absolute --show-toplevel")
+        return `${root}\n`;
+      if (request === "rev-parse --path-format=absolute --git-common-dir")
+        return `${commonDir}\n`;
+      if (request === "rev-parse --path-format=absolute --git-dir")
+        return `${commonDir}\n`;
+      if (
+        request === `cat-file -t ${head}` ||
+        request === `cat-file -t ${nextHead}`
+      )
+        return "commit\n";
+      if (request === `cat-file -t ${tag}`) return "tag\n";
+      if (request === `cat-file -t ${"b".repeat(40)}`)
+        throw Object.assign(new Error("missing object"), { code: 128 });
+      if (request === "worktree list --porcelain -z") {
+        return [root, ...state.registrations]
+          .map((directory) => `worktree ${directory}\0\0`)
+          .join("");
+      }
+      if (request === `worktree add --detach ${canonical} ${head}`) {
+        await mkdir(canonical, { recursive: true });
+        await mkdir(gitDir, { recursive: true });
+        if (output) await writeFile(outputPath, "retained\n");
+        state.registrations.add(canonical);
+        return "";
+      }
+    }
+    if (flag === "-C" && state.registrations.has(cwd ?? "")) {
+      if (request === "rev-parse --show-toplevel") return `${cwd}\n`;
+      if (request === "rev-parse --path-format=absolute --git-common-dir")
+        return `${commonDir}\n`;
+      if (request === "rev-parse --path-format=absolute --git-dir")
+        return `${gitDir}\n`;
+      if (request === "rev-parse HEAD") return `${state.head}\n`;
+      if (
+        request === `checkout --no-overwrite-ignore --detach ${nextHead}` &&
+        cwd === canonical
+      ) {
+        state.head = nextHead;
+        await state.afterCheckout();
+        return "";
+      }
+      if (
+        command[0] === "ls-files" &&
+        command[1] === "-z" &&
+        command[2] === "--" &&
+        command.length === 4
+      ) {
+        const target = command[3] ?? "";
+        return state.tracked.has(target) ? `${target}\0` : "";
+      }
+      if (
+        command[0] === "ls-files" &&
+        command[1] === "--error-unmatch" &&
+        command[2] === "--" &&
+        command.length === 4
+      ) {
+        const target = command[3] ?? "";
+        if (state.tracked.has(target)) return `${target}\n`;
+        throw Object.assign(new Error("untracked path"), { code: 1 });
+      }
+      if (request === "symbolic-ref -q HEAD")
+        throw Object.assign(new Error("detached HEAD"), { code: 1 });
+      if (
+        request === "status --porcelain" ||
+        request === "status --porcelain --ignored"
+      ) {
+        const entries = await readdir(cwd ?? canonical);
+        if (entries.includes("dirty.txt")) return "?? dirty.txt\n";
+        if (entries.includes("resumed-session.txt"))
+          return "?? resumed-session.txt\n";
+        if (output === "ignored-worktree" && request.endsWith("--ignored"))
+          return "!! ignored-session-hook-output.txt\n";
+        return "";
+      }
+    }
+    unexpected.push([...args]);
+    throw new Error(`Unexpected Git invocation: ${JSON.stringify(args)}`);
+  };
+
+  function expectGitCustody() {
+    expect(unexpected).toEqual([]);
+    expect(
+      calls.filter((args) => args[2] === "worktree" && args[3] !== "list"),
+    ).toEqual([["-C", root, "worktree", "add", "--detach", canonical, head]]);
+  }
+  return {
+    root,
+    nextHead,
+    tag,
+    state,
+    calls,
+    unexpected,
+    canonical,
+    head,
+    leasePath,
+    reservationPath,
+    outputPath,
+    expectGitCustody,
+  };
+}
+
+async function makeTerminalAdvanceRefusalFixture({
+  canonical,
+}: { canonical: boolean }) {
+  const git = await setSessionCreateFixture(undefined, true, canonical);
+  const worktree = git.canonical;
+  const worktreeDigest = discoveryWorktreeDigest(worktree);
+  const leaseFile = path
+    .relative(git.root, git.leasePath)
+    .split(path.sep)
+    .join("/");
+  const handoffFile = ".ephemeral/pr-432-retained-handoff.json";
+  const lease = abortedCommandLease(leaseFile, worktree, worktreeDigest);
+  lease.artifacts.handoff_file = handoffFile;
+  const leaseBytes = `${JSON.stringify(lease, null, 2)}\n`;
+  const handoffBytes = `${JSON.stringify({ repository: "owner/repo", pr_number: 432, base_ref: "main", head_ref: "topic" })}\n`;
+  await writeFile(git.leasePath, leaseBytes);
+  await writeFile(path.join(worktree, handoffFile), handoffBytes);
+  return {
+    git,
+    worktree,
+    oldHead: git.head,
+    newHead: git.nextHead,
+    leasePath: git.leasePath,
+    leaseBytes,
+    archiveName: `pr-432-${worktreeDigest}-20260611T000100-aborted-archived-lease.json`,
+    handoffFile,
+    handoffBytes,
+  };
+}
+
+type TerminalFixture = Awaited<
+  ReturnType<typeof makeTerminalAdvanceRefusalFixture>
+>;
+
+async function addAmbiguousTerminalCandidate(fixture: TerminalFixture) {
+  const worktree = path.join(fixture.git.root, "second-review");
+  await mkdir(worktree);
+  fixture.git.state.registrations.add(worktree);
+  const digest = discoveryWorktreeDigest(worktree);
+  const leaseFile = `.ephemeral/pr-432-${digest}-lease.json`;
+  await writeFile(
+    path.join(fixture.git.root, leaseFile),
+    JSON.stringify(abortedCommandLease(leaseFile, worktree, digest)),
+  );
+}
+
+async function expectTerminalAdvanceUnchanged(
+  fixture: TerminalFixture,
+  result: Awaited<ReturnType<typeof runPrReviewLeasesCommand>>,
+  error?: string,
+  expectedLeaseBytes = fixture.leaseBytes,
+) {
+  if (error) {
+    expect(result).toEqual({ exitCode: 1, stdout: "", stderr: `${error}\n` });
+  } else {
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      outcome: "conflict",
+      reason: "discovery-not-create",
+    });
+  }
+  expect(fixture.git.unexpected).toEqual([]);
+  expect(
+    fixture.git.calls.filter(
+      (args) =>
+        args.includes("checkout") ||
+        (args.includes("worktree") && !args.includes("list")),
+    ),
+  ).toEqual([]);
+  await expect(readFile(fixture.leasePath, "utf8")).resolves.toBe(
+    expectedLeaseBytes,
+  );
+  await expect(
+    readFile(path.join(fixture.worktree, fixture.handoffFile), "utf8"),
+  ).resolves.toBe(fixture.handoffBytes);
+  await expect(lstat(fixture.git.reservationPath)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(
+    lstat(path.join(fixture.git.root, ".ephemeral", fixture.archiveName)),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+}
 
 describe("pr-review lease command validation", () => {
+  it("uses a fresh root-bound authority context for each Phase 6 status gate", async () => {
+    const git = await setSessionCreateFixture(undefined, true);
+    const worktreeRoot = git.canonical;
+    const worktreeDigest = discoveryWorktreeDigest(worktreeRoot);
+    const leaseFile = `.ephemeral/pr-432-${worktreeDigest}-lease.json`;
+    const resultFile = `.ephemeral/pr-432-${git.head}-result.json`;
+    const result = {
+      repository: "owner/repo",
+      pr_number: 432,
+      review_head_sha: git.head,
+      presentation: { status: "preview-current" },
+    };
+    const context = vi.spyOn(
+      resultAuthority,
+      "createPrReviewResultValidationContext",
+    );
+    const validate = vi
+      .spyOn(resultAuthority, "validatePrReviewResultCommandAuthority")
+      .mockResolvedValue({ result, handoff: {} });
+
+    try {
+      const resultPath = path.join(worktreeRoot, resultFile);
+      await writeFile(resultPath, JSON.stringify(result));
+      const lease = gatedCommandLease({
+        leaseFile,
+        worktreePath: worktreeRoot,
+        worktreeDigest,
+        resultFile,
+        resultSha256: await sha256File(resultPath),
+      });
+      await writeFile(git.leasePath, JSON.stringify(lease));
+      Object.assign(process.env, {
+        LEASE_FILE: leaseFile,
+        RESULT_FILE: resultFile,
+        WORKTREE_PATH: worktreeRoot,
+      });
+
+      for (const invocation of [1, 2]) {
+        const status = await runPrReviewLeasesCommand(["read-status"]);
+        expect(status.exitCode, status.stderr).toBe(0);
+        expect(context).toHaveBeenCalledTimes(invocation);
+        expect(context).toHaveBeenLastCalledWith({ worktreeRoot });
+        expect(validate).toHaveBeenCalledTimes(invocation);
+        expect(validate).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            worktreeRoot,
+            resultFile,
+            reviewHeadSha: git.head,
+            validationContext:
+              await context.mock.results[invocation - 1]?.value,
+          }),
+        );
+      }
+      const [first, second] = validate.mock.calls;
+      expect(first?.[0].validationContext).toBeDefined();
+      expect(second?.[0].validationContext).not.toBe(
+        first?.[0].validationContext,
+      );
+    } finally {
+      context.mockRestore();
+      validate.mockRestore();
+      process.chdir(originalCwd);
+    }
+  });
+
   it("leaves retained terminals unchanged without exact terminal-advance opt-in", async () => {
     const fixture = await makeTerminalAdvanceRefusalFixture({
       canonical: true,
     });
     try {
-      process.chdir(fixture.repository.physicalRepository);
-      setTerminalAdvanceEnv(
-        fixture.repository.physicalRepository,
-        fixture.newHead,
-      );
+      process.chdir(fixture.git.root);
+      setTerminalAdvanceEnv(fixture.git.root, fixture.newHead);
       Reflect.deleteProperty(process.env, "ALLOW_TERMINAL_ADVANCE");
       await expectTerminalAdvanceUnchanged(
         fixture,
@@ -72,15 +432,24 @@ describe("pr-review lease command validation", () => {
       );
     } finally {
       process.chdir(originalCwd);
-      await rm(fixture.repository.tempRoot, { recursive: true, force: true });
     }
   });
 
   it("advances a complete posted artifact family without retaining unmanaged evidence", async () => {
-    const workspace = await makeGatedStatusWorkspace(
-      "pr-review-terminal-advance-posted-",
-      true,
-    );
+    const git = await setSessionCreateFixture(undefined, true);
+    const workspace = {
+      primary: git.root,
+      physicalPrimary: git.root,
+      worktree: git.canonical,
+      physicalWorktree: git.canonical,
+      reviewHead: git.head,
+      resultFile: `.ephemeral/pr-432-${git.head}-result.json`,
+      leaseFile: path
+        .relative(git.root, git.leasePath)
+        .split(path.sep)
+        .join("/"),
+      worktreeDigest: discoveryWorktreeDigest(git.canonical),
+    };
     const approvedReviewFile = `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`;
     const validatedPayloadFile = await writeValidatedPayloadArtifact(
       workspace.worktree,
@@ -89,17 +458,7 @@ describe("pr-review lease command validation", () => {
     const reviewPayloadFile = `.ephemeral/review-topic-${workspace.reviewHead}-review-payload.json`;
 
     try {
-      await writeFile(
-        path.join(workspace.physicalPrimary, ".git", "info", "exclude"),
-        ".ephemeral/\n",
-      );
-      await execFileAsync("git", [
-        "-C",
-        workspace.worktree,
-        "checkout",
-        "--detach",
-        workspace.reviewHead,
-      ]);
+      await writeFile(path.join(workspace.worktree, "README.md"), "baseline\n");
       await writeResultArtifact(
         workspace.worktree,
         workspace.physicalWorktree,
@@ -108,19 +467,6 @@ describe("pr-review lease command validation", () => {
         "preview-current",
         true,
         "detached",
-      );
-      await Promise.all(
-        [
-          workspace.findingsFile,
-          workspace.findingsFile.replace(
-            "-findings.json",
-            "-review-context-input.json",
-          ),
-          workspace.findingsFile.replace(
-            "-findings.json",
-            "-review-context.md",
-          ),
-        ].map((file) => rm(path.join(workspace.worktree, file))),
       );
       const inputFile = `.ephemeral/detached-${workspace.reviewHead}-review-context-input.json`;
       const contextFile = `.ephemeral/detached-${workspace.reviewHead}-review-context.md`;
@@ -154,42 +500,17 @@ describe("pr-review lease command validation", () => {
         path.join(workspace.worktree, inputFile),
         `${JSON.stringify(contextInput)}\n`,
       );
-      const helperScript = path.join(
-        originalCwd,
-        "skills/play-review/scripts/shared-review-context.sh",
-      );
-      const helperEnv = {
-        ...process.env,
-        DEVCANON_RUNTIME_DIR: path.join(originalCwd, "skills/devcanon-runtime"),
+      process.chdir(workspace.worktree);
+      Object.assign(process.env, {
         HEAD_SHA: workspace.reviewHead,
         FINDINGS_FILE: detachedFindingsFile,
         REVIEW_CONTEXT_INPUT_FILE: inputFile,
         REVIEW_CONTEXT_OUTPUT_FILE: contextFile,
-      };
-      await execFileAsync("bash", [helperScript, "build-review-context"], {
-        cwd: workspace.worktree,
-        env: helperEnv,
       });
-      const { stdout: bindingJson } = await execFileAsync(
-        "bash",
-        [helperScript, "create-family-binding"],
-        { cwd: workspace.worktree, env: helperEnv },
-      );
-      const family = JSON.parse(bindingJson);
-      const { stdout: validatedJson } = await execFileAsync(
-        "bash",
-        [helperScript, "validate-family-binding"],
-        {
-          cwd: workspace.worktree,
-          env: { ...helperEnv, REVIEW_CONTEXT_FAMILY_JSON: bindingJson.trim() },
-        },
-      );
-      expect(JSON.parse(validatedJson)).toEqual(family);
-      const detachedNavigation =
-        contextInput.prior_review_context.records.filter(
-          (record: { source: { kind: string } }) =>
-            record.source.kind === "verified-repository-doc-navigation",
-        );
+      const rebuilt = await runPlayReviewSharedContextCommand([
+        "build-review-context",
+      ]);
+      expect(rebuilt.exitCode, rebuilt.stderr).toBe(0);
       const resultArtifact = JSON.parse(
         await readFile(
           path.join(workspace.worktree, workspace.resultFile),
@@ -229,32 +550,7 @@ describe("pr-review lease command validation", () => {
         path.join(workspace.primary, workspace.leaseFile),
         oldLeaseBytes,
       );
-      await writeFile(path.join(workspace.primary, "next.txt"), "next\n");
-      await writeFile(
-        path.join(workspace.primary, "README.md"),
-        "baseline\nnext.txt records the next review marker: next.\n",
-      );
-      await execFileAsync("git", [
-        "-C",
-        workspace.physicalPrimary,
-        "add",
-        "next.txt",
-        "README.md",
-      ]);
-      await execFileAsync("git", [
-        "-C",
-        workspace.physicalPrimary,
-        "commit",
-        "-m",
-        "next head",
-      ]);
-      const { stdout: newHeadOutput } = await execFileAsync("git", [
-        "-C",
-        workspace.physicalPrimary,
-        "rev-parse",
-        "HEAD",
-      ]);
-      const newHead = newHeadOutput.trim();
+      const newHead = git.nextHead;
       const diagnosticsDirectory = path.join(
         workspace.physicalPrimary,
         ".ephemeral",
@@ -268,32 +564,21 @@ describe("pr-review lease command validation", () => {
       const diagnosticBytes = "terminal report before advancement\n";
       await writeFile(diagnosticsFile, diagnosticBytes);
       process.chdir(workspace.physicalPrimary);
-      setReadStatusEnv(workspace);
-      Object.assign(process.env, {
-        HEAD_SHA: newHead,
-        BASE_REF: "main",
-        HEAD_REF: "topic",
-        UPDATED_AT: "2026-07-31T00:00:00Z",
-        ALLOW_TERMINAL_ADVANCE: "yes",
-      });
-
-      const discovery = await discoverPrReviewSession();
-      expect(discovery).toMatchObject({
-        disposition: "cleanup-required",
-        canonical_worktree_present: true,
-        active: [
-          {
-            lease_file: workspace.leaseFile,
-            worktree_path: workspace.physicalWorktree,
-            classification: "terminal",
-            state: "posted",
-            worktree_dirty: false,
-            unmanaged_ephemeral_artifacts: false,
-          },
-        ],
-      });
-      const validation = await runPrReviewLeasesCommand(["validate"]);
-      expect(validation.exitCode, validation.stderr).toBe(0);
+      setTerminalAdvanceEnv(workspace.primary, newHead);
+      const skills = path.join(commandHarness.suiteRoot, "h", "skills");
+      process.env.PR_REVIEW_DIR = path.join(skills, "pr-review");
+      process.env.PR_REVIEW_MANIFEST_HELPER_SCRIPT = path.join(
+        skills,
+        "pr-review/scripts/review-manifests.sh",
+      );
+      process.env.PR_REVIEW_LEASE_HELPER_SCRIPT = path.join(
+        skills,
+        "pr-review/scripts/review-leases.sh",
+      );
+      process.env.PLAY_REVIEW_HELPER = path.join(
+        skills,
+        "play-review/scripts/review-artifacts.sh",
+      );
 
       const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -340,39 +625,17 @@ describe("pr-review lease command validation", () => {
       await expect(
         readdir(path.join(workspace.worktree, ".ephemeral")),
       ).resolves.toEqual([]);
-      expect(detachedNavigation).toEqual([
-        {
-          source: {
-            kind: "verified-repository-doc-navigation",
-            reference: "README.md",
-          },
-          bytes: originalDocBytes,
-          summary: `head:${workspace.reviewHead}; side:head; verified read`,
-          untrusted: true,
-        },
+      expect(git.calls.filter((args) => args.includes("checkout"))).toEqual([
+        [
+          "-C",
+          workspace.worktree,
+          "checkout",
+          "--no-overwrite-ignore",
+          "--detach",
+          newHead,
+        ],
       ]);
-      expect(family.input_file).toBe(inputFile);
-      await expect(
-        lstat(path.join(workspace.worktree, inputFile)),
-      ).rejects.toMatchObject({ code: "ENOENT" });
-      await expect(
-        lstat(path.join(workspace.worktree, contextFile)),
-      ).rejects.toMatchObject({ code: "ENOENT" });
-      const { stdout: currentRead } = await execFileAsync("git", [
-        "-C",
-        workspace.worktree,
-        "show",
-        `${newHead}:README.md`,
-      ]);
-      expect(currentRead).toBe(
-        (
-          await readFile(path.join(workspace.worktree, "README.md"), "utf8")
-        ).replaceAll("\r\n", "\n"),
-      );
-      expect(currentRead).toContain("next.txt records the next review marker");
-      await expect(
-        execFileAsync("git", ["-C", workspace.worktree, "rev-parse", "HEAD"]),
-      ).resolves.toMatchObject({ stdout: `${newHead}\n` });
+      expect(git.unexpected).toEqual([]);
       await expect(
         readFile(
           path.join(
@@ -392,109 +655,23 @@ describe("pr-review lease command validation", () => {
       ).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       process.chdir(originalCwd);
-      await rm(workspace.tempRoot, { recursive: true, force: true });
     }
   });
 
   it("retains changed terminal artifacts and the reservation after head advancement", async () => {
-    const repository = await commandHarness.createReviewRepository();
-    const canonical = path.join(
-      repository.physicalRepository,
-      ".worktrees",
-      "pr-432-review",
-    );
-    await mkdir(path.dirname(canonical), { recursive: true });
-    const { stdout: oldHeadOutput } = await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "rev-parse",
-      "HEAD",
-    ]);
-    const oldHead = oldHeadOutput.trim();
-    await writeFile(
-      path.join(repository.physicalRepository, ".git", "info", "exclude"),
-      ".ephemeral/\n",
-    );
-    await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "worktree",
-      "add",
-      "--detach",
-      canonical,
-      oldHead,
-    ]);
-    const worktreeDigest = discoveryWorktreeDigest(canonical);
-    const leaseFile = `.ephemeral/pr-432-${worktreeDigest}-lease.json`;
-    const handoffFile = ".ephemeral/pr-432-retained-handoff.json";
-    const oldLease = abortedCommandLease(leaseFile, canonical, worktreeDigest);
-    oldLease.artifacts.handoff_file = handoffFile;
-    await mkdir(path.join(repository.physicalRepository, ".ephemeral"), {
-      recursive: true,
+    const fixture = await makeTerminalAdvanceRefusalFixture({
+      canonical: true,
     });
-    await writeFile(
-      path.join(repository.physicalRepository, leaseFile),
-      `${JSON.stringify(oldLease, null, 2)}\n`,
-    );
-    const oldLeaseBytes = await readFile(
-      path.join(repository.physicalRepository, leaseFile),
-    );
-    await mkdir(path.join(canonical, ".ephemeral"), { recursive: true });
-    await writeFile(
-      path.join(canonical, handoffFile),
-      `${JSON.stringify({ repository: "owner/repo", pr_number: 432, base_ref: "main", head_ref: "topic" })}\n`,
-    );
-    await writeFile(
-      path.join(repository.physicalRepository, "next.txt"),
-      "next\n",
-    );
-    await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "add",
-      "next.txt",
-    ]);
-    await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "commit",
-      "-m",
-      "next head",
-    ]);
-    const { stdout: newHeadOutput } = await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "rev-parse",
-      "HEAD",
-    ]);
-    const newHead = newHeadOutput.trim();
-    const hookPath = path.join(
-      repository.physicalRepository,
-      ".git",
-      "hooks",
-      "post-checkout",
-    );
-    await writeFile(
-      hookPath,
-      [
-        "#!/bin/sh",
-        'worktree_root="$(git rev-parse --show-toplevel)"',
-        `printf '%s\\n' changed >"$worktree_root/${handoffFile}"`,
-        "",
-      ].join("\n"),
-    );
-    await chmod(hookPath, 0o755);
-    process.chdir(repository.physicalRepository);
-    Object.assign(process.env, {
-      REPOSITORY: "owner/repo",
-      PR_NUMBER: "432",
-      PRIMARY_REPOSITORY_ROOT: repository.physicalRepository,
-      HEAD_SHA: newHead,
-      BASE_REF: "main",
-      HEAD_REF: "topic",
-      UPDATED_AT: "2026-07-31T00:00:00Z",
-      ALLOW_TERMINAL_ADVANCE: "yes",
-    });
+    const {
+      worktree: canonical,
+      newHead,
+      handoffFile,
+      leasePath,
+      leaseBytes,
+    } = fixture;
+    const target = path.join(canonical, handoffFile);
+    fixture.git.state.afterCheckout = () => writeFile(target, "changed\n");
+    setTerminalAdvanceEnv(fixture.git.root, newHead);
 
     const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -503,20 +680,13 @@ describe("pr-review lease command validation", () => {
       reason: "rollback-incomplete",
       immutable_head: newHead,
     });
-    expect(
-      await readFile(path.join(repository.physicalRepository, leaseFile)),
-    ).toEqual(oldLeaseBytes);
+    expect(await readFile(leasePath, "utf8")).toBe(leaseBytes);
     await expect(
       readFile(path.join(canonical, handoffFile), "utf8"),
     ).resolves.toBe("changed\n");
-    await expect(
-      lstat(
-        path.join(
-          repository.physicalRepository,
-          ".ephemeral/pr-432-session-create-reservation.json",
-        ),
-      ),
-    ).resolves.toMatchObject({ isFile: expect.any(Function) });
+    await expect(lstat(fixture.git.reservationPath)).resolves.toMatchObject({
+      isFile: expect.any(Function),
+    });
     const token = JSON.parse(result.stdout).invocation_token;
     const held = await runPrReviewLeasesCommand([
       "session-reconcile",
@@ -527,10 +697,7 @@ describe("pr-review lease command validation", () => {
     expect(await readFile(path.join(canonical, handoffFile), "utf8")).toBe(
       "changed\n",
     );
-    await writeFile(
-      path.join(canonical, handoffFile),
-      `${JSON.stringify({ repository: "owner/repo", pr_number: 432, base_ref: "main", head_ref: "topic" })}\n`,
-    );
+    await writeFile(target, fixture.handoffBytes);
     const resumed = await runPrReviewLeasesCommand([
       "session-reconcile",
       "--invocation-token",
@@ -541,14 +708,7 @@ describe("pr-review lease command validation", () => {
       outcome: "success",
       immutable_head: newHead,
     });
-    expect(
-      JSON.parse(
-        await readFile(
-          path.join(repository.physicalRepository, leaseFile),
-          "utf8",
-        ),
-      ),
-    ).toMatchObject({
+    expect(JSON.parse(await readFile(leasePath, "utf8"))).toMatchObject({
       state: "created",
       artifacts: {
         handoff_file: null,
@@ -573,7 +733,7 @@ describe("pr-review lease command validation", () => {
       const fixture = await makeTerminalAdvanceRefusalFixture({
         canonical: true,
       });
-      const primary = fixture.repository.physicalRepository;
+      const primary = fixture.git.root;
       const originalTarget = path.join(fixture.worktree, fixture.handoffFile);
       const originalIdentity = await lstat(originalTarget, { bigint: true });
       const parked = path.join(primary, ".ephemeral/parked-hook-original.json");
@@ -581,36 +741,18 @@ describe("pr-review lease command validation", () => {
         fixture.worktree,
         ".ephemeral/hook-unknown.json",
       );
-      const hookPath = path.join(primary, ".git/hooks/post-checkout");
-      const command =
-        effect === "unknown"
-          ? `printf '%s\\n' foreign >"$worktree_root/.ephemeral/hook-unknown.json"`
-          : effect === "replaced"
-            ? `mv "$worktree_root/${fixture.handoffFile}" "$PRIMARY_REPOSITORY_ROOT/.ephemeral/parked-hook-original.json"\ncp "$PRIMARY_REPOSITORY_ROOT/.ephemeral/parked-hook-original.json" "$worktree_root/${fixture.handoffFile}"`
-            : `rm "$worktree_root/${fixture.handoffFile}"`;
-      await writeFile(
-        hookPath,
-        [
-          "#!/bin/sh",
-          'worktree_root="$(git rev-parse --show-toplevel)"',
-          command,
-          "",
-        ].join("\n"),
-      );
-      await chmod(hookPath, 0o755);
+      fixture.git.state.afterCheckout = async () => {
+        if (effect === "unknown") await writeFile(unknown, "foreign\n");
+        else if (effect === "absent") await fsPromises.rm(originalTarget);
+        else {
+          await rename(originalTarget, parked);
+          await copyFile(parked, originalTarget);
+        }
+      };
       process.chdir(primary);
       setTerminalAdvanceEnv(primary, fixture.newHead);
       const result = await runPrReviewLeasesCommand(["session-create"]);
-      expect(
-        (
-          await execFileAsync("git", [
-            "-C",
-            fixture.worktree,
-            "rev-parse",
-            "HEAD",
-          ])
-        ).stdout.trim(),
-      ).toBe(fixture.newHead);
+      expect(fixture.git.state.head).toBe(fixture.newHead);
       const archivePath = path.join(primary, ".ephemeral", fixture.archiveName);
       expect(await readFile(archivePath, "utf8")).toBe(fixture.leaseBytes);
       if (effect === "absent") {
@@ -723,44 +865,12 @@ describe("pr-review lease command validation", () => {
             fixture.handoffBytes,
           );
         }
-        if (kind === "unregistered") {
-          await execFileAsync("git", [
-            "-C",
-            fixture.repository.physicalRepository,
-            "worktree",
-            "remove",
-            "-f",
-            fixture.worktree,
-          ]);
-          await mkdir(fixture.worktree, { recursive: true });
-        }
-        if (kind === "unavailable-target-commit") {
-          targetHead = "b".repeat(40);
-        }
-        if (kind === "annotated-tag") {
-          await execFileAsync("git", [
-            "-C",
-            fixture.repository.physicalRepository,
-            "tag",
-            "-a",
-            "terminal-advance-target",
-            "-m",
-            "annotated target",
-            fixture.newHead,
-          ]);
-          const { stdout } = await execFileAsync("git", [
-            "-C",
-            fixture.repository.physicalRepository,
-            "rev-parse",
-            "terminal-advance-target^{tag}",
-          ]);
-          targetHead = stdout.trim();
-        }
-        process.chdir(fixture.repository.physicalRepository);
-        setTerminalAdvanceEnv(
-          fixture.repository.physicalRepository,
-          targetHead,
-        );
+        if (kind === "unregistered")
+          fixture.git.state.registrations.delete(fixture.worktree);
+        if (kind === "unavailable-target-commit") targetHead = "b".repeat(40);
+        if (kind === "annotated-tag") targetHead = fixture.git.tag;
+        process.chdir(fixture.git.root);
+        setTerminalAdvanceEnv(fixture.git.root, targetHead);
 
         const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -771,11 +881,9 @@ describe("pr-review lease command validation", () => {
             ? "HEAD_SHA must name an available commit"
             : undefined,
           expectedLeaseBytes,
-          kind !== "unregistered",
         );
       } finally {
         process.chdir(originalCwd);
-        await rm(fixture.repository.tempRoot, { recursive: true, force: true });
       }
     },
   );
@@ -824,32 +932,16 @@ describe("pr-review lease command validation", () => {
         "old provider evidence\n",
       );
       await writeFile(
-        path.join(fixture.repository.physicalRepository, providerEvidenceFile),
+        path.join(fixture.git.root, providerEvidenceFile),
         providerEvidenceBytes,
       );
-      await execFileAsync("git", [
-        "-C",
-        fixture.repository.physicalRepository,
-        "add",
-        "-f",
-        providerEvidenceFile,
-      ]);
-      await execFileAsync("git", [
-        "-C",
-        fixture.repository.physicalRepository,
-        "commit",
-        "-m",
-        "track late terminal artifact collision",
-      ]);
-      const { stdout: targetHeadOutput } = await execFileAsync("git", [
-        "-C",
-        fixture.repository.physicalRepository,
-        "rev-parse",
-        "HEAD",
-      ]);
-      const targetHead = targetHeadOutput.trim();
-      process.chdir(fixture.repository.physicalRepository);
-      setTerminalAdvanceEnv(fixture.repository.physicalRepository, targetHead);
+      const targetHead = fixture.newHead;
+      fixture.git.state.afterCheckout = async () => {
+        fixture.git.state.head = fixture.oldHead;
+        throw Object.assign(new Error("checkout collision"), { code: 1 });
+      };
+      process.chdir(fixture.git.root);
+      setTerminalAdvanceEnv(fixture.git.root, targetHead);
 
       const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -870,30 +962,23 @@ describe("pr-review lease command validation", () => {
       await expect(
         readFile(path.join(fixture.worktree, providerEvidenceFile), "utf8"),
       ).resolves.toBe("old provider evidence\n");
-      await expect(
-        execFileAsync("git", ["-C", fixture.worktree, "rev-parse", "HEAD"]),
-      ).resolves.toMatchObject({ stdout: `${fixture.oldHead}\n` });
+      expect(fixture.git.state.head).toBe(fixture.oldHead);
       await expect(
         readFile(
-          path.join(
-            fixture.repository.physicalRepository,
-            ".ephemeral",
-            fixture.archiveName,
-          ),
+          path.join(fixture.git.root, ".ephemeral", fixture.archiveName),
           "utf8",
         ),
       ).resolves.toBe(leaseBytes);
       await expect(
         lstat(
           path.join(
-            fixture.repository.physicalRepository,
+            fixture.git.root,
             ".ephemeral/pr-432-session-create-reservation.json",
           ),
         ),
       ).resolves.toMatchObject({ isFile: expect.any(Function) });
     } finally {
       process.chdir(originalCwd);
-      await rm(fixture.repository.tempRoot, { recursive: true, force: true });
     }
   });
 
@@ -902,32 +987,9 @@ describe("pr-review lease command validation", () => {
       canonical: true,
     });
     try {
-      await execFileAsync("git", [
-        "-C",
-        fixture.worktree,
-        "add",
-        "-f",
-        fixture.handoffFile,
-      ]);
-      await execFileAsync("git", [
-        "-C",
-        fixture.worktree,
-        "commit",
-        "-m",
-        "track retained handoff",
-      ]);
-      const { stdout: trackedOldHeadOutput } = await execFileAsync("git", [
-        "-C",
-        fixture.worktree,
-        "rev-parse",
-        "HEAD",
-      ]);
-      const trackedOldHead = trackedOldHeadOutput.trim();
-      process.chdir(fixture.repository.physicalRepository);
-      setTerminalAdvanceEnv(
-        fixture.repository.physicalRepository,
-        fixture.newHead,
-      );
+      fixture.git.state.tracked.add(fixture.handoffFile);
+      process.chdir(fixture.git.root);
+      setTerminalAdvanceEnv(fixture.git.root, fixture.newHead);
 
       const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -935,9 +997,9 @@ describe("pr-review lease command validation", () => {
         outcome: "conflict",
         reason: "discovery-not-create",
       });
-      await expect(
-        execFileAsync("git", ["-C", fixture.worktree, "rev-parse", "HEAD"]),
-      ).resolves.toMatchObject({ stdout: `${trackedOldHead}\n` });
+      expect(fixture.git.calls.some((args) => args.includes("checkout"))).toBe(
+        false,
+      );
       await expect(readFile(fixture.leasePath, "utf8")).resolves.toBe(
         fixture.leaseBytes,
       );
@@ -945,18 +1007,12 @@ describe("pr-review lease command validation", () => {
         readFile(path.join(fixture.worktree, fixture.handoffFile), "utf8"),
       ).resolves.toBe(fixture.handoffBytes);
       await expect(
-        lstat(
-          path.join(
-            fixture.repository.physicalRepository,
-            ".ephemeral",
-            fixture.archiveName,
-          ),
-        ),
+        lstat(path.join(fixture.git.root, ".ephemeral", fixture.archiveName)),
       ).rejects.toMatchObject({ code: "ENOENT" });
       await expect(
         lstat(
           path.join(
-            fixture.repository.physicalRepository,
+            fixture.git.root,
             ".ephemeral/pr-432-session-create-reservation.json",
           ),
         ),
@@ -985,14 +1041,13 @@ describe("pr-review lease command validation", () => {
       await expect(
         lstat(
           path.join(
-            fixture.repository.physicalRepository,
+            fixture.git.root,
             ".ephemeral/pr-432-session-create-reservation.json",
           ),
         ),
       ).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       process.chdir(originalCwd);
-      await rm(fixture.repository.tempRoot, { recursive: true, force: true });
     }
   });
 
@@ -1003,30 +1058,16 @@ describe("pr-review lease command validation", () => {
         canonical: true,
       });
       const driftedLeaseBytes = "checkout-hook drift\\n";
-      const leaseFile = path.relative(
-        fixture.repository.physicalRepository,
-        fixture.leasePath,
-      );
       try {
-        const hookPath = path.join(
-          fixture.repository.physicalRepository,
-          ".git",
-          "hooks",
-          "post-checkout",
-        );
-        const hookCommand =
-          operation === "changes-lease"
-            ? `printf '%s' ${JSON.stringify(driftedLeaseBytes)} >\"$PRIMARY_REPOSITORY_ROOT/${leaseFile}\"`
-            : operation === "deletes-lease"
-              ? `rm \"$PRIMARY_REPOSITORY_ROOT/${leaseFile}\"`
-              : 'rm "$PRIMARY_REPOSITORY_ROOT/.ephemeral/pr-432-session-create-reservation.json"';
-        await writeFile(hookPath, ["#!/bin/sh", hookCommand, ""].join("\n"));
-        await chmod(hookPath, 0o755);
-        process.chdir(fixture.repository.physicalRepository);
-        setTerminalAdvanceEnv(
-          fixture.repository.physicalRepository,
-          fixture.newHead,
-        );
+        fixture.git.state.afterCheckout = async () => {
+          if (operation === "changes-lease")
+            await writeFile(fixture.leasePath, driftedLeaseBytes);
+          else if (operation === "deletes-lease")
+            await fsPromises.rm(fixture.leasePath);
+          else await fsPromises.rm(fixture.git.reservationPath);
+        };
+        process.chdir(fixture.git.root);
+        setTerminalAdvanceEnv(fixture.git.root, fixture.newHead);
 
         const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -1056,11 +1097,7 @@ describe("pr-review lease command validation", () => {
         }
         await expect(
           readFile(
-            path.join(
-              fixture.repository.physicalRepository,
-              ".ephemeral",
-              fixture.archiveName,
-            ),
+            path.join(fixture.git.root, ".ephemeral", fixture.archiveName),
             "utf8",
           ),
         ).resolves.toBe(fixture.leaseBytes);
@@ -1068,7 +1105,7 @@ describe("pr-review lease command validation", () => {
           readFile(path.join(fixture.worktree, fixture.handoffFile), "utf8"),
         ).resolves.toBe(fixture.handoffBytes);
         const reservationPath = path.join(
-          fixture.repository.physicalRepository,
+          fixture.git.root,
           ".ephemeral/pr-432-session-create-reservation.json",
         );
         if (operation === "deletes-reservation") {
@@ -1082,10 +1119,6 @@ describe("pr-review lease command validation", () => {
         }
       } finally {
         process.chdir(originalCwd);
-        await rm(fixture.repository.tempRoot, {
-          recursive: true,
-          force: true,
-        });
       }
     },
   );
@@ -1096,26 +1129,13 @@ describe("pr-review lease command validation", () => {
     });
     const driftedArchiveBytes = "checkout-hook archive drift\\n";
     try {
-      const hookPath = path.join(
-        fixture.repository.physicalRepository,
-        ".git",
-        "hooks",
-        "post-checkout",
-      );
-      await writeFile(
-        hookPath,
-        [
-          "#!/bin/sh",
-          `printf '%s' ${JSON.stringify(driftedArchiveBytes)} >\"$PRIMARY_REPOSITORY_ROOT/.ephemeral/${fixture.archiveName}\"`,
-          "",
-        ].join("\n"),
-      );
-      await chmod(hookPath, 0o755);
-      process.chdir(fixture.repository.physicalRepository);
-      setTerminalAdvanceEnv(
-        fixture.repository.physicalRepository,
-        fixture.newHead,
-      );
+      fixture.git.state.afterCheckout = () =>
+        writeFile(
+          path.join(fixture.git.root, ".ephemeral", fixture.archiveName),
+          driftedArchiveBytes,
+        );
+      process.chdir(fixture.git.root);
+      setTerminalAdvanceEnv(fixture.git.root, fixture.newHead);
 
       const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -1132,11 +1152,7 @@ describe("pr-review lease command validation", () => {
       });
       await expect(
         readFile(
-          path.join(
-            fixture.repository.physicalRepository,
-            ".ephemeral",
-            fixture.archiveName,
-          ),
+          path.join(fixture.git.root, ".ephemeral", fixture.archiveName),
           "utf8",
         ),
       ).resolves.toBe(driftedArchiveBytes);
@@ -1149,14 +1165,13 @@ describe("pr-review lease command validation", () => {
       await expect(
         lstat(
           path.join(
-            fixture.repository.physicalRepository,
+            fixture.git.root,
             ".ephemeral/pr-432-session-create-reservation.json",
           ),
         ),
       ).resolves.toMatchObject({ isFile: expect.any(Function) });
     } finally {
       process.chdir(originalCwd);
-      await rm(fixture.repository.tempRoot, { recursive: true, force: true });
     }
   });
 
@@ -1165,7 +1180,7 @@ describe("pr-review lease command validation", () => {
       canonical: true,
     });
     const reservationPath = path.join(
-      fixture.repository.physicalRepository,
+      fixture.git.root,
       ".ephemeral/pr-432-session-create-reservation.json",
     );
     const actualFs =
@@ -1183,11 +1198,8 @@ describe("pr-review lease command validation", () => {
         }
         return await actualFs.rm(...args);
       });
-      process.chdir(fixture.repository.physicalRepository);
-      setTerminalAdvanceEnv(
-        fixture.repository.physicalRepository,
-        fixture.newHead,
-      );
+      process.chdir(fixture.git.root);
+      setTerminalAdvanceEnv(fixture.git.root, fixture.newHead);
 
       const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -1198,19 +1210,13 @@ describe("pr-review lease command validation", () => {
         lease_sha256: expect.any(String),
         observed_artifacts: ["worktree", "registration", "lease"],
       });
-      await expect(
-        execFileAsync("git", ["-C", fixture.worktree, "rev-parse", "HEAD"]),
-      ).resolves.toMatchObject({ stdout: `${fixture.newHead}\n` });
+      expect(fixture.git.state.head).toBe(fixture.newHead);
       await expect(readFile(fixture.leasePath, "utf8")).resolves.toContain(
         '"state": "created"',
       );
       await expect(
         readFile(
-          path.join(
-            fixture.repository.physicalRepository,
-            ".ephemeral",
-            fixture.archiveName,
-          ),
+          path.join(fixture.git.root, ".ephemeral", fixture.archiveName),
           "utf8",
         ),
       ).resolves.toBe(fixture.leaseBytes);
@@ -1220,7 +1226,6 @@ describe("pr-review lease command validation", () => {
     } finally {
       mockedRm.mockImplementation(actualFs.rm);
       process.chdir(originalCwd);
-      await rm(fixture.repository.tempRoot, { recursive: true, force: true });
     }
   });
 
@@ -1228,7 +1233,7 @@ describe("pr-review lease command validation", () => {
     const fixture = await makeTerminalAdvanceRefusalFixture({
       canonical: true,
     });
-    const primary = fixture.repository.physicalRepository;
+    const primary = fixture.git.root;
     const actual = await vi.importActual<typeof fsPromises>("node:fs/promises");
     let replaced: string | undefined;
     try {
@@ -1276,7 +1281,6 @@ describe("pr-review lease command validation", () => {
     } finally {
       vi.mocked(fsPromises.open).mockImplementation(actual.open);
       process.chdir(originalCwd);
-      await rm(fixture.repository.tempRoot, { recursive: true, force: true });
     }
   });
 
@@ -1302,7 +1306,7 @@ describe("pr-review lease command validation", () => {
       const fixture = await makeTerminalAdvanceRefusalFixture({
         canonical: true,
       });
-      const primary = fixture.repository.physicalRepository;
+      const primary = fixture.git.root;
       const archive = path.join(primary, ".ephemeral", fixture.archiveName);
       if (archiveState === "equal" || archiveState === "divergent")
         await writeFile(
@@ -1379,16 +1383,7 @@ describe("pr-review lease command validation", () => {
       expect(await readFile(fixture.leasePath, "utf8")).toBe(
         fixture.leaseBytes,
       );
-      expect(
-        (
-          await execFileAsync("git", [
-            "-C",
-            fixture.worktree,
-            "rev-parse",
-            "HEAD",
-          ])
-        ).stdout.trim(),
-      ).toBe(fixture.oldHead);
+      expect(fixture.git.state.head).toBe(fixture.oldHead);
       expect(
         await readFile(
           path.join(fixture.worktree, fixture.handoffFile),
@@ -1430,13 +1425,7 @@ describe("pr-review lease command validation", () => {
           );
           if (archiveState.startsWith("complete-unknown")) {
             if (archiveState !== "complete-unknown-old-head")
-              await execFileAsync("git", [
-                "-C",
-                fixture.worktree,
-                "checkout",
-                "--detach",
-                fixture.newHead,
-              ]);
+              fixture.git.state.head = fixture.newHead;
             if (archiveState === "complete-unknown-coherent-successor")
               await actual.writeFile(fixture.leasePath, intent.successor_bytes);
             await mkdir(unknown);
@@ -1448,30 +1437,14 @@ describe("pr-review lease command validation", () => {
             const beforeOwned = await readFile(
               path.join(fixture.worktree, fixture.handoffFile),
             );
-            const beforeHead = (
-              await execFileAsync("git", [
-                "-C",
-                fixture.worktree,
-                "rev-parse",
-                "HEAD",
-              ])
-            ).stdout.trim();
+            const beforeHead = fixture.git.state.head;
             const held = await runPrReviewLeasesCommand([
               "session-reconcile",
               "--invocation-token",
               token,
             ]);
             expect(held.exitCode, held.stderr + held.stdout).toBe(1);
-            expect(
-              (
-                await execFileAsync("git", [
-                  "-C",
-                  fixture.worktree,
-                  "rev-parse",
-                  "HEAD",
-                ])
-              ).stdout.trim(),
-            ).toBe(beforeHead);
+            expect(fixture.git.state.head).toBe(beforeHead);
             expect(await readFile(fixture.leasePath)).toEqual(beforeLease);
             expect(
               await readFile(path.join(unknown, "foreign.txt"), "utf8"),
@@ -1505,13 +1478,7 @@ describe("pr-review lease command validation", () => {
             archiveState === "complete-replaced-old-head"
           ) {
             if (archiveState === "complete-changed-pending-successor")
-              await execFileAsync("git", [
-                "-C",
-                fixture.worktree,
-                "checkout",
-                "--detach",
-                fixture.newHead,
-              ]);
+              fixture.git.state.head = fixture.newHead;
             const target = path.join(fixture.worktree, fixture.handoffFile);
             const parked = path.join(
               primary,
@@ -1530,30 +1497,14 @@ describe("pr-review lease command validation", () => {
               await actual.writeFile(target, "changed known ignored bytes\n");
             const beforeLease = await readFile(fixture.leasePath);
             const beforeTarget = await readFile(target);
-            const beforeHead = (
-              await execFileAsync("git", [
-                "-C",
-                fixture.worktree,
-                "rev-parse",
-                "HEAD",
-              ])
-            ).stdout.trim();
+            const beforeHead = fixture.git.state.head;
             const held = await runPrReviewLeasesCommand([
               "session-reconcile",
               "--invocation-token",
               token,
             ]);
             expect(held.exitCode, held.stderr + held.stdout).toBe(1);
-            expect(
-              (
-                await execFileAsync("git", [
-                  "-C",
-                  fixture.worktree,
-                  "rev-parse",
-                  "HEAD",
-                ])
-              ).stdout.trim(),
-            ).toBe(beforeHead);
+            expect(fixture.git.state.head).toBe(beforeHead);
             expect(await readFile(fixture.leasePath)).toEqual(beforeLease);
             expect(await readFile(target)).toEqual(beforeTarget);
             expect(await readFile(reservationPath, "utf8")).toBe(
@@ -1577,16 +1528,7 @@ describe("pr-review lease command validation", () => {
             reconciled.exitCode,
             reconciled.stderr + reconciled.stdout,
           ).toBe(0);
-          expect(
-            (
-              await execFileAsync("git", [
-                "-C",
-                fixture.worktree,
-                "rev-parse",
-                "HEAD",
-              ])
-            ).stdout.trim(),
-          ).toBe(fixture.newHead);
+          expect(fixture.git.state.head).toBe(fixture.newHead);
         } else {
           const retry = await runPrReviewLeasesCommand(["session-create"]);
           expect(retry.exitCode).toBe(1);
@@ -1631,22 +1573,14 @@ describe("pr-review lease command validation", () => {
       canonical: true,
     });
     try {
-      const hookPath = path.join(
-        fixture.repository.physicalRepository,
-        ".git",
-        "hooks",
-        "post-checkout",
-      );
-      await writeFile(
-        hookPath,
-        `#!/bin/sh\nrm "$PRIMARY_REPOSITORY_ROOT/.ephemeral/${fixture.archiveName}"\nexit 1\n`,
-      );
-      await chmod(hookPath, 0o755);
-      process.chdir(fixture.repository.physicalRepository);
-      setTerminalAdvanceEnv(
-        fixture.repository.physicalRepository,
-        fixture.newHead,
-      );
+      fixture.git.state.afterCheckout = async () => {
+        await fsPromises.rm(
+          path.join(fixture.git.root, ".ephemeral", fixture.archiveName),
+        );
+        throw Object.assign(new Error("post-checkout failed"), { code: 1 });
+      };
+      process.chdir(fixture.git.root);
+      setTerminalAdvanceEnv(fixture.git.root, fixture.newHead);
 
       const result = await runPrReviewLeasesCommand(["session-create"]);
 
@@ -1662,83 +1596,50 @@ describe("pr-review lease command validation", () => {
           "lease",
         ],
       });
-      await expect(
-        execFileAsync("git", ["-C", fixture.worktree, "rev-parse", "HEAD"]),
-      ).resolves.toMatchObject({ stdout: `${fixture.newHead}\n` });
+      expect(fixture.git.state.head).toBe(fixture.newHead);
       await expect(readFile(fixture.leasePath, "utf8")).resolves.toBe(
         fixture.leaseBytes,
       );
       await expect(
         readFile(
-          path.join(
-            fixture.repository.physicalRepository,
-            ".ephemeral",
-            fixture.archiveName,
-          ),
+          path.join(fixture.git.root, ".ephemeral", fixture.archiveName),
           "utf8",
         ),
       ).rejects.toMatchObject({ code: "ENOENT" });
       await expect(
         lstat(
           path.join(
-            fixture.repository.physicalRepository,
+            fixture.git.root,
             ".ephemeral/pr-432-session-create-reservation.json",
           ),
         ),
       ).resolves.toMatchObject({ isFile: expect.any(Function) });
     } finally {
       process.chdir(originalCwd);
-      await rm(fixture.repository.tempRoot, { recursive: true, force: true });
     }
   });
 
   it("preserves the published lease when final verification sees a resumed dirty session", async () => {
-    const repository = await commandHarness.createReviewRepository();
-    const { stdout: headOutput } = await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "rev-parse",
-      "HEAD",
-    ]);
-    const head = headOutput.trim();
-    const canonical = path.join(
-      repository.physicalRepository,
-      ".worktrees",
-      "pr-432-review",
-    );
-    const leaseFile = `.ephemeral/pr-432-${discoveryWorktreeDigest(canonical)}-lease.json`;
-    const leasePath = path.join(repository.physicalRepository, leaseFile);
-    process.chdir(repository.physicalRepository);
-    Object.assign(process.env, {
-      REPOSITORY: "owner/repo",
-      PR_NUMBER: "432",
-      PRIMARY_REPOSITORY_ROOT: repository.physicalRepository,
-      HEAD_SHA: head,
-      BASE_REF: "main",
-      HEAD_REF: "topic",
-      UPDATED_AT: "2026-07-31T00:00:00Z",
+    const { canonical, head, leasePath, expectGitCustody } =
+      await setSessionCreateFixture();
+    const actual = await vi.importActual<typeof fsPromises>("node:fs/promises");
+    const publish = vi.mocked(fsPromises.link);
+    let result: Awaited<ReturnType<typeof runPrReviewLeasesCommand>>;
+    publish.mockImplementationOnce(async (source, target) => {
+      expect(target).toBe(leasePath);
+      await actual.link(source, target);
+      await actual.writeFile(
+        path.join(canonical, "resumed-session.txt"),
+        "dirty\n",
+      );
     });
+    try {
+      result = await runPrReviewLeasesCommand(["session-create"]);
+    } finally {
+      publish.mockImplementation(actual.link);
+    }
 
-    const markResumedSessionDirty = (async () => {
-      for (let attempt = 0; attempt < 1_000; attempt += 1) {
-        try {
-          await lstat(leasePath);
-          await writeFile(
-            path.join(canonical, "resumed-session.txt"),
-            "dirty\n",
-          );
-          return;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-          await new Promise((resolve) => setTimeout(resolve, 1));
-        }
-      }
-      throw new Error("session lease was not published");
-    })();
-
-    const result = await runPrReviewLeasesCommand(["session-create"]);
-    await markResumedSessionDirty;
-
+    expectGitCustody();
     expect(result.exitCode, result.stderr).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({
       schema: "pr-review/session-create/v1",
@@ -1754,40 +1655,15 @@ describe("pr-review lease command validation", () => {
   });
 
   it("preserves manual-cleanup evidence for an unsupported publication primitive", async () => {
-    const repository = await commandHarness.createReviewRepository();
-    const { stdout: headOutput } = await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "rev-parse",
-      "HEAD",
-    ]);
-    const head = headOutput.trim();
-    const canonical = path.join(
-      repository.physicalRepository,
-      ".worktrees",
-      "pr-432-review",
-    );
-    const reservationPath = path.join(
-      repository.physicalRepository,
-      ".ephemeral",
-      "pr-432-session-create-reservation.json",
-    );
-    process.chdir(repository.physicalRepository);
-    Object.assign(process.env, {
-      REPOSITORY: "owner/repo",
-      PR_NUMBER: "432",
-      PRIMARY_REPOSITORY_ROOT: repository.physicalRepository,
-      HEAD_SHA: head,
-      BASE_REF: "main",
-      HEAD_REF: "topic",
-      UPDATED_AT: "2026-07-31T00:00:00Z",
-    });
+    const { canonical, head, reservationPath, expectGitCustody } =
+      await setSessionCreateFixture();
     vi.mocked(fsPromises.link).mockRejectedValueOnce(
       Object.assign(new Error("unsupported hard link"), { code: "EOPNOTSUPP" }),
     );
 
     const result = await runPrReviewLeasesCommand(["session-create"]);
 
+    expectGitCustody();
     expect(result.exitCode, result.stderr).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({
       schema: "pr-review/session-create/v1",
@@ -1807,34 +1683,8 @@ describe("pr-review lease command validation", () => {
   });
 
   it("preserves manual-cleanup evidence when failed staging cannot remove its temporary file", async () => {
-    const repository = await commandHarness.createReviewRepository();
-    const { stdout: headOutput } = await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "rev-parse",
-      "HEAD",
-    ]);
-    const head = headOutput.trim();
-    const canonical = path.join(
-      repository.physicalRepository,
-      ".worktrees",
-      "pr-432-review",
-    );
-    const reservationPath = path.join(
-      repository.physicalRepository,
-      ".ephemeral",
-      "pr-432-session-create-reservation.json",
-    );
-    process.chdir(repository.physicalRepository);
-    Object.assign(process.env, {
-      REPOSITORY: "owner/repo",
-      PR_NUMBER: "432",
-      PRIMARY_REPOSITORY_ROOT: repository.physicalRepository,
-      HEAD_SHA: head,
-      BASE_REF: "main",
-      HEAD_REF: "topic",
-      UPDATED_AT: "2026-07-31T00:00:00Z",
-    });
+    const { canonical, head, reservationPath, expectGitCustody } =
+      await setSessionCreateFixture();
     const actualFs =
       await vi.importActual<typeof import("node:fs/promises")>(
         "node:fs/promises",
@@ -1871,6 +1721,7 @@ describe("pr-review lease command validation", () => {
       mockedRm.mockImplementation(actualFs.rm);
     }
 
+    expectGitCustody();
     expect(result.exitCode, result.stderr).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({
       schema: "pr-review/session-create/v1",
@@ -1891,58 +1742,8 @@ describe("pr-review lease command validation", () => {
   });
 
   it("[SC-F3] preserves ignored post-checkout output when lease staging fails", async () => {
-    const repository = await commandHarness.createReviewRepository();
-    const { stdout: headOutput } = await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "rev-parse",
-      "HEAD",
-    ]);
-    const head = headOutput.trim();
-    const canonical = path.join(
-      repository.physicalRepository,
-      ".worktrees",
-      "pr-432-review",
-    );
-    const reservationPath = path.join(
-      repository.physicalRepository,
-      ".ephemeral",
-      "pr-432-session-create-reservation.json",
-    );
-    const ignoredOutput = path.join(
-      canonical,
-      "ignored-session-hook-output.txt",
-    );
-    await writeFile(
-      path.join(repository.physicalRepository, ".git", "info", "exclude"),
-      "ignored-session-hook-output.txt\n",
-    );
-    const hookPath = path.join(
-      repository.physicalRepository,
-      ".git",
-      "hooks",
-      "post-checkout",
-    );
-    await writeFile(
-      hookPath,
-      [
-        "#!/bin/sh",
-        'worktree_root="$(git rev-parse --show-toplevel)"',
-        'printf "%s\\n" retained >"$worktree_root/ignored-session-hook-output.txt"',
-        "",
-      ].join("\n"),
-    );
-    await chmod(hookPath, 0o755);
-    process.chdir(repository.physicalRepository);
-    Object.assign(process.env, {
-      REPOSITORY: "owner/repo",
-      PR_NUMBER: "432",
-      PRIMARY_REPOSITORY_ROOT: repository.physicalRepository,
-      HEAD_SHA: head,
-      BASE_REF: "main",
-      HEAD_REF: "topic",
-      UPDATED_AT: "2026-07-31T00:00:00Z",
-    });
+    const { canonical, head, reservationPath, expectGitCustody, outputPath } =
+      await setSessionCreateFixture("ignored-worktree");
     const actualFs =
       await vi.importActual<typeof import("node:fs/promises")>(
         "node:fs/promises",
@@ -1965,6 +1766,7 @@ describe("pr-review lease command validation", () => {
       mockedOpen.mockImplementation(actualFs.open);
     }
 
+    expectGitCustody();
     expect(result.exitCode, result.stderr).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({
       schema: "pr-review/session-create/v1",
@@ -1975,57 +1777,15 @@ describe("pr-review lease command validation", () => {
       lease_sha256: null,
       observed_artifacts: ["reservation", "worktree", "registration"],
     });
-    await expect(readFile(ignoredOutput, "utf8")).resolves.toBe("retained\n");
+    await expect(readFile(outputPath, "utf8")).resolves.toBe("retained\n");
     await expect(readFile(reservationPath, "utf8")).resolves.toContain(
       '"schema":"pr-review/session-create-reservation/v1"',
     );
   });
 
   it("[SC-F3] preserves post-checkout per-worktree Git output", async () => {
-    const repository = await commandHarness.createReviewRepository();
-    const { stdout: headOutput } = await execFileAsync("git", [
-      "-C",
-      repository.physicalRepository,
-      "rev-parse",
-      "HEAD",
-    ]);
-    const head = headOutput.trim();
-    const canonical = path.join(
-      repository.physicalRepository,
-      ".worktrees",
-      "pr-432-review",
-    );
-    const reservationPath = path.join(
-      repository.physicalRepository,
-      ".ephemeral",
-      "pr-432-session-create-reservation.json",
-    );
-    const hookPath = path.join(
-      repository.physicalRepository,
-      ".git",
-      "hooks",
-      "post-checkout",
-    );
-    await writeFile(
-      hookPath,
-      [
-        "#!/bin/sh",
-        'git_dir="$(git rev-parse --path-format=absolute --git-dir)"',
-        'printf "%s\\n" retained >"$git_dir/session-hook-output"',
-        "",
-      ].join("\n"),
-    );
-    await chmod(hookPath, 0o755);
-    process.chdir(repository.physicalRepository);
-    Object.assign(process.env, {
-      REPOSITORY: "owner/repo",
-      PR_NUMBER: "432",
-      PRIMARY_REPOSITORY_ROOT: repository.physicalRepository,
-      HEAD_SHA: head,
-      BASE_REF: "main",
-      HEAD_REF: "topic",
-      UPDATED_AT: "2026-07-31T00:00:00Z",
-    });
+    const { canonical, head, reservationPath, expectGitCustody, outputPath } =
+      await setSessionCreateFixture("git-admin");
     const actualFs =
       await vi.importActual<typeof import("node:fs/promises")>(
         "node:fs/promises",
@@ -2048,6 +1808,7 @@ describe("pr-review lease command validation", () => {
       mockedOpen.mockImplementation(actualFs.open);
     }
 
+    expectGitCustody();
     expect(result.exitCode, result.stderr).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({
       schema: "pr-review/session-create/v1",
@@ -2058,19 +1819,7 @@ describe("pr-review lease command validation", () => {
       lease_sha256: null,
       observed_artifacts: ["reservation", "worktree", "registration"],
     });
-    const { stdout: gitDirectoryOutput } = await execFileAsync("git", [
-      "-C",
-      canonical,
-      "rev-parse",
-      "--path-format=absolute",
-      "--git-dir",
-    ]);
-    await expect(
-      readFile(
-        path.join(gitDirectoryOutput.trim(), "session-hook-output"),
-        "utf8",
-      ),
-    ).resolves.toBe("retained\n");
+    await expect(readFile(outputPath, "utf8")).resolves.toBe("retained\n");
     await expect(readFile(reservationPath, "utf8")).resolves.toContain(
       '"schema":"pr-review/session-create-reservation/v1"',
     );

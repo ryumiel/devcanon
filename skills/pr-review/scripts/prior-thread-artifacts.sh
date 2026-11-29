@@ -73,33 +73,26 @@ branch_slug() {
   fi
 }
 
-expected_prior_threads_path() {
-  local root
-  root="$(artifact_root)" || return 1
-  printf '%s/%s-%s-prior-threads.json\n' "$root" "$(branch_slug)" "$HEAD_SHA"
-}
-
-expected_scope_decision_path() {
-  local root
-  root="$(artifact_root)" || return 1
-  printf '%s/%s-%s-scope-decision.json\n' "$root" "$(branch_slug)" "$HEAD_SHA"
-}
-
-expected_provider_scope_evidence_path() {
-  local root
-  root="$(artifact_root)" || return 1
-  printf '%s/%s-%s-provider-scope-evidence.json\n' "$root" "$(branch_slug)" "$HEAD_SHA"
+artifact_stem() {
+  local root="${1:-}" slug
+  if [ -z "$root" ]; then
+    root="$(artifact_root)" || return 1
+  fi
+  slug="$(branch_slug)" || return 1
+  printf '%s/%s-%s\n' "$root" "$slug" "$HEAD_SHA"
 }
 
 validate_direct_child_path() {
   local label="$1"
   local file="$2"
   local suffix="$3"
-  local root
+  local root="${4:-}"
   if [ "${REVIEW_ANALYSIS_BINDING+x}" != x ]; then
     case "$file" in .ephemeral/*/*) fail "nested $label path rejected: $file" ;; esac
   fi
-  root="$(artifact_root)" || return 1
+  if [ -z "$root" ]; then
+    root="$(artifact_root)" || return 1
+  fi
   [ "${file%/*}" = "$root" ] && [ "${file##*/}" != "$file" ] ||
     fail "$label path validation failed: $file"
   case "${file##*/}" in
@@ -325,7 +318,7 @@ prepare_prior_threads_write() {
   local file
   require_repo_root
   validate_head_sha
-  file="$(expected_prior_threads_path)"
+  file="$(artifact_stem)-prior-threads.json"
   validate_direct_child_path "prior threads" "$file" "-prior-threads.json"
   prepare_write_target "prior threads" "$file"
   printf '%s\n' "$file"
@@ -335,7 +328,7 @@ prepare_scope_decision_write() {
   local file
   require_repo_root
   validate_head_sha
-  file="$(expected_scope_decision_path)"
+  file="$(artifact_stem)-scope-decision.json"
   validate_direct_child_path "scope decision" "$file" "-scope-decision.json"
   prepare_write_target "scope decision" "$file"
   printf '%s\n' "$file"
@@ -345,7 +338,7 @@ prepare_provider_scope_evidence_write() {
   local file
   require_repo_root
   validate_head_sha
-  file="$(expected_provider_scope_evidence_path)"
+  file="$(artifact_stem)-provider-scope-evidence.json"
   validate_direct_child_path "provider scope evidence" "$file" "-provider-scope-evidence.json"
   prepare_write_target "provider scope evidence" "$file"
   printf '%s\n' "$file"
@@ -356,7 +349,7 @@ validate_prior_threads() {
   require_repo_root
   validate_head_sha
   require_env PRIOR_THREADS_FILE
-  expected="$(expected_prior_threads_path)"
+  expected="$(artifact_stem)-prior-threads.json"
   file="$PRIOR_THREADS_FILE"
   validate_direct_child_path "prior threads" "$file" "-prior-threads.json"
   [ "$file" = "$expected" ] || fail "prior threads path mismatch: $file"
@@ -370,22 +363,23 @@ validate_prior_threads() {
 }
 
 validate_scope_decision() {
-  local file expected validator prior_kind prior_path expected_prior provider_evidence
+  local file validator prior_kind prior_path expected_prior provider_evidence root stem
   # Preserve required-input precedence while rejecting omissions before Git discovery.
   validate_head_sha
   require_env SCOPE_DECISION_FILE
   require_env BASE_REF
   require_env PROVIDER_SCOPE_EVIDENCE_FILE
   require_repo_root
-  expected="$(expected_scope_decision_path)"
+  root="$(artifact_root)" || return 1
+  stem="$(artifact_stem "$root")" || return 1
   file="$SCOPE_DECISION_FILE"
-  validate_direct_child_path "scope decision" "$file" "-scope-decision.json"
-  [ "$file" = "$expected" ] || fail "scope decision path mismatch: $file"
+  validate_direct_child_path "scope decision" "$file" "-scope-decision.json" "$root"
+  [ "$file" = "$stem-scope-decision.json" ] || fail "scope decision path mismatch: $file"
   provider_evidence="$PROVIDER_SCOPE_EVIDENCE_FILE"
-  validate_direct_child_path "provider scope evidence" "$provider_evidence" "-provider-scope-evidence.json"
-  [ "$provider_evidence" = "$(expected_provider_scope_evidence_path)" ] ||
+  validate_direct_child_path "provider scope evidence" "$provider_evidence" "-provider-scope-evidence.json" "$root"
+  [ "$provider_evidence" = "$stem-provider-scope-evidence.json" ] ||
     fail "provider scope evidence path mismatch: $provider_evidence"
-  expected_prior="$(expected_prior_threads_path)"
+  expected_prior="$stem-prior-threads.json"
   prior_kind="none"
   prior_path="null"
   if [ -n "${PRIOR_THREADS_FILE:-}" ]; then

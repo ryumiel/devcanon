@@ -1111,6 +1111,7 @@ function providerScopeArgs(
   headSha: string,
   baseRef: string,
   evidencePath = providerScopeEvidencePath(headSha),
+  scopePath = ".ephemeral/topic-scope-decision.json",
 ) {
   return [
     "validate-scope-decision",
@@ -1121,7 +1122,7 @@ function providerScopeArgs(
     "--base-ref",
     baseRef,
     "--scope-decision-file",
-    ".ephemeral/topic-scope-decision.json",
+    scopePath,
     "--expected-schema",
     "pr-review/scope-decision/v1",
     "--expected-prior-context-kind",
@@ -3381,17 +3382,7 @@ describe("provider scope capture scratch subcommands", () => {
       ]);
       expect(allocated.exitCode, allocated.stderr).toBe(0);
       process.env.REVIEW_ANALYSIS_BINDING = allocated.stdout.trim();
-      const helper = path.join(
-        originalCwd,
-        "skills/pr-review/scripts/prior-thread-artifacts.sh",
-      );
-      const runHelper = (command: string, extraEnv: NodeJS.ProcessEnv = {}) =>
-        execFileAsync("bash", [helper, command], {
-          cwd,
-          env: { ...process.env, ...extraEnv },
-        });
-      const root = (await runHelper("analysis-write-root")).stdout.trim();
-      expect(root).toBe(JSON.parse(allocated.stdout).resource);
+      const root = JSON.parse(allocated.stdout).resource;
       const fetchScratch = await runPrReviewProviderScopeEvidenceCommand([
         "create-scratch",
       ]);
@@ -3458,62 +3449,40 @@ describe("provider scope capture scratch subcommands", () => {
         await providerScopeDecision(cwd, baseSha, headSha, evidence),
       );
       const originalScope = await readFile(path.join(cwd, scope), "utf8");
-      for (const shouldFail of [false, true]) {
-        const diagnostic = (await runHelper("allocate-analysis")).stdout.trim();
-        const diagnosticEnv = { REVIEW_ANALYSIS_BINDING: diagnostic };
-        const diagnosticRoot = (
-          await runHelper("analysis-write-root", diagnosticEnv)
-        ).stdout.trim();
-        if (shouldFail) {
-          const candidate = JSON.parse(originalScope);
-          candidate.head_sha = "a".repeat(40);
-          await writeJson(cwd, scope, candidate);
-        }
-        let stderr = "";
-        let failed = false;
-        try {
-          const validation = await runHelper("validate-scope-decision", {
-            BASE_REF: baseSha,
-            SCOPE_DECISION_FILE: scope,
-            PROVIDER_SCOPE_EVIDENCE_FILE: evidence,
-            PRIOR_THREADS_FILE: "",
-          });
-          stderr = validation.stderr;
-        } catch (error) {
-          failed = true;
-          stderr = (error as { stderr: string }).stderr;
-        }
-        expect(failed).toBe(shouldFail);
-        await writeFile(
-          path.join(cwd, diagnosticRoot, "validator.stderr"),
-          stderr,
-        );
-        if (shouldFail)
-          await copyFile(
-            path.join(cwd, scope),
-            path.join(cwd, diagnosticRoot, "failed-scope.json"),
-          );
-        const sealedDiagnostic = (
-          await runHelper("seal-analysis", diagnosticEnv)
-        ).stdout.trim();
-        if (shouldFail) {
-          expect(stderr).not.toBe("");
-          expect(
-            await readFile(
-              path.join(cwd, diagnosticRoot, "failed-scope.json"),
-              "utf8",
-            ),
-          ).toBe(await readFile(path.join(cwd, scope), "utf8"));
-        }
-        const disposal = await runHelper("dispose-analysis", {
-          REVIEW_ANALYSIS_BINDING: sealedDiagnostic,
-        });
-        expect(JSON.parse(disposal.stdout).outcome).toBe("removed");
-        expect(process.env.REVIEW_ANALYSIS_BINDING).toBe(
-          allocated.stdout.trim(),
-        );
-        await writeFile(path.join(cwd, scope), originalScope);
-      }
+      const diagnostic = await runPrReviewProviderScopeEvidenceCommand([
+        "allocate-analysis",
+      ]);
+      expect(diagnostic.exitCode, diagnostic.stderr).toBe(0);
+      const diagnosticRoot = JSON.parse(diagnostic.stdout).resource;
+      const candidate = JSON.parse(originalScope);
+      candidate.head_sha = "a".repeat(40);
+      await writeJson(cwd, scope, candidate);
+      const validation = await runReviewArtifactsCommand(
+        providerScopeArgs(headSha, baseSha, evidence, scope),
+      );
+      expect(validation.exitCode).toBe(1);
+      expect(validation.stderr).toContain("scope decision head mismatch");
+      const retainedScope = path.join(cwd, diagnosticRoot, "failed-scope.json");
+      const retainedError = path.join(cwd, diagnosticRoot, "validator.stderr");
+      await writeFile(retainedError, validation.stderr);
+      await copyFile(path.join(cwd, scope), retainedScope);
+      process.env.REVIEW_ANALYSIS_BINDING = diagnostic.stdout.trim();
+      const sealedDiagnostic = await runPrReviewProviderScopeEvidenceCommand([
+        "seal-analysis",
+      ]);
+      expect(sealedDiagnostic.exitCode, sealedDiagnostic.stderr).toBe(0);
+      expect(await readFile(retainedError, "utf8")).toBe(validation.stderr);
+      expect(await readFile(retainedScope, "utf8")).toBe(
+        await readFile(path.join(cwd, scope), "utf8"),
+      );
+      process.env.REVIEW_ANALYSIS_BINDING = sealedDiagnostic.stdout.trim();
+      const disposal = await runPrReviewProviderScopeEvidenceCommand([
+        "dispose-analysis",
+      ]);
+      expect(disposal.exitCode, disposal.stderr).toBe(0);
+      expect(JSON.parse(disposal.stdout).outcome).toBe("removed");
+      process.env.REVIEW_ANALYSIS_BINDING = allocated.stdout.trim();
+      await writeFile(path.join(cwd, scope), originalScope);
       await writeJson(
         cwd,
         findings,

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fsPromises from "node:fs/promises";
 import {
   lstat,
@@ -10,7 +11,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createPrReviewLeaseFixtures,
   relativeLeaseFile,
@@ -21,30 +22,233 @@ import {
   runPrReviewProviderScopeEvidenceCommand,
 } from "./review-artifacts.js";
 
-const { gitInspection } = vi.hoisted(() => ({
-  gitInspection: vi.fn<(args: readonly string[]) => string | undefined>(),
-}));
+const repositories = new Map<string, GitCheckout>();
+const unexpectedGit: string[][] = [];
+const originalHead = "1".repeat(40);
+const correctiveHead = "2".repeat(40);
+
+interface GitCheckout {
+  primary: string;
+  worktree: string;
+  head: string;
+  branch: string;
+  registered: boolean;
+  tracked: Set<string>;
+}
+
+async function registerRepository(primary: string) {
+  await mkdir(path.join(primary, ".git", "info"), { recursive: true });
+  repositories.set(primary, {
+    primary,
+    worktree: primary,
+    head: originalHead,
+    branch: "main",
+    registered: true,
+    tracked: new Set(),
+  });
+}
+
+function unexpectedCommand(args: readonly string[]): never {
+  unexpectedGit.push([...args]);
+  throw new Error(`Unexpected Git fixture command: ${JSON.stringify(args)}`);
+}
+
+async function executeGit(
+  args: readonly string[],
+  cwd = process.cwd(),
+): Promise<string> {
+  if (args[0] === "--no-optional-locks") return executeGit(args.slice(1), cwd);
+  if (args[0] === "-C" && args[1]) return executeGit(args.slice(2), args[1]);
+  const checkout = repositories.get(path.normalize(cwd));
+  if (!checkout) return unexpectedCommand(args);
+  const [command, ...operands] = args;
+  const request = operands.join(" ");
+  const commonDir = path.join(checkout.primary, ".git");
+  const gitDir =
+    checkout.worktree === checkout.primary
+      ? commonDir
+      : path.join(commonDir, "worktrees", path.basename(checkout.worktree));
+  switch (command) {
+    case "rev-parse":
+      switch (request) {
+        case "--show-toplevel":
+        case "--path-format=absolute --show-toplevel":
+          return `${checkout.worktree}\n`;
+        case "--path-format=absolute --git-common-dir":
+          return `${commonDir}\n`;
+        case "--path-format=absolute --git-dir":
+          return `${gitDir}\n`;
+        case "--abbrev-ref HEAD":
+          return `${checkout.branch}\n`;
+        case "HEAD":
+          return `${checkout.head}\n`;
+      }
+      break;
+    case "cat-file":
+      if (
+        (operands[0] === "-t" || operands[0] === "-e") &&
+        (operands[1]?.replace(/\^\{commit\}$/u, "") === originalHead ||
+          operands[1]?.replace(/\^\{commit\}$/u, "") === correctiveHead)
+      ) {
+        return operands[0] === "-t" ? "commit\n" : "";
+      }
+      break;
+    case "status":
+      if (request === "--porcelain" || request === "--porcelain --ignored")
+        return "";
+      break;
+    case "symbolic-ref":
+      if (request === "-q HEAD" && checkout.branch === "HEAD") {
+        throw Object.assign(new Error("fixture detached HEAD"), { code: 1 });
+      }
+      break;
+    case "add":
+      if (request === "next.txt") return "";
+      if (operands[0] === "-f" && operands[1]?.startsWith(".ephemeral/")) {
+        checkout.tracked.add(operands[1]);
+        return "";
+      }
+      break;
+    case "commit":
+      if (
+        [
+          "-m next head",
+          "-m corrective commit",
+          "-m fixture tracks scratch",
+        ].includes(request)
+      ) {
+        checkout.head = correctiveHead;
+        return "";
+      }
+      break;
+    case "ls-files": {
+      const target = operands.at(-1) ?? "";
+      const tracked = [...checkout.tracked].some(
+        (entry) => target === entry || target.startsWith(`${entry}/`),
+      );
+      if (operands[0] === "-z" && operands[1] === "--" && operands.length === 3)
+        return tracked ? `${target}\0` : "";
+      if (
+        operands[0] === "--error-unmatch" &&
+        operands[1] === "--" &&
+        operands.length === 3
+      ) {
+        if (tracked) return `${target}\n`;
+        throw Object.assign(new Error("fixture untracked file"), { code: 1 });
+      }
+      break;
+    }
+    case "checkout": {
+      const next = operands.at(-1);
+      if (
+        next === correctiveHead &&
+        (request === `--detach ${next}` ||
+          request === `--no-overwrite-ignore --detach ${next}`)
+      ) {
+        checkout.head = next;
+        checkout.branch = "HEAD";
+        return "";
+      }
+      break;
+    }
+    case "worktree":
+      if (request === "list --porcelain" || request === "list --porcelain -z") {
+        const sep = request.endsWith(" -z") ? "\0" : "\n";
+        return [...repositories.values()]
+          .filter(
+            (entry) => entry.primary === checkout.primary && entry.registered,
+          )
+          .map(
+            (entry) =>
+              `worktree ${entry.worktree}${sep}HEAD ${entry.head}${sep}${entry.branch === "HEAD" ? "detached" : `branch refs/heads/${entry.branch}`}${sep}${sep}`,
+          )
+          .join("");
+      }
+      if (operands[0] === "add") {
+        const [mode, branch, target, ref] = operands.slice(1);
+        const detached = mode === "--detach" && ref === undefined;
+        const worktree = detached ? branch : target;
+        const head = detached ? target : ref;
+        if (
+          worktree &&
+          ((detached && [originalHead, correctiveHead].includes(head ?? "")) ||
+            (mode === "-b" && branch === "review-topic" && head === "HEAD"))
+        ) {
+          await mkdir(worktree, { recursive: true });
+          await mkdir(
+            path.join(commonDir, "worktrees", path.basename(worktree)),
+            { recursive: true },
+          );
+          repositories.set(worktree, {
+            primary: checkout.primary,
+            worktree,
+            registered: true,
+            head: head === "HEAD" ? checkout.head : (head ?? originalHead),
+            branch: detached ? "HEAD" : "review-topic",
+            tracked: new Set(),
+          });
+          return "";
+        }
+      }
+      if (
+        operands[0] === "move" &&
+        operands[1] &&
+        operands[2] &&
+        operands.length === 3
+      ) {
+        const moved = repositories.get(operands[1]);
+        if (moved?.primary === checkout.primary) {
+          await fsPromises.rename(operands[1], operands[2]);
+          await fsPromises.rename(
+            path.join(commonDir, "worktrees", path.basename(operands[1])),
+            path.join(commonDir, "worktrees", path.basename(operands[2])),
+          );
+          repositories.delete(operands[1]);
+          moved.worktree = operands[2];
+          repositories.set(operands[2], moved);
+          return "";
+        }
+      }
+      break;
+  }
+  return unexpectedCommand(args);
+}
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  const execFileAsync = promisify(actual.execFile);
-  const execFile = Object.assign(
-    (...invocation: unknown[]) =>
-      Reflect.apply(actual.execFile, undefined, invocation),
-    {
-      [promisify.custom]: (...invocation: unknown[]) => {
-        const [file, args] = invocation;
-        if (file === "git" && Array.isArray(args)) {
-          const stdout = gitInspection(args);
-          if (stdout !== undefined)
-            return Promise.resolve({ stdout, stderr: "" });
-        }
-        return Reflect.apply(execFileAsync, undefined, invocation);
-      },
+  const execFile = Object.assign(actual.execFile.bind(null), {
+    [promisify.custom]: async (
+      file: string,
+      args: string[],
+      options?: { cwd?: string },
+    ) => {
+      if (file === "git")
+        return { stdout: await executeGit(args, options?.cwd), stderr: "" };
+      return promisify(actual.execFile)(file, args, options);
     },
-  );
-  return { ...actual, execFile };
+  });
+  return {
+    ...actual,
+    execFile,
+    spawn: (...invocation: Parameters<typeof actual.spawn>) => {
+      if (invocation[0] === "git")
+        return unexpectedCommand(invocation[1] as string[]);
+      return actual.spawn(...invocation);
+    },
+  };
 });
+
+vi.mock("./git.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./git.js")>()),
+  async runGitStdoutSha256(args: readonly string[]) {
+    if (args.join(" ") !== "diff --no-ext-diff --no-textconv --binary HEAD --")
+      return unexpectedCommand(args);
+    return {
+      stdoutSha256: createHash("sha256").update("").digest("hex"),
+      stderr: "",
+    };
+  },
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -74,38 +278,16 @@ const {
   makeIncompleteContinuationFixture,
   makeGuardedScratchCleanupFixture,
   originalCwd,
-} = createPrReviewLeaseFixtures();
-
-afterEach(() => {
-  gitInspection.mockReset();
+} = createPrReviewLeaseFixtures({
+  controlledGit: { register: registerRepository, run: executeGit },
 });
 
-async function controlRetirementGit(
-  primary: string,
-  worktree: string,
-  head: string,
-): Promise<void> {
-  const commonDir = path.join(primary, ".git");
-  const marker = (await readFile(path.join(worktree, ".git"), "utf8")).trim();
-  expect(marker).toMatch(/^gitdir: /u);
-  const gitDir = path.resolve(worktree, marker.slice("gitdir: ".length));
-  const registrations = `worktree ${primary}\0\0worktree ${worktree}\0\0`;
-  const primaryInspections = new Map([
-    ["worktree list --porcelain -z", registrations],
-    ["rev-parse --path-format=absolute --show-toplevel", `${primary}\n`],
-    ["rev-parse --path-format=absolute --git-common-dir", `${commonDir}\n`],
-  ]);
-  const worktreeInspections = new Map([
-    ["rev-parse HEAD", `${head}\n`],
-    ["rev-parse --path-format=absolute --git-common-dir", `${commonDir}\n`],
-    ["rev-parse --path-format=absolute --git-dir", `${gitDir}\n`],
-  ]);
-  gitInspection.mockImplementation(([flag, cwd, ...command]) => {
-    if (flag !== "-C") return undefined;
-    if (cwd === primary) return primaryInspections.get(command.join(" "));
-    if (cwd === worktree) return worktreeInspections.get(command.join(" "));
+beforeEach(() => {
+  onTestFinished(() => {
+    repositories.clear();
+    expect(unexpectedGit.splice(0)).toEqual([]);
   });
-}
+});
 
 describe("pr-review lease command validation", () => {
   it("retains enrolled preparation failure history through verified successful posting", async () => {
@@ -116,11 +298,6 @@ describe("pr-review lease command validation", () => {
       github: { github_post_attempted: true, github_post_result: "succeeded" },
       preparation_failures: [{ directory: fixture.resource }],
     });
-    await controlRetirementGit(
-      fixture.physicalPrimary,
-      fixture.worktree,
-      fixture.reviewHead,
-    );
     const heldByHistory = await runPrReviewLeasesCommand(["inspect-worktree"]);
     expect(heldByHistory.stdout).toContain(
       "REFUSAL_REASON=preparation-failure-history",
@@ -129,11 +306,6 @@ describe("pr-review lease command validation", () => {
 
   it("retires original-proven enrolled failures after verified successful posting without erasing accepted authority", async () => {
     const fixture = await makeEnrolledRetirementFixture("posted");
-    await controlRetirementGit(
-      fixture.physicalPrimary,
-      fixture.worktree,
-      fixture.reviewHead,
-    );
     const before = await readLease(fixture.physicalPrimary, fixture.leaseFile);
     const acceptedFiles = [
       before.artifacts.handoff_file,
@@ -288,11 +460,6 @@ describe("pr-review lease command validation", () => {
 
   it("retains posted diagnostic history when accepted posting evidence changes", async () => {
     const fixture = await makeEnrolledRetirementFixture("posted");
-    await controlRetirementGit(
-      fixture.physicalPrimary,
-      fixture.worktree,
-      fixture.reviewHead,
-    );
     const leasePath = path.join(fixture.physicalPrimary, fixture.leaseFile);
     const before = await readFile(leasePath, "utf8");
     const approvedFile = JSON.parse(before).artifacts.approved_review_file;
@@ -317,11 +484,6 @@ describe("pr-review lease command validation", () => {
 
   it("reports released current custody and valid lease after interrupted enrolled deletion", async () => {
     const fixture = await makeEnrolledRetirementFixture("aborted");
-    await controlRetirementGit(
-      fixture.physicalPrimary,
-      fixture.worktree,
-      fixture.reviewHead,
-    );
     const leasePath = path.join(fixture.physicalPrimary, fixture.leaseFile);
     const originalBytes = await readFile(leasePath, "utf8");
     const actualRemove = (
@@ -410,13 +572,6 @@ describe("pr-review lease command validation", () => {
           "--detach",
           fixture.newHead,
         ]);
-      await execFileAsync("git", [
-        "-C",
-        fixture.worktree,
-        "ls-files",
-        "--error-unmatch",
-        "README.md",
-      ]);
       await writeFile(
         path.join(fixture.worktree, "README.md"),
         "leave unchanged\n",
@@ -647,17 +802,9 @@ describe("pr-review lease command validation", () => {
         request.publication = { status: "pending", references: [] };
 
       if (dimension === "unregistered") {
-        const parked = `${fixture.worktree}.parked-unregistered`;
-        await fsPromises.rename(fixture.worktree, parked);
-        await execFileAsync("git", [
-          "-C",
-          fixture.primary,
-          "worktree",
-          "prune",
-          "--expire",
-          "now",
-        ]);
-        await fsPromises.rename(parked, fixture.worktree);
+        const checkout = repositories.get(fixture.worktree);
+        if (!checkout) throw new Error("Missing fixture checkout");
+        checkout.registered = false;
       }
       await writeFile(fixture.requestFile, JSON.stringify(request));
       const beforeLease = await readFile(fixture.leasePath);
@@ -1178,11 +1325,6 @@ describe("pr-review lease command validation", () => {
 
   it("retries interrupted retirement using present targets and current custody", async () => {
     const fixture = await makeAttemptRetirementFixture();
-    await controlRetirementGit(
-      fixture.repository.physicalRepository,
-      fixture.worktree,
-      fixture.oldHead,
-    );
     const realRemove = (
       await vi.importActual<typeof fsPromises>("node:fs/promises")
     ).rm;

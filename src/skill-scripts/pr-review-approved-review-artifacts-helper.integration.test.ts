@@ -19,6 +19,10 @@ import {
   canCreateSymlinks,
   cleanupTempDir,
 } from "../__test-helpers__/fixtures.js";
+import {
+  captureGitEnv,
+  makeCaptureWorkspace,
+} from "../__test-helpers__/pr-review-capture-fixture.js";
 import { createReviewEnvelope } from "../__test-helpers__/review-evidence.js";
 
 const execFileAsync = promisify(execFile);
@@ -61,18 +65,8 @@ async function makeWorkspace(): Promise<string> {
   return dir;
 }
 
-async function makeGitWorkspace(): Promise<string> {
-  const cwd = await makeWorkspace();
-  await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
-  await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
-  await execFileAsync("git", ["config", "user.email", "test@example.com"], {
-    cwd,
-  });
-  await writeFile(path.join(cwd, "README.md"), "baseline\n");
-  await execFileAsync("git", ["add", "README.md"], { cwd });
-  await execFileAsync("git", ["commit", "-m", "chore: baseline"], { cwd });
-  await execFileAsync("git", ["switch", "-C", "topic"], { cwd });
-  return cwd;
+async function makeReviewWorkspace(branch = "topic") {
+  return (await makeCaptureWorkspace({ branch, head: headSha })).cwd;
 }
 
 function findingsEnvelope() {
@@ -179,66 +173,6 @@ async function writeJson(cwd: string, relPath: string, value: unknown) {
   );
 }
 
-async function canonicalGitDiffRaw(
-  cwd: string,
-  range: string,
-  pathspecs: readonly string[] = [],
-): Promise<string> {
-  const { stdout } = await execFileAsync(
-    "git",
-    [
-      "-c",
-      "diff.noprefix=false",
-      "-c",
-      "diff.mnemonicPrefix=false",
-      "-c",
-      "diff.srcPrefix=a/",
-      "-c",
-      "diff.dstPrefix=b/",
-      "-c",
-      "diff.relative=false",
-      "-c",
-      "core.abbrev=40",
-      "-c",
-      "diff.abbrev=40",
-      "-c",
-      "diff.context=3",
-      "-c",
-      "diff.interHunkContext=0",
-      "-c",
-      "diff.algorithm=myers",
-      "-c",
-      "diff.renames=true",
-      "-c",
-      "diff.renameLimit=0",
-      "-c",
-      "diff.color=false",
-      "-c",
-      "color.ui=false",
-      "-c",
-      "core.quotePath=true",
-      "-c",
-      "diff.suppressBlankEmpty=false",
-      "-c",
-      "diff.indentHeuristic=false",
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-color",
-      "--src-prefix=a/",
-      "--dst-prefix=b/",
-      "--find-renames",
-      "--diff-algorithm=myers",
-      "--unified=3",
-      "--inter-hunk-context=0",
-      range,
-      ...(pathspecs.length > 0 ? ["--", ...pathspecs] : []),
-    ],
-    { cwd },
-  );
-  return stdout;
-}
-
 async function sha256File(cwd: string, relPath: string): Promise<string> {
   return createHash("sha256")
     .update(await readFile(path.join(cwd, relPath)))
@@ -259,19 +193,24 @@ async function writeInputs(cwd: string) {
   );
 }
 
-async function writeRealProviderEvidence(
+async function writeProviderEvidence(
   cwd: string,
   baseSha: string,
   headShaValue: string,
   filePath: string,
 ) {
-  const patch = await canonicalGitDiffRaw(cwd, `${baseSha}..${headShaValue}`, [
-    "src/example.ts",
-  ]);
-  const fullDiff = await canonicalGitDiffRaw(
-    cwd,
-    `${baseSha}..${headShaValue}`,
-  );
+  const diff = (
+    await readFile(
+      new URL(
+        "../__test-helpers__/fixtures/pr-review-capture.diff",
+        import.meta.url,
+      ),
+      "utf8",
+    )
+  )
+    .replaceAll("\r\n", "\n")
+    .replaceAll("src/app.ts", "src/example.ts");
+  const digest = createHash("sha256").update(diff).digest("hex");
   const entry = {
     path: "src/example.ts",
     status: "added",
@@ -279,7 +218,7 @@ async function writeRealProviderEvidence(
     additions: 1,
     deletions: 0,
     changes: 1,
-    patch_sha256: createHash("sha256").update(patch).digest("hex"),
+    patch_sha256: digest,
     patch_available: true,
   };
   await writeJson(cwd, filePath, {
@@ -302,8 +241,8 @@ async function writeRealProviderEvidence(
     },
     provider_files: [entry],
     local_files: [entry],
-    provider_diff_sha256: createHash("sha256").update(fullDiff).digest("hex"),
-    local_diff_sha256: createHash("sha256").update(fullDiff).digest("hex"),
+    provider_diff_sha256: digest,
+    local_diff_sha256: digest,
   });
 }
 
@@ -319,6 +258,7 @@ async function runHelper(
     cwd,
     env: {
       ...process.env,
+      ...captureGitEnv(cwd),
       BASE_REF: "main",
       HEAD_SHA: headSha,
       PR_NUMBER: prNumber,
@@ -401,11 +341,8 @@ describe.skipIf(!jqAvailable)(
   "pr-review approved review artifact helper",
   () => {
     it("derives the materialized payload path from the checked-out branch", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace("Feature/ABC.1_2");
       try {
-        await execFileAsync("git", ["switch", "-C", "Feature/ABC.1_2"], {
-          cwd,
-        });
         const featureFindingsFile = `.ephemeral/Feature-ABC.1_2-${headSha}-findings.json`;
         const featurePayloadFile = `.ephemeral/Feature-ABC.1_2-${headSha}-review-payload.json`;
         const producer = await writePayloadProducer(
@@ -431,7 +368,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("materializes the canonical pre-freeze payload from the GitHub producer", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         const producer = await writePayloadProducer(
@@ -494,7 +431,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("passes caller inputs to a failing producer and removes temp output", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await writeFile(path.join(cwd, payloadFile), "existing payload\n");
@@ -537,7 +474,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("preserves the existing payload and removes temp output when producer output is malformed or stale", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
 
@@ -575,7 +512,7 @@ describe.skipIf(!jqAvailable)(
     it.skipIf(!symlinkAvailable)(
       "rejects non-canonical and symlinked pre-freeze payload targets before producer execution",
       async () => {
-        const cwd = await makeGitWorkspace();
+        const cwd = await makeReviewWorkspace();
         const outside = path.join(cwd, "outside-payload.json");
         try {
           await writeInputs(cwd);
@@ -626,7 +563,7 @@ describe.skipIf(!jqAvailable)(
     );
 
     it("does not invoke approved-review validation before payload freezing", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         const producer = await writePayloadProducer(
@@ -657,7 +594,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("freezes an approved-review artifact with schema, paths, digests, and complete payload", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
 
@@ -702,7 +639,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("materializes the validated payload only through the approved-review helper", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await runHelper(cwd, "freeze-approved-review", {
@@ -733,7 +670,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("delegates approved payload equivalence with explicit scope-policy inputs", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         const validator = await writeRecordingSupportValidator(cwd);
@@ -764,7 +701,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("uses follow-up prior context from the scope artifact when the sibling prior-thread file is absent", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await rm(path.join(cwd, priorThreadsFile), { force: true });
@@ -806,7 +743,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("uses none from an initial scope artifact when a stale sibling prior-thread file exists", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await writeJson(cwd, priorThreadsFile, {
@@ -835,7 +772,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("fails closed when explicit PRIOR_THREADS_FILE conflicts with the scope artifact", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await writeJson(
@@ -872,7 +809,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects freezing when the canonical scope decision artifact is missing", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await rm(path.join(cwd, scopeDecisionFile));
@@ -894,7 +831,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("requires BASE_REF before invoking the support validator", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         const validator = await writeRecordingSupportValidator(cwd);
@@ -919,7 +856,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("surfaces missing and failing support-validator delegation", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await expect(
@@ -958,23 +895,12 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects wrong-base scope decisions through the real support validator", async () => {
-      const cwd = await makeGitWorkspace();
+      const {
+        cwd,
+        baseSha,
+        headSha: realHeadSha,
+      } = await makeCaptureWorkspace({ changedFile: "src/example.ts" });
       try {
-        const baseSha = (
-          await execFileAsync("git", ["rev-parse", "main"], { cwd })
-        ).stdout.trim();
-        await mkdir(path.join(cwd, "src"));
-        await writeFile(
-          path.join(cwd, "src/example.ts"),
-          "export const x = 1;\n",
-        );
-        await execFileAsync("git", ["add", "."], { cwd });
-        await execFileAsync("git", ["commit", "-m", "feat: add example"], {
-          cwd,
-        });
-        const realHeadSha = (
-          await execFileAsync("git", ["rev-parse", "HEAD"], { cwd })
-        ).stdout.trim();
         const realFindingsFile = `.ephemeral/topic-${realHeadSha}-findings.json`;
         const realPayloadFile = `.ephemeral/topic-${realHeadSha}-review-payload.json`;
         const realReviewBodyFile = `.ephemeral/pr-${prNumber}-${realHeadSha}-review-body.md`;
@@ -1017,7 +943,7 @@ describe.skipIf(!jqAvailable)(
             },
           }),
         );
-        await writeRealProviderEvidence(
+        await writeProviderEvidence(
           cwd,
           baseSha,
           realHeadSha,
@@ -1073,7 +999,7 @@ describe.skipIf(!jqAvailable)(
         });
         const nonContractProviderEvidenceFile =
           ".ephemeral/topic-provider-scope-evidence.json";
-        await writeRealProviderEvidence(
+        await writeProviderEvidence(
           cwd,
           baseSha,
           realHeadSha,
@@ -1155,34 +1081,16 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects approved-review BASE_REF values that are not the provider diff-base", async () => {
-      const cwd = await makeGitWorkspace();
+      const providerBaseRefOid = "4".repeat(40);
+      const {
+        cwd,
+        baseSha,
+        headSha: realHeadSha,
+      } = await makeCaptureWorkspace({
+        baseTip: providerBaseRefOid,
+        changedFile: "src/example.ts",
+      });
       try {
-        const baseSha = (
-          await execFileAsync("git", ["rev-parse", "main"], { cwd })
-        ).stdout.trim();
-        await mkdir(path.join(cwd, "src"));
-        await writeFile(
-          path.join(cwd, "src/example.ts"),
-          "export const x = 1;\n",
-        );
-        await execFileAsync("git", ["add", "."], { cwd });
-        await execFileAsync("git", ["commit", "-m", "feat: add example"], {
-          cwd,
-        });
-        const realHeadSha = (
-          await execFileAsync("git", ["rev-parse", "HEAD"], { cwd })
-        ).stdout.trim();
-        await execFileAsync("git", ["switch", "main"], { cwd });
-        await writeFile(path.join(cwd, "README.md"), "baseline\nadvanced\n");
-        await execFileAsync("git", ["add", "."], { cwd });
-        await execFileAsync("git", ["commit", "-m", "chore: advance base"], {
-          cwd,
-        });
-        const providerBaseRefOid = (
-          await execFileAsync("git", ["rev-parse", "HEAD"], { cwd })
-        ).stdout.trim();
-        await execFileAsync("git", ["switch", "topic"], { cwd });
-
         const realFindingsFile = `.ephemeral/topic-${realHeadSha}-findings.json`;
         const realPayloadFile = `.ephemeral/topic-${realHeadSha}-review-payload.json`;
         const realReviewBodyFile = `.ephemeral/pr-${prNumber}-${realHeadSha}-review-body.md`;
@@ -1203,7 +1111,7 @@ describe.skipIf(!jqAvailable)(
             comments: [],
           }),
         );
-        await writeRealProviderEvidence(
+        await writeProviderEvidence(
           cwd,
           baseSha,
           realHeadSha,
@@ -1261,23 +1169,12 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects approved-review freezing when provider diff-base is not derived from baseRefOid", async () => {
-      const cwd = await makeGitWorkspace();
+      const {
+        cwd,
+        baseSha,
+        headSha: realHeadSha,
+      } = await makeCaptureWorkspace({ changedFile: "src/example.ts" });
       try {
-        const baseSha = (
-          await execFileAsync("git", ["rev-parse", "main"], { cwd })
-        ).stdout.trim();
-        await mkdir(path.join(cwd, "src"));
-        await writeFile(
-          path.join(cwd, "src/example.ts"),
-          "export const x = 1;\n",
-        );
-        await execFileAsync("git", ["add", "."], { cwd });
-        await execFileAsync("git", ["commit", "-m", "feat: add example"], {
-          cwd,
-        });
-        const realHeadSha = (
-          await execFileAsync("git", ["rev-parse", "HEAD"], { cwd })
-        ).stdout.trim();
         const realFindingsFile = `.ephemeral/topic-${realHeadSha}-findings.json`;
         const realPayloadFile = `.ephemeral/topic-${realHeadSha}-review-payload.json`;
         const realReviewBodyFile = `.ephemeral/pr-${prNumber}-${realHeadSha}-review-body.md`;
@@ -1298,7 +1195,7 @@ describe.skipIf(!jqAvailable)(
             comments: [],
           }),
         );
-        await writeRealProviderEvidence(
+        await writeProviderEvidence(
           cwd,
           baseSha,
           realHeadSha,
@@ -1345,7 +1242,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("validates the approved review and prints the exact frozen payload", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await runHelper(cwd, "freeze-approved-review", {
@@ -1366,7 +1263,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("allows start_side only on ranged inline comments", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await writeJson(cwd, payloadFile, payloadWithRange());
@@ -1396,7 +1293,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects malformed start_side relationships in frozen payload validation", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await runHelper(cwd, "freeze-approved-review", {
@@ -1458,7 +1355,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects findings, review body, payload, and approved artifact paths that are unsafe or non-canonical", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
 
@@ -1528,7 +1425,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects schema mismatch, malformed payload JSON, and malformed approved-review schema", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await writeJson(cwd, payloadFile, payload({ event: "DISMISS" }));
@@ -1573,7 +1470,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects digest drift for findings, review body, payload files, and recorded digests", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await runHelper(cwd, "freeze-approved-review", {
@@ -1643,7 +1540,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects invalid findings entries before freezing or validating approved reviews", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         const invalidFreezeEntries = [
@@ -1734,7 +1631,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects multi-document review payload JSON streams", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeJson(cwd, findingsFile, findingsEnvelope());
         await writeFile(path.join(cwd, reviewBodyFile), "Review body\n");
@@ -1761,7 +1658,7 @@ describe.skipIf(!jqAvailable)(
     });
 
     it("rejects stale PR heads before printing a frozen payload", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await runHelper(cwd, "freeze-approved-review", {
@@ -1786,7 +1683,7 @@ describe.skipIf(!jqAvailable)(
     it.skipIf(!symlinkAvailable)(
       "rejects symlinked approved-review read targets and symlinked .ephemeral",
       async () => {
-        const cwd = await makeGitWorkspace();
+        const cwd = await makeReviewWorkspace();
         const outside = path.join(cwd, "outside-approved-review.json");
         try {
           await writeInputs(cwd);
@@ -1842,7 +1739,7 @@ describe.skipIf(!jqAvailable)(
     it.skipIf(!symlinkAvailable)(
       "rejects symlinked write targets without removing them",
       async () => {
-        const cwd = await makeGitWorkspace();
+        const cwd = await makeReviewWorkspace();
         const outsidePayload = path.join(cwd, "outside-payload.json");
         const outsideApproved = path.join(cwd, "outside-approved-review.json");
         try {
@@ -1902,7 +1799,7 @@ describe.skipIf(!jqAvailable)(
     it.skipIf(!mkfifoAvailable)(
       "rejects non-regular review payload write targets when mkfifo is available",
       async () => {
-        const cwd = await makeGitWorkspace();
+        const cwd = await makeReviewWorkspace();
         try {
           await execFileAsync("mkfifo", [path.join(cwd, payloadFile)]);
 
@@ -1926,7 +1823,7 @@ describe.skipIf(!jqAvailable)(
     );
 
     it("rejects unreadable approved-review files where the platform enforces chmod permissions", async () => {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeReviewWorkspace();
       const absoluteApprovedReviewFile = path.join(cwd, approvedReviewFile);
       try {
         await writeInputs(cwd);

@@ -56,7 +56,7 @@ export interface SourceWorkspaceOptions {
   ephemeral?: boolean;
 }
 
-type HarnessSeed = "review" | "source";
+type HarnessSeed = "review" | "source" | "none";
 
 interface HarnessOptions {
   envKeys: readonly string[];
@@ -202,7 +202,7 @@ export class PrReviewCommandHarness {
     await mkdir(path.join(this.root, "s"), { recursive: true });
     if (this.seed === "review") {
       await this.createReviewSeed(path.join(this.root, "s", "r"));
-    } else {
+    } else if (this.seed === "source") {
       await this.createSourceSeed(path.join(this.root, "s", "c"), true);
       await this.createSourceSeed(path.join(this.root, "s", "u"), false);
     }

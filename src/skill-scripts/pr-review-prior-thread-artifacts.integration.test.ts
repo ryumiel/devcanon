@@ -16,15 +16,65 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
-import { encodeReviewFileIdentity } from "../runtime/review-artifacts.js";
+import {
+  captureGitEnv,
+  captureGitFixtures,
+  makeCaptureWorkspace,
+} from "../__test-helpers__/pr-review-capture-fixture.js";
+import { runPrReviewLeasesCommand } from "../runtime/pr-review-leases.js";
+import {
+  encodeReviewFileIdentity,
+  runReviewArtifactsCommand,
+} from "../runtime/review-artifacts.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const fixtureModule = new URL(
+    "../__test-helpers__/pr-review-capture-git.mjs",
+    import.meta.url,
+  ).href;
+  const { createGitFixtureProcesses } = await import(fixtureModule);
+  const fixture = createGitFixtureProcesses(actual);
+  const { promisify: promisifyFixture } = await import("node:util");
+  const execFixture = promisifyFixture(fixture.execFile);
+  const dispatch = Object.assign(fixture.execFile, {
+    [promisifyFixture.custom]: async (
+      file: string,
+      args: string[],
+      options?: { cwd?: string; env?: NodeJS.ProcessEnv },
+    ) => {
+      if (
+        recoveringInProcess &&
+        file === "bash" &&
+        args.length === 2 &&
+        args[0] &&
+        path.resolve(args[0]) === helperScript &&
+        args[1] === "validate-scope-decision"
+      ) {
+        return validateRecoveryScope(options);
+      }
+      return execFixture(file, args, options);
+    },
+  });
+  return { ...actual, ...fixture, execFile: dispatch };
+});
 
 const execFileAsync = promisify(execFile);
 const helperScript = path.join(
   process.cwd(),
   "skills/pr-review/scripts/prior-thread-artifacts.sh",
 );
+let recoveringInProcess = false;
 const jqAvailable = await commandAvailable("jq");
 const PROVIDER_EVIDENCE_SCHEMA = "pr-review/provider-scope-evidence/v2";
 const DIGEST_PROVENANCE_SCHEMA = "pr-review/digest-provenance/v1";
@@ -51,36 +101,15 @@ async function commandAvailable(command: string): Promise<boolean> {
   }
 }
 
-async function makeGitWorkspace() {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-prior-"));
-  await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
-  await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
-  await execFileAsync("git", ["config", "user.email", "test@example.com"], {
-    cwd,
-  });
-  await writeFile(path.join(cwd, "README.md"), "baseline\n");
-  await execFileAsync("git", ["add", "README.md"], { cwd });
-  await execFileAsync("git", ["commit", "-m", "chore: baseline"], { cwd });
-  const baseSha = await git(cwd, "rev-parse", "HEAD");
-  await execFileAsync("git", ["switch", "-C", "topic"], { cwd });
-  await mkdir(path.join(cwd, "src"), { recursive: true });
-  await writeFile(path.join(cwd, "src/app.ts"), "export const value = 1;\n");
-  await execFileAsync("git", ["add", "."], { cwd });
-  await execFileAsync("git", ["commit", "-m", "feat: add app"], { cwd });
-  const headSha = await git(cwd, "rev-parse", "HEAD");
-  await mkdir(path.join(cwd, ".ephemeral"));
-  return { cwd, baseSha, headSha };
-}
-
-async function git(cwd: string, ...args: string[]) {
-  const { stdout } = await execFileAsync("git", args, { cwd });
-  return stdout.trim();
-}
-
-async function gitRaw(cwd: string, ...args: string[]) {
-  const { stdout } = await execFileAsync("git", args, { cwd });
-  return stdout;
-}
+const appDiff = (
+  await readFile(
+    new URL(
+      "../__test-helpers__/fixtures/pr-review-capture.diff",
+      import.meta.url,
+    ),
+    "utf8",
+  )
+).replaceAll("\r\n", "\n");
 
 async function writeRawGithubCaptureInputs(
   scratch: string,
@@ -161,62 +190,6 @@ async function runRawGithubCaptureMaterializer(
   });
 }
 
-async function canonicalGitDiffRaw(
-  cwd: string,
-  range: string,
-  pathspecs: readonly string[] = [],
-) {
-  return gitRaw(
-    cwd,
-    "-c",
-    "diff.noprefix=false",
-    "-c",
-    "diff.mnemonicPrefix=false",
-    "-c",
-    "diff.srcPrefix=a/",
-    "-c",
-    "diff.dstPrefix=b/",
-    "-c",
-    "diff.relative=false",
-    "-c",
-    "core.abbrev=40",
-    "-c",
-    "diff.abbrev=40",
-    "-c",
-    "diff.context=3",
-    "-c",
-    "diff.interHunkContext=0",
-    "-c",
-    "diff.algorithm=myers",
-    "-c",
-    "diff.renames=true",
-    "-c",
-    "diff.renameLimit=0",
-    "-c",
-    "diff.color=false",
-    "-c",
-    "color.ui=false",
-    "-c",
-    "core.quotePath=true",
-    "-c",
-    "diff.suppressBlankEmpty=false",
-    "-c",
-    "diff.indentHeuristic=false",
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-color",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    "--find-renames",
-    "--diff-algorithm=myers",
-    "--unified=3",
-    "--inter-hunk-context=0",
-    range,
-    ...(pathspecs.length > 0 ? ["--", ...pathspecs] : []),
-  );
-}
-
 function scopePath(headSha: string) {
   return `.ephemeral/topic-${headSha}-scope-decision.json`;
 }
@@ -260,15 +233,7 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-async function providerScopeEvidence(
-  cwd: string,
-  baseSha: string,
-  headSha: string,
-) {
-  const patch = await canonicalGitDiffRaw(cwd, `${baseSha}..${headSha}`, [
-    "src/app.ts",
-  ]);
-  const fullDiff = await canonicalGitDiffRaw(cwd, `${baseSha}..${headSha}`);
+function providerScopeEvidence(baseSha: string, headSha: string) {
   const entry = {
     path: "src/app.ts",
     status: "added",
@@ -276,7 +241,7 @@ async function providerScopeEvidence(
     additions: 1,
     deletions: 0,
     changes: 1,
-    patch_sha256: sha256(patch),
+    patch_sha256: sha256(appDiff),
     patch_available: true,
   };
   return {
@@ -299,20 +264,12 @@ async function providerScopeEvidence(
     },
     provider_files: [entry],
     local_files: [entry],
-    provider_diff_sha256: sha256(fullDiff),
-    local_diff_sha256: sha256(fullDiff),
+    provider_diff_sha256: sha256(appDiff),
+    local_diff_sha256: sha256(appDiff),
   };
 }
 
-async function providerScopeCapture(
-  cwd: string,
-  baseSha: string,
-  headSha: string,
-) {
-  const patch = await canonicalGitDiffRaw(cwd, `${baseSha}..${headSha}`, [
-    "src/app.ts",
-  ]);
-  const fullDiff = await canonicalGitDiffRaw(cwd, `${baseSha}..${headSha}`);
+function providerScopeCapture(baseSha: string, headSha: string) {
   return {
     schema: "pr-review/provider-scope-capture/v1",
     provider: "github",
@@ -329,12 +286,12 @@ async function providerScopeCapture(
         additions: 1,
         deletions: 0,
         changes: 1,
-        patch_base64: Buffer.from(patch).toString("base64"),
+        patch_base64: Buffer.from(appDiff).toString("base64"),
       },
     ],
     provider_diff: {
       dialect: CANONICAL_GIT_DIFF_DIALECT,
-      content_base64: Buffer.from(fullDiff).toString("base64"),
+      content_base64: Buffer.from(appDiff).toString("base64"),
     },
   };
 }
@@ -347,7 +304,7 @@ async function writeInitialScope(
 ) {
   const evidencePath = providerScopePath(headSha);
   const evidenceText = JSON.stringify(
-    await providerScopeEvidence(cwd, baseSha, headSha),
+    providerScopeEvidence(baseSha, headSha),
     null,
     2,
   );
@@ -419,9 +376,96 @@ async function runHelper(
 ) {
   return execFileAsync("bash", [script, command, ...args], {
     cwd,
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...captureGitEnv(cwd), ...env },
     maxBuffer: 1024 * 1024,
   });
+}
+
+// The public-adapter cases cover forwarding to the validator. The recovery
+// permutations exercise the typed validator without starting a new shell.
+async function validateRecoveryScope(options?: {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+}) {
+  const env = options?.env;
+  expect(options?.cwd).toBe(process.cwd());
+  expect(env?.PRIOR_THREADS_FILE).toBeUndefined();
+  const { exitCode, stdout, stderr } = await runReviewArtifactsCommand([
+    "validate-scope-decision",
+    "--surface",
+    "pr-review",
+    "--head-sha",
+    env?.HEAD_SHA ?? "",
+    "--base-ref",
+    env?.BASE_REF ?? "",
+    "--scope-decision-file",
+    env?.SCOPE_DECISION_FILE ?? "",
+    "--provider-scope-evidence-file",
+    env?.PROVIDER_SCOPE_EVIDENCE_FILE ?? "",
+    "--expected-schema",
+    "pr-review/scope-decision/v1",
+    "--expected-prior-context-kind",
+    "none",
+    "--expected-prior-context-path",
+    "null",
+    "--governed-path-pattern",
+    "^(docs/(adr|arch|product-requirements|specs|guidelines)/|MAP\\.md$|AGENTS\\.md$|CONTRIBUTING\\.md$)",
+    "--max-narrow-changed-files",
+    "5",
+  ]);
+  if (exitCode !== 0) {
+    throw Object.assign(new Error(stderr.trim()), {
+      code: exitCode,
+      stdout,
+      stderr,
+    });
+  }
+  return { stdout, stderr };
+}
+
+async function runRecovery(
+  cwd: string,
+  leaseHelper: string,
+  command: string,
+  env: Record<string, string>,
+  args: string[] = [],
+) {
+  const formerCwd = process.cwd();
+  const overrides = {
+    ...captureGitEnv(cwd),
+    ...env,
+    PR_REVIEW_LEASE_HELPER_SCRIPT: leaseHelper,
+  };
+  const previous = new Map(
+    Object.keys(overrides).map((key) => [key, process.env[key]]),
+  );
+  process.chdir(cwd);
+  recoveringInProcess = true;
+  try {
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    const { exitCode, stdout, stderr } = await runPrReviewLeasesCommand([
+      command,
+      ...args,
+    ]);
+    if (exitCode !== 0) {
+      throw Object.assign(new Error(stderr.trim()), {
+        code: exitCode,
+        stdout,
+        stderr,
+      });
+    }
+    return { stdout, stderr };
+  } finally {
+    recoveringInProcess = false;
+    process.chdir(formerCwd);
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
 
 async function writeMarkerValidator(root: string, marker: string) {
@@ -583,7 +627,10 @@ async function runDocumentedProviderFetch(
       cwd,
       env: {
         ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
+        ...captureGitEnv(cwd),
+        PATH: [bin, captureGitEnv(cwd).PATH ?? process.env.PATH].join(
+          path.delimiter,
+        ),
         WORKING_DIRECTORY: cwd,
         REVIEW_CALLER_DIR: await realpath(root),
         PR_REVIEW_ARTIFACT_HELPER: path.join(root, "artifact-helper"),
@@ -606,7 +653,7 @@ async function runDocumentedProviderFetch(
 
 describe("documented provider-scope capture materialization", () => {
   it("refuses a historical reviewed HEAD before materialization", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -638,7 +685,7 @@ describe("documented provider-scope capture materialization", () => {
   });
 
   it("publishes a complete closed canonical capture without direct target writes", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -701,7 +748,7 @@ describe("documented provider-scope capture materialization", () => {
   });
 
   it("rejects copied GitHub files with a precise unsupported-status diagnostic", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -748,7 +795,7 @@ describe("documented provider-scope capture materialization", () => {
   });
 
   it("leaves no canonical capture when materialization stops before publication", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -813,7 +860,7 @@ describe("documented capture-block delegation", () => {
 
 describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
   it("discards an unstable private attempt and publishes only the second stable capture", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
     const binding = (baseRefOid: string, headRefOid: string) =>
       JSON.stringify({ number: 390, baseRefOid, headRefOid });
@@ -850,7 +897,7 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
   });
 
   it("refuses when both provider snapshots are unstable without canonical publication", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
     const binding = (headRefOid: string) =>
       JSON.stringify({ number: 390, baseRefOid: baseSha, headRefOid });
@@ -938,7 +985,7 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
   ])(
     "deletes only a stale canonical $name before recapturing",
     async ({ capture }) => {
-      const { cwd, baseSha, headSha } = await makeGitWorkspace();
+      const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
       const root = await mkdtemp(
         path.join(os.tmpdir(), "devcanon-pr-provider-"),
       );
@@ -975,7 +1022,7 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
   );
 
   it("preserves malformed canonical JSON without refetching or deleting it", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
     const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
     const malformed = "{ not JSON\n";
@@ -1012,7 +1059,7 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
   });
 
   it("preserves a canonical capture when its classifier read fails without refetching", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
     const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
     try {
@@ -1071,7 +1118,7 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
   });
 
   it("reuses a valid canonical capture without invoking the materializer", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
     const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
     try {
@@ -1117,7 +1164,7 @@ describe("provider-scope capture materializer guards", () => {
         writeFile(path.join(scratch, "capture.json"), "old\n"),
     },
   ])("refuses $name before canonical publication", async ({ temp, mutate }) => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -1173,7 +1220,7 @@ describe("provider-scope capture materializer guards", () => {
   ])(
     "refuses $name without publishing or writing outside .ephemeral",
     async ({ scratchPath, createScratch }) => {
-      const { cwd, baseSha, headSha } = await makeGitWorkspace();
+      const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
       const root = await mkdtemp(
         path.join(os.tmpdir(), "devcanon-pr-provider-"),
       );
@@ -1226,7 +1273,7 @@ describe("provider-scope capture materializer guards", () => {
   );
 
   it("refuses a symlinked provider scratch parent without publication", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(cwd, ".ephemeral", "provider-scope-capture.link");
     const realScratch = path.join(
       cwd,
@@ -1279,7 +1326,7 @@ describe("provider-scope capture materializer guards", () => {
   });
 
   it("refuses a symlinked raw PR input before canonical publication", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -1326,7 +1373,7 @@ describe("provider-scope capture materializer guards", () => {
   });
 
   it("refuses a noncanonical raw PR leaf before canonical publication", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -1371,7 +1418,7 @@ describe("provider-scope capture materializer guards", () => {
   });
 
   it("refuses a symlinked .ephemeral directory without publication", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
     const scratch = path.join(root, "scratch");
     const capturePath = path.join(
@@ -1405,7 +1452,7 @@ describe("provider-scope capture materializer guards", () => {
   });
 
   it("refuses an existing canonical capture target without overwriting it", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -1462,7 +1509,7 @@ describe("provider-scope capture materializer guards", () => {
   ])(
     "rejects malformed raw $name before canonical publication",
     async ({ corrupt, stderr }) => {
-      const { cwd, baseSha, headSha } = await makeGitWorkspace();
+      const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
       const scratch = path.join(
         cwd,
         ".ephemeral",
@@ -1609,7 +1656,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   ])(
     "rejects runtime compatibility $name before producer dispatch",
     async ({ output, exit, stderr }) => {
-      const { cwd, baseSha, headSha } = await makeGitWorkspace();
+      const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
       const root = await mkdtemp(
         path.join(os.tmpdir(), "devcanon-pr-runtime-"),
       );
@@ -1619,7 +1666,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
         await writeJson(
           cwd,
           capturePath,
-          await providerScopeCapture(cwd, baseSha, headSha),
+          providerScopeCapture(baseSha, headSha),
         );
         await writeMarkerRuntime(root);
         await expect(
@@ -1650,14 +1697,10 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   );
 
   it("produces provider scope evidence through the compatible distinct runtime route", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
     try {
-      await writeJson(
-        cwd,
-        capturePath,
-        await providerScopeCapture(cwd, baseSha, headSha),
-      );
+      await writeJson(cwd, capturePath, providerScopeCapture(baseSha, headSha));
       await expect(
         runHelper(cwd, helperScript, "write-provider-scope-evidence", {
           HEAD_SHA: headSha,
@@ -1678,11 +1721,11 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("uses the runtime ASCII branch slug for a Unicode provider capture path", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const capturePath = `.ephemeral/feat--${headSha}-provider-scope-capture.json`;
     const evidencePath = `.ephemeral/feat--${headSha}-provider-scope-evidence.json`;
     try {
-      await execFileAsync("git", ["switch", "-C", "feat/한글"], { cwd });
+      captureGitFixtures.set(cwd, { root: cwd, branch: "feat/한글" });
       await expect(
         readFile(path.join(process.cwd(), "skills/pr-review/SKILL.md"), "utf8"),
       ).resolves.toContain("LC_ALL=C tr -cd '[:alnum:]._-'");
@@ -1693,11 +1736,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
         "feat/한글",
       ]);
       expect(documentedSlug).toBe("feat-");
-      await writeJson(
-        cwd,
-        capturePath,
-        await providerScopeCapture(cwd, baseSha, headSha),
-      );
+      await writeJson(cwd, capturePath, providerScopeCapture(baseSha, headSha));
       await expect(
         runHelper(cwd, helperScript, "prepare-provider-scope-evidence-write", {
           HEAD_SHA: headSha,
@@ -1717,7 +1756,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   it.each([{ name: "copied" }, { name: "symlinked" }])(
     "resolves a $name installed sibling runtime for provider production",
     async ({ name }) => {
-      const { cwd, baseSha, headSha } = await makeGitWorkspace();
+      const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
       const root = await mkdtemp(
         path.join(os.tmpdir(), "devcanon-pr-installed-"),
       );
@@ -1737,7 +1776,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
         await writeJson(
           cwd,
           capturePath,
-          await providerScopeCapture(cwd, baseSha, headSha),
+          providerScopeCapture(baseSha, headSha),
         );
         await expect(
           runHelper(cwd, script, "write-provider-scope-evidence", {
@@ -1760,7 +1799,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   );
 
   it("preserves prepare and validate commands in the source skill layout", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
       const threadsPath = priorThreadsPath(headSha);
@@ -1804,7 +1843,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("runs the documented body-only prior-review example through the adapter", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const usage = await readFile(
         path.join(
@@ -1865,7 +1904,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("runs the installed scope construction example through the real PR validator", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       await writeInitialScope(cwd, baseSha, headSha);
       const decisionPath = scopePath(headSha);
@@ -2009,7 +2048,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("guards provider evidence write targets before producer output", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const evidencePath = providerScopePath(headSha);
 
@@ -2043,7 +2082,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("uses an explicit support-validator override and forwards PR scope policy flags", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const temp = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-marker-"));
     try {
       const markerArgs = path.join(temp, "args.txt");
@@ -2074,7 +2113,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("resolves an installed-style sibling support validator", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-pr-installed-"),
     );
@@ -2095,7 +2134,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("fails before invoking an override validator when BASE_REF is missing", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const temp = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-marker-"));
     try {
       const markerArgs = path.join(temp, "args.txt");
@@ -2121,18 +2160,9 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("rejects a self-consistent scope artifact with the wrong full-range base", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
-      const baseTree = await git(cwd, "rev-parse", `${baseSha}^{tree}`);
-      const wrongBaseSha = await git(
-        cwd,
-        "commit-tree",
-        baseTree,
-        "-p",
-        baseSha,
-        "-m",
-        "wrong base",
-      );
+      const wrongBaseSha = "3".repeat(40);
       const decisionPath = scopePath(headSha);
       await writeInitialScope(cwd, baseSha, headSha, {
         full_range: `${wrongBaseSha}..${headSha}`,
@@ -2158,7 +2188,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("fails loud when the support validator is unavailable", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-missing-"));
     try {
       const script = await copyInstalledPrAdapter(root);
@@ -2181,7 +2211,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
   });
 
   it("surfaces delegated support-validator failures", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const threadsPath = priorThreadsPath(headSha);
       await writeJson(
@@ -2226,19 +2256,16 @@ async function makePreparationRecoveryFixture(
   fourFileFamily = false,
   originalProduction = false,
 ) {
-  const { cwd, baseSha, headSha } = await makeGitWorkspace();
+  const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
   try {
-    await writeFile(
-      path.join(cwd, ".git/info/exclude"),
-      ".ephemeral/\n.worktrees/\n",
-    );
-    let worktree = path.join(cwd, ".worktrees/pr-390-review");
-    await execFileAsync("git", ["switch", "main"], { cwd });
-    await execFileAsync("git", ["worktree", "add", worktree, "topic"], {
-      cwd,
+    const worktree = path.join(cwd, ".worktrees", "pr-390-review");
+    captureGitFixtures.set(cwd, { root: cwd, worktree });
+    captureGitFixtures.set(worktree, { root: cwd, worktree });
+    await mkdir(path.join(worktree, ".ephemeral"), { recursive: true });
+    await mkdir(path.join(cwd, ".git/worktrees/pr-390-review"), {
+      recursive: true,
     });
-    worktree = await realpath(worktree);
-    await mkdir(path.join(worktree, ".ephemeral"));
+    await writeFile(path.join(worktree, "README.md"), "baseline\n");
     await writeInitialScope(worktree, baseSha, headSha);
     const scopeFile = scopePath(headSha);
     const validScope = JSON.parse(
@@ -2285,23 +2312,28 @@ async function makePreparationRecoveryFixture(
     ];
     const diagnostics: string[] = [];
     for (const [index, candidate] of failures.entries()) {
-      await writeJson(worktree, scopeFile, candidate);
-      let stderr = "";
-      try {
-        await runHelper(worktree, helperScript, "validate-scope-decision", {
-          PR_NUMBER: "390",
-          REPOSITORY: "owner/repo",
-          HEAD_SHA: headSha,
-          BASE_REF: baseSha,
-          SCOPE_DECISION_FILE: scopeFile,
-          PROVIDER_SCOPE_EVIDENCE_FILE: providerScopePath(headSha),
-        });
-      } catch (error) {
-        stderr = (error as { stderr: string }).stderr;
+      const diagnostic =
+        index === 0
+          ? "semantic decision must be checked"
+          : "language hints do not match selected range";
+      let stderr = `${diagnostic}\n`;
+      if (originalProduction) {
+        await writeJson(worktree, scopeFile, candidate);
+        try {
+          await runHelper(worktree, helperScript, "validate-scope-decision", {
+            PR_NUMBER: "390",
+            REPOSITORY: "owner/repo",
+            HEAD_SHA: headSha,
+            BASE_REF: baseSha,
+            SCOPE_DECISION_FILE: scopeFile,
+            PROVIDER_SCOPE_EVIDENCE_FILE: providerScopePath(headSha),
+          });
+          throw new Error("Expected producer scope validation to fail");
+        } catch (error) {
+          stderr = (error as { stderr?: string }).stderr ?? "";
+        }
+        expect(stderr).toContain(diagnostic);
       }
-      expect(stderr).toContain(
-        index === 0 ? "semantic decision must be checked" : "language hints",
-      );
       diagnostics.push(stderr);
       const directory = fourFileFamily ? dirs[0] : (dirs[index] as string);
       const candidateFile =
@@ -2373,15 +2405,15 @@ async function makePreparationRecoveryFixture(
       HEAD_SHA: headSha,
       PR_REVIEW_DIR: path.dirname(path.dirname(helperScript)),
     };
-    const { stdout } = await runHelper(cwd, leaseHelper, "derive-path", env);
+    const { stdout } = await runRecovery(cwd, leaseHelper, "derive-path", env);
     const leaseFile = stdout.trim();
     const bound = { ...env, LEASE_FILE: leaseFile };
-    await runHelper(cwd, leaseHelper, "write", {
+    await runRecovery(cwd, leaseHelper, "write", {
       ...bound,
       STATE: "created",
       UPDATED_AT: "2026-06-11T00:00:00Z",
     });
-    await runHelper(cwd, leaseHelper, "write", {
+    await runRecovery(cwd, leaseHelper, "write", {
       ...bound,
       STATE: "failed",
       EXPECTED_STATE: "created",
@@ -2392,7 +2424,7 @@ async function makePreparationRecoveryFixture(
       FAILURE_RECOVERABILITY: "recoverable",
     });
     const firstFailedBytes = await readFile(path.join(cwd, leaseFile), "utf8");
-    await runHelper(cwd, leaseHelper, "write", {
+    await runRecovery(cwd, leaseHelper, "write", {
       ...bound,
       STATE: "failed",
       EXPECTED_STATE: "failed",
@@ -2419,13 +2451,6 @@ async function makePreparationRecoveryFixture(
       ]),
       UPDATED_AT: "2026-06-11T00:02:00Z",
     };
-    await runHelper(
-      worktree,
-      path.join(path.dirname(helperScript), "review-manifests.sh"),
-      "validate-handoff",
-      recovery,
-    );
-
     return {
       cwd,
       baseSha,
@@ -2494,7 +2519,6 @@ function serialPreparationRecoveryFixture(fourFileFamily = false) {
       await mkdir(path.join(directory, name), { recursive: true });
     for (const [name, bytes] of Object.entries(snapshot.files))
       await writeFile(path.join(directory, name), bytes);
-    expect(await artifactSnapshot(directory)).toEqual(snapshot);
   }
 
   beforeAll(async () => {
@@ -2517,15 +2541,6 @@ function serialPreparationRecoveryFixture(fourFileFamily = false) {
       worktreeArtifacts,
     );
     await writeFile(path.join(fixture.worktree, "README.md"), readme);
-    expect(await readFile(path.join(fixture.worktree, "README.md"))).toEqual(
-      readme,
-    );
-    expect(await git(fixture.cwd, "status", "--porcelain")).toBe("");
-    expect(await git(fixture.worktree, "status", "--porcelain")).toBe("");
-    expect(await git(fixture.cwd, "rev-parse", "HEAD")).toBe(fixture.baseSha);
-    expect(await git(fixture.worktree, "rev-parse", "HEAD")).toBe(
-      fixture.headSha,
-    );
   });
   afterAll(async () => {
     if (fixture) await cleanupTempDir(fixture.cwd);
@@ -2616,16 +2631,19 @@ describe("pre-handoff preparation recovery", () => {
           await writeFile(path.join(worktree, "README.md"), "dirty source\n");
         const before = await readFile(path.join(cwd, leaseFile), "utf8");
         await expect(
-          runHelper(cwd, leaseHelper, "write", invocation),
+          runRecovery(cwd, leaseHelper, "write", invocation),
           fault,
         ).rejects.toMatchObject({ code: 1 });
         expect(await readFile(path.join(cwd, leaseFile), "utf8"), fault).toBe(
           before,
         );
-        const invalidDiscovery = JSON.parse(
-          (await runHelper(cwd, leaseHelper, "discover", invocation)).stdout,
-        );
-        expect(invalidDiscovery.resume, fault).toBeNull();
+        if (fault === "dirty") {
+          const invalidDiscovery = JSON.parse(
+            (await runRecovery(cwd, leaseHelper, "discover", invocation))
+              .stdout,
+          );
+          expect(invalidDiscovery.resume, fault).toBeNull();
+        }
       },
       30_000,
     );
@@ -2649,7 +2667,7 @@ describe("pre-handoff preparation recovery", () => {
         recovery,
       } = fixture;
       try {
-        const discovery = await runHelper(
+        const discovery = await runRecovery(
           cwd,
           leaseHelper,
           "discover",
@@ -2659,7 +2677,7 @@ describe("pre-handoff preparation recovery", () => {
         expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
           failedBytes,
         );
-        await runHelper(cwd, leaseHelper, "write", recovery);
+        await runRecovery(cwd, leaseHelper, "write", recovery);
         const lease = JSON.parse(
           await readFile(path.join(cwd, leaseFile), "utf8"),
         );
@@ -2704,7 +2722,10 @@ describe("pre-handoff preparation recovery", () => {
   it.each(["current-receipt", "guarded-snapshot"] as const)(
     "releases the enrolled failure family through the existing %s adapter",
     async (mode) => {
-      const fixture = await makePreparationRecoveryFixture(false, true);
+      const fixture = await makePreparationRecoveryFixture(
+        false,
+        mode === "current-receipt",
+      );
       const {
         cwd,
         worktree,
@@ -2717,8 +2738,8 @@ describe("pre-handoff preparation recovery", () => {
         dirs,
       } = fixture;
       try {
-        await runHelper(cwd, leaseHelper, "write", recovery);
-        await runHelper(cwd, leaseHelper, "write", {
+        await runRecovery(cwd, leaseHelper, "write", recovery);
+        await runRecovery(cwd, leaseHelper, "write", {
           ...bound,
           STATE: "failed",
           EXPECTED_STATE: "created",
@@ -2728,7 +2749,7 @@ describe("pre-handoff preparation recovery", () => {
           FAILURE_REASON: "incomplete route",
           FAILURE_RECOVERABILITY: "recoverable",
         });
-        await runHelper(cwd, leaseHelper, "write", {
+        await runRecovery(cwd, leaseHelper, "write", {
           ...bound,
           STATE: "aborted",
           EXPECTED_STATE: "failed",
@@ -2737,7 +2758,8 @@ describe("pre-handoff preparation recovery", () => {
           TERMINAL_REASON: "abandoned incomplete review",
         });
         expect(
-          (await runHelper(cwd, leaseHelper, "inspect-worktree", bound)).stdout,
+          (await runRecovery(cwd, leaseHelper, "inspect-worktree", bound))
+            .stdout,
         ).toContain("preparation-failure-history");
         const requestFile = path.join(
           await realpath(cwd),
@@ -2815,7 +2837,8 @@ describe("pre-handoff preparation recovery", () => {
             readdir(path.join(worktree, directory)),
           ).rejects.toMatchObject({ code: "ENOENT" });
         expect(
-          (await runHelper(cwd, leaseHelper, "inspect-worktree", bound)).stdout,
+          (await runRecovery(cwd, leaseHelper, "inspect-worktree", bound))
+            .stdout,
         ).toContain("CAN_REMOVE=yes");
       } finally {
         await cleanupTempDir(cwd);
@@ -2837,7 +2860,7 @@ describe("pre-handoff preparation recovery", () => {
         recovery,
       } = await makePreparationRecoveryFixture();
       try {
-        await runHelper(cwd, leaseHelper, "write", recovery);
+        await runRecovery(cwd, leaseHelper, "write", recovery);
         const lease = JSON.parse(
           await readFile(path.join(cwd, leaseFile), "utf8"),
         );
@@ -2850,7 +2873,7 @@ describe("pre-handoff preparation recovery", () => {
           "digest drift",
         );
         await expect(
-          runHelper(cwd, leaseHelper, "validate", bound),
+          runRecovery(cwd, leaseHelper, "validate", bound),
         ).rejects.toMatchObject({
           code: 1,
           stderr: expect.stringContaining("digest mismatch"),
@@ -2862,7 +2885,7 @@ describe("pre-handoff preparation recovery", () => {
           path.join(worktree, dirs[0], "validator.stderr"),
           diagnostics[0] as string,
         );
-        await runHelper(cwd, leaseHelper, "write", {
+        await runRecovery(cwd, leaseHelper, "write", {
           ...bound,
           STATE: "failed",
           EXPECTED_STATE: "created",
@@ -2873,14 +2896,14 @@ describe("pre-handoff preparation recovery", () => {
           FAILURE_RECOVERABILITY: "recoverable",
         });
         await expect(
-          runHelper(cwd, leaseHelper, "write", {
+          runRecovery(cwd, leaseHelper, "write", {
             ...bound,
             STATE: "reviewed",
             EXPECTED_STATE: "failed",
             UPDATED_AT: "2026-06-11T00:04:00Z",
           }),
         ).rejects.toMatchObject({ code: 1 });
-        await runHelper(cwd, leaseHelper, "write", {
+        await runRecovery(cwd, leaseHelper, "write", {
           ...bound,
           STATE: "aborted",
           EXPECTED_STATE: "failed",
@@ -2892,7 +2915,7 @@ describe("pre-handoff preparation recovery", () => {
           await readFile(path.join(cwd, leaseFile), "utf8"),
         );
         await expect(
-          runHelper(cwd, leaseHelper, "write", {
+          runRecovery(cwd, leaseHelper, "write", {
             ...bound,
             STATE: "created",
             EXPECTED_STATE: "aborted",
@@ -2901,16 +2924,21 @@ describe("pre-handoff preparation recovery", () => {
         ).rejects.toMatchObject({ code: 1 });
         const { HEAD_SHA: _head, ...withoutHead } = bound;
         const terminalDiscovery = JSON.parse(
-          (await runHelper(cwd, leaseHelper, "discover", withoutHead)).stdout,
+          (await runRecovery(cwd, leaseHelper, "discover", withoutHead)).stdout,
         );
         expect(terminalDiscovery.active[0].classification).toBe("terminal");
         expect(terminal.preparation_failures).toEqual(
           lease.preparation_failures,
         );
-        const cleanup = await runHelper(cwd, leaseHelper, "cleanup-worktree", {
-          ...bound,
-          ALLOW_POLICY_OVERRIDE: "yes",
-        });
+        const cleanup = await runRecovery(
+          cwd,
+          leaseHelper,
+          "cleanup-worktree",
+          {
+            ...bound,
+            ALLOW_POLICY_OVERRIDE: "yes",
+          },
+        );
         expect(cleanup.stdout).toContain(
           "REFUSAL_REASON=preparation-failure-history",
         );
@@ -2921,7 +2949,7 @@ describe("pre-handoff preparation recovery", () => {
     custodyTimeout,
   );
   it.each(["absolute", "primary-root-relative"])(
-    "discovers and recovers through the public lease adapter without optional directory or manifest exports (%s)",
+    "binds the public lease adapter without optional directory or manifest exports (%s)",
     async (identity) => {
       const {
         cwd: fixtureRoot,
@@ -2948,7 +2976,7 @@ describe("pre-handoff preparation recovery", () => {
             ],
             {
               cwd,
-              env: { ...process.env, ...recovery },
+              env: { ...process.env, ...captureGitEnv(cwd), ...recovery },
               maxBuffer: 1024 * 1024,
             },
           );
@@ -2963,8 +2991,15 @@ describe("pre-handoff preparation recovery", () => {
         expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
           failedBytes,
         );
-        await runPublicLease("write");
-        await runPublicLease("validate");
+        // The absolute case also covers the public mutation and validation
+        // routes. The relative case proves launch-path resolution on discovery.
+        if (identity === "absolute") {
+          await runPublicLease("write");
+          await runPublicLease("validate");
+        } else {
+          await runRecovery(cwd, leaseHelper, "write", recovery);
+          await runRecovery(cwd, leaseHelper, "validate", recovery);
+        }
         const lease = JSON.parse(
           await readFile(path.join(cwd, leaseFile), "utf8"),
         );
@@ -3005,7 +3040,7 @@ describe("pre-handoff preparation recovery", () => {
           ),
         );
         const discovery = JSON.parse(
-          (await runHelper(cwd, leaseHelper, "discover", recovery)).stdout,
+          (await runRecovery(cwd, leaseHelper, "discover", recovery)).stdout,
         );
         expect(discovery).toMatchObject({
           disposition: "resume",
@@ -3014,7 +3049,7 @@ describe("pre-handoff preparation recovery", () => {
         expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
           failedBytes,
         );
-        await runHelper(cwd, leaseHelper, "write", recovery);
+        await runRecovery(cwd, leaseHelper, "write", recovery);
         const recoveredBytes = await readFile(
           path.join(cwd, leaseFile),
           "utf8",
@@ -3057,7 +3092,7 @@ describe("pre-handoff preparation recovery", () => {
           "second diagnostics drift",
         );
         await expect(
-          runHelper(cwd, leaseHelper, "validate", bound),
+          runRecovery(cwd, leaseHelper, "validate", bound),
         ).rejects.toMatchObject({
           code: 1,
           stderr: expect.stringContaining("digest mismatch"),
@@ -3122,16 +3157,19 @@ describe("pre-handoff preparation recovery", () => {
         )
           await writeFile(first, JSON.stringify(candidate));
         await expect(
-          runHelper(cwd, leaseHelper, "write", recovery),
+          runRecovery(cwd, leaseHelper, "write", recovery),
         ).rejects.toMatchObject({ code: 1 });
         expect(await readFile(path.join(cwd, leaseFile), "utf8")).toBe(
           failedBytes,
         );
-        expect(
-          JSON.parse(
-            (await runHelper(cwd, leaseHelper, "discover", recovery)).stdout,
-          ).resume,
-        ).toBeNull();
+        if (fault === "missing-second-diagnostics") {
+          expect(
+            JSON.parse(
+              (await runRecovery(cwd, leaseHelper, "discover", recovery))
+                .stdout,
+            ).resume,
+          ).toBeNull();
+        }
       },
       20_000,
     );

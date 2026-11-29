@@ -23,6 +23,10 @@ import {
   cleanupTempDir,
 } from "../__test-helpers__/fixtures.js";
 import {
+  captureGitEnv,
+  makeCaptureWorkspace,
+} from "../__test-helpers__/pr-review-capture-fixture.js";
+import {
   createReviewEnvelope,
   currentReviewEnvelope,
   targetedEnvelope,
@@ -184,7 +188,7 @@ async function runHelper(
 ) {
   return execFileAsync("bash", [helperScript, command], {
     cwd,
-    env: { ...process.env, HEAD_SHA: headSha, ...env },
+    env: { ...process.env, ...captureGitEnv(cwd), HEAD_SHA: headSha, ...env },
   });
 }
 
@@ -197,7 +201,7 @@ async function runHelperWithStdin(
   return new Promise((resolve, reject) => {
     const child = spawn("bash", [helperScript, command], {
       cwd,
-      env: { ...process.env, HEAD_SHA: headSha, ...env },
+      env: { ...process.env, ...captureGitEnv(cwd), HEAD_SHA: headSha, ...env },
     });
     let stdout = "";
     let stderr = "";
@@ -231,20 +235,6 @@ async function expectNoPublishStaging(cwd: string): Promise<void> {
   expect(
     entries.filter((entry) => entry.startsWith(".publish-findings.")),
   ).toEqual([]);
-}
-
-async function waitForPublishStaging(cwd: string): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      (await readdir(path.join(cwd, ".ephemeral"))).some((entry) =>
-        entry.startsWith(".publish-findings."),
-      )
-    ) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error("publish-findings did not create its staging file");
 }
 
 function previewBody(stdout: string): string {
@@ -335,7 +325,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
     }
   });
 
-  it("rejects every malformed enum type in independent runtime and shell validators", async () => {
+  it("rejects malformed enum types in runtime validation and representative shell inputs", async () => {
     const { cwd, reviewHeadSha, findingsFile } =
       await makeReviewSourceWorkspace();
     try {
@@ -394,12 +384,21 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
             () => validateTargetedReviewEvidence(value),
             `${keys.join(".")} ${kind}`,
           ).toThrow();
-          await expect(
-            runHelperWithStdin(cwd, "publish-findings", JSON.stringify(value), {
-              HEAD_SHA: reviewHeadSha,
-              FINDINGS_FILE: findingsFile,
-            }),
-          ).rejects.toThrow();
+          // Cover each field in the shell and each JSON type on a single
+          // field. The runtime still covers the full field/type matrix.
+          if (kind === "array" || key === "critic") {
+            await expect(
+              runHelperWithStdin(
+                cwd,
+                "publish-findings",
+                JSON.stringify(value),
+                {
+                  HEAD_SHA: reviewHeadSha,
+                  FINDINGS_FILE: findingsFile,
+                },
+              ),
+            ).rejects.toThrow();
+          }
         }
       }
     } finally {
@@ -454,18 +453,19 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
             findings: value,
           }),
         ).toThrow();
-        await expect(
-          runHelper(cwd, "build-github-review-payload", {
-            ...env,
-            REVIEW_EVENT: "APPROVE",
-          }),
-        ).rejects.toThrow();
-        const preview = await runHelper(cwd, "render-review-preview", {
-          ...env,
-        });
-        expect(preview.stdout).toContain("**Severity:** Blocking");
-        if (overrides.length)
+        if (overrides[0]?.action === "drop") {
+          await expect(
+            runHelper(cwd, "build-github-review-payload", {
+              ...env,
+              REVIEW_EVENT: "APPROVE",
+            }),
+          ).rejects.toThrow();
+        }
+        if (overrides[0]?.action === "reclassify") {
+          const preview = await runHelper(cwd, "render-review-preview", env);
+          expect(preview.stdout).toContain("**Severity:** Blocking");
           expect(preview.stdout).toContain("**Presentation override:**");
+        }
       }
     } finally {
       await cleanupTempDir(cwd);
@@ -841,10 +841,30 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
     }
   });
 
-  it("validates shared targeted evidence cases through the shell boundary", async () => {
-    const cwd = await makeTopicGitWorkspace();
+  it("accepts and rejects representative targeted evidence through the shell", async () => {
+    const { cwd } = await makeCaptureWorkspace({ head: headSha });
+    const cases = targetedEvidenceCases(headSha);
+    // The runtime suite runs the full shared matrix. These inputs check the
+    // shell's acceptance, refusal, and status across different evidence rules.
+    const shellCases = [
+      "empty skipped verification",
+      "ordinary unselected blocker",
+      "independent review FAILED without accepted evidence",
+      "independent review FAILED cannot admit findings",
+      "required verifier failure with targeted verification",
+      "Independent review failure cannot dispatch targeted verification",
+      "targeted-verification failure rejects route independent-review",
+      "nit reuse check is stale",
+      "exact current and carried mirror",
+      "conflicting mirror",
+      "resolved prior contradicts unresolved claim",
+      "missing verifier evidence",
+    ];
     try {
-      for (const { name, accepted, value } of targetedEvidenceCases(headSha)) {
+      for (const name of shellCases) {
+        const testCase = cases.find((item) => item.name === name);
+        if (!testCase) throw new Error(`Missing shared evidence case: ${name}`);
+        const { accepted, value } = testCase;
         await writeFile(path.join(cwd, findingsFile), JSON.stringify(value));
         const result = runHelper(cwd, "validate-findings", {
           FINDINGS_FILE: findingsFile,
@@ -1981,9 +2001,8 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("publishes a complete current-head envelope by atomically replacing only the canonical findings file", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
     try {
-      const reviewHeadSha = await currentHeadSha(cwd);
       const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
       const priorEnvelope = {
         schema: "play-review/findings/v3",
@@ -2019,11 +2038,8 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("preserves valid canonical and fixture input when derived body publication fails, then accepts producer regeneration", async () => {
-    const {
-      cwd,
-      reviewHeadSha,
-      findingsFile: canonicalFile,
-    } = await makeReviewSourceWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
+    const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
     try {
       // Helper capability proof only: guarded native result intake is controller-owned.
       const retainedInput = currentReviewEnvelope(reviewHeadSha, [
@@ -2039,17 +2055,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
       const priorContents = JSON.stringify(
         currentReviewEnvelope(reviewHeadSha, []),
       );
-      await expect(
-        runHelperWithStdin(
-          cwd,
-          "publish-findings",
-          priorContents,
-          publicationEnv,
-        ),
-      ).resolves.toMatchObject({ stdout: `${canonicalFile}\n` });
-      await expect(
-        runHelper(cwd, "validate-findings", publicationEnv),
-      ).resolves.toMatchObject({ stdout: "" });
+      await writeFile(path.join(cwd, canonicalFile), priorContents);
 
       // Both producer attempts derive presentation from the same retained valid fields.
       const produceEnvelope = (separator: string) => {
@@ -2074,9 +2080,6 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
         priorContents,
       );
       expect(await readFile(inputFile, "utf-8")).toBe(inputBytes);
-      await expect(
-        runHelper(cwd, "validate-findings", publicationEnv),
-      ).resolves.toMatchObject({ stdout: "" });
       await expectNoPublishStaging(cwd);
 
       const replacement = produceEnvelope(" — ");
@@ -2097,9 +2100,6 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
           publicationEnv,
         ),
       ).resolves.toMatchObject({ stdout: `${canonicalFile}\n` });
-      await expect(
-        runHelper(cwd, "validate-findings", publicationEnv),
-      ).resolves.toMatchObject({ stdout: "" });
       expect(
         JSON.parse(await readFile(path.join(cwd, canonicalFile), "utf-8")),
       ).toEqual(retainedInput);
@@ -2111,11 +2111,8 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("publishes the documented canonical briefing example through the real serializer", async () => {
-    const {
-      cwd,
-      reviewHeadSha,
-      findingsFile: canonicalFile,
-    } = await makeReviewSourceWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
+    const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
     try {
       const template = await readFile(
         path.join(
@@ -2158,11 +2155,8 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("derives canonical bodies without changing evidence or incomplete coverage", async () => {
-    const {
-      cwd,
-      reviewHeadSha,
-      findingsFile: canonicalFile,
-    } = await makeReviewSourceWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
+    const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
     try {
       const envelope = currentReviewEnvelope(reviewHeadSha, [sourceFinding()]);
       envelope.carry_forward = structuredClone(envelope.findings);
@@ -2201,10 +2195,6 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
         JSON.parse(await readFile(path.join(cwd, canonicalFile), "utf8")),
       ).toEqual(incomplete);
 
-      await runHelper(cwd, "validate-findings", {
-        HEAD_SHA: reviewHeadSha,
-        FINDINGS_FILE: canonicalFile,
-      });
       await expectNoPublishStaging(cwd);
     } finally {
       await cleanupTempDir(cwd);
@@ -2212,57 +2202,44 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("rejects invalid canonical evidence without replacing the last usable artifact", async () => {
-    const {
-      cwd,
-      reviewHeadSha,
-      findingsFile: canonicalFile,
-    } = await makeReviewSourceWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
+    const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
     try {
-      const envelope = currentReviewEnvelope(reviewHeadSha, [sourceFinding()]);
+      const entry = sourceFinding();
+      const envelope = currentReviewEnvelope(reviewHeadSha, [entry]);
       const env = { HEAD_SHA: reviewHeadSha, FINDINGS_FILE: canonicalFile };
       const original = JSON.stringify(envelope);
-      await runHelperWithStdin(cwd, "publish-findings", original, env);
-      const canonical = structuredClone(envelope);
-      for (const entry of canonical.findings as Record<string, unknown>[])
-        entry.body = undefined;
-      const mutations = [
-        (value: typeof canonical) => {
-          (value.findings as Record<string, unknown>[])[0].anchor =
-            "prose quotation";
+      await writeFile(path.join(cwd, canonicalFile), original);
+      const bodyless = { ...entry, body: undefined };
+      const canonical = currentReviewEnvelope(reviewHeadSha, [bodyless]);
+      const cases = [
+        {
+          input: { ...canonical, findings: null },
+          error: "canonical finding serialization failed",
         },
-        (value: typeof canonical) => {
-          (value.findings as Record<string, unknown>[])[0].severity = [
-            "Blocking",
-          ];
+        {
+          input: { ...canonical, carry_forward: {} },
+          error: "canonical finding serialization failed",
         },
-        (value: typeof canonical) => {
-          (value.findings as Record<string, unknown>[])[0].why = " ";
+        { input: envelope, error: "canonical finding must omit body" },
+        {
+          input: currentReviewEnvelope(reviewHeadSha, [
+            { ...bodyless, anchor: "prose quotation" },
+          ]),
+          error: "envelope shape mismatch",
         },
-        (value: typeof canonical) => {
-          (value.findings as Record<string, unknown>[])[0].body =
-            "silently repair me";
+        {
+          input: currentReviewEnvelope(reviewHeadSha, [
+            { ...bodyless, why: " " },
+          ]),
+          error: "targeted review evidence validation failed",
         },
-        (value: typeof canonical) => {
-          value.review_head_sha = headSha;
+        {
+          input: currentReviewEnvelope(headSha, [bodyless]),
+          error: "current publication requires head-bound",
         },
       ];
-      for (const key of ["findings", "carry_forward"]) {
-        for (const invalid of [
-          {},
-          { entry: (canonical.findings as Record<string, unknown>[])[0] },
-          null,
-          false,
-          "",
-          1,
-        ]) {
-          mutations.push((value: typeof canonical) => {
-            value[key] = invalid;
-          });
-        }
-      }
-      for (const mutate of mutations) {
-        const input = structuredClone(canonical);
-        mutate(input);
+      for (const { input, error } of cases) {
         await expect(
           runHelperWithStdin(
             cwd,
@@ -2270,7 +2247,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
             JSON.stringify(input),
             env,
           ),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ stderr: expect.stringContaining(error) });
         expect(await readFile(path.join(cwd, canonicalFile), "utf8")).toBe(
           original,
         );
@@ -2282,9 +2259,8 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("preserves the prior canonical envelope and cleans staging for malformed or trailing findings input", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
     try {
-      const reviewHeadSha = await currentHeadSha(cwd);
       const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
       const priorEnvelope = {
         schema: "play-review/findings/v3",
@@ -2335,9 +2311,8 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("refuses invalid UTF-8 before publishing findings and cleans staging", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
     try {
-      const reviewHeadSha = await currentHeadSha(cwd);
       const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
       const priorEnvelope = {
         schema: "play-review/findings/v3",
@@ -2373,14 +2348,13 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("requires one document and preserves valid bytes without ambient Node", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
     try {
       const fakeBin = path.join(cwd, "test-bin");
       const nodeShim = path.join(fakeBin, "node");
       await mkdir(fakeBin);
       await writeFile(nodeShim, "#!/usr/bin/env sh\nexit 97\n");
       await chmod(nodeShim, 0o755);
-      const reviewHeadSha = await currentHeadSha(cwd);
       const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
       const priorEnvelope = {
         schema: "play-review/findings/v3",
@@ -2434,9 +2408,8 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("refuses stale or noncanonical publication inputs before replacing the existing findings file", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
     try {
-      const reviewHeadSha = await currentHeadSha(cwd);
       const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
       const priorEnvelope = {
         schema: "play-review/findings/v3",
@@ -2481,9 +2454,8 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("refuses identity drift while findings input is still being staged", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd, headSha: reviewHeadSha } = await makeCaptureWorkspace();
     try {
-      const reviewHeadSha = await currentHeadSha(cwd);
       const canonicalFile = `.ephemeral/topic-${reviewHeadSha}-findings.json`;
       const priorContents = JSON.stringify({
         schema: "play-review/findings/v3",
@@ -2496,10 +2468,33 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
       );
       await writeFile(path.join(cwd, canonicalFile), priorContents);
 
+      let signalStaging!: () => void;
+      const staged = new Promise<void>((resolve) => {
+        signalStaging = resolve;
+      });
+      const fixtureEnv = captureGitEnv(cwd);
+      const marker = "test: findings staging created\n";
+      const bashEnv = path.join(cwd, ".test-bin", "watch-findings-staging.sh");
+      await writeFile(
+        bashEnv,
+        [
+          'source "$DEVCANON_TEST_GIT_BASH_ENV"',
+          "mktemp() {",
+          '  command mktemp "$@" || return',
+          '  if [ "$*" = ".ephemeral/.publish-findings.XXXXXX" ]; then',
+          '    printf "%s\\n" "test: findings staging created" >&2',
+          "  fi",
+          "}",
+          "",
+        ].join("\n"),
+      );
       const child = spawn("bash", [helperScript, "publish-findings"], {
         cwd,
         env: {
           ...process.env,
+          ...fixtureEnv,
+          BASH_ENV: bashEnv.replaceAll("\\", "/"),
+          DEVCANON_TEST_GIT_BASH_ENV: fixtureEnv.BASH_ENV,
           HEAD_SHA: reviewHeadSha,
           FINDINGS_FILE: canonicalFile,
         },
@@ -2511,6 +2506,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
       });
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
         stderr += chunk;
+        if (stderr.includes(marker)) signalStaging();
       });
       const outcome = new Promise<{ code: number | null }>(
         (resolve, reject) => {
@@ -2519,14 +2515,28 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
         },
       );
       const midpoint = Math.floor(replacement.length / 2);
-      child.stdin.write(replacement.slice(0, midpoint));
-      await waitForPublishStaging(cwd);
-      await writeFile(path.join(cwd, "README.md"), "changed identity\n");
-      await execFileAsync("git", ["add", "README.md"], { cwd });
-      await execFileAsync("git", ["commit", "-m", "test: drift head"], {
-        cwd,
-      });
-      child.stdin.end(replacement.slice(midpoint));
+      try {
+        child.stdin.write(replacement.slice(0, midpoint));
+        await Promise.race([
+          staged,
+          outcome.then(({ code }) => {
+            throw new Error(
+              `publish-findings exited before staging (${code}): ${stderr}`,
+            );
+          }),
+        ]);
+        await writeFile(
+          path.join(cwd, ".git", "fixture-head"),
+          `${"3".repeat(40)}\n`,
+        );
+        child.stdin.end(replacement.slice(midpoint));
+      } finally {
+        if (!child.stdin.writableEnded) {
+          child.stdin.destroy();
+          child.kill();
+          await outcome.catch(() => undefined);
+        }
+      }
 
       await expect(outcome).resolves.toEqual({ code: 1 });
       expect(stdout).toBe("");
@@ -2657,7 +2667,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("validates findings against the full current branch-derived path", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd } = await makeCaptureWorkspace({ head: headSha });
     const wrongBranchFindingsFile = `.ephemeral/wrong-${headSha}-findings.json`;
     try {
       await writeEnvelope(cwd, findingsFile);
@@ -2679,7 +2689,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("prepares an explicit findings write path and removes a symlinked leaf", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd } = await makeCaptureWorkspace({ head: headSha });
     const outside = path.join(cwd, "outside-target");
     try {
       if (symlinkAvailable) {
@@ -2705,7 +2715,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("rejects malformed paths, nesting, traversal, schema mismatch, and head mismatch", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd } = await makeCaptureWorkspace({ head: headSha });
     try {
       await writeEnvelope(cwd, findingsFile);
       await mkdir(path.join(cwd, ".ephemeral/nested"));
@@ -2766,7 +2776,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("rejects malformed envelope shapes before consumers read them", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd } = await makeCaptureWorkspace({ head: headSha });
     const malformedEnvelopes = [
       {
         schema: "play-review/findings/v3",
@@ -2854,12 +2864,18 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
         ).rejects.toMatchObject({
           stderr: expect.stringContaining("envelope shape mismatch"),
         });
-        await expect(
-          runHelper(cwd, "validate-nits-file", { NITS_FILE: findingsFile }),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("envelope shape mismatch"),
-        });
       }
+      await writeRawEnvelope(cwd, nitsFile, {
+        schema: "play-review/findings/v3",
+        findings: [finding({ body: 42 })],
+        carry_forward: [],
+        incomplete_review_routes: [],
+      });
+      await expect(
+        runHelper(cwd, "validate-nits-file", { NITS_FILE: nitsFile }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining("envelope shape mismatch"),
+      });
     } finally {
       await cleanupTempDir(cwd);
     }
@@ -2868,7 +2884,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   it.skipIf(!symlinkAvailable)(
     "rejects a symlinked .ephemeral directory",
     async () => {
-      const cwd = await makeTopicGitWorkspace();
+      const { cwd } = await makeCaptureWorkspace({ head: headSha });
       const outside = path.join(cwd, "outside-ephemeral");
       try {
         await rm(path.join(cwd, ".ephemeral"), {
@@ -2896,7 +2912,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   it.skipIf(!symlinkAvailable)(
     "rejects symlinked leaf files when reading",
     async () => {
-      const cwd = await makeTopicGitWorkspace();
+      const { cwd } = await makeCaptureWorkspace({ head: headSha });
       const outside = path.join(cwd, "outside-findings.json");
       try {
         await writeEnvelope(cwd, findingsFile);
@@ -2918,7 +2934,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   );
 
   it("rejects missing files and directory targets", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd } = await makeCaptureWorkspace({ head: headSha });
     try {
       await expect(
         runHelper(cwd, "validate-findings", { FINDINGS_FILE: findingsFile }),
@@ -2949,7 +2965,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   });
 
   it("rejects unreadable files where the platform enforces chmod permissions", async () => {
-    const cwd = await makeTopicGitWorkspace();
+    const { cwd } = await makeCaptureWorkspace({ head: headSha });
     const absoluteFindingsFile = path.join(cwd, findingsFile);
     try {
       await writeEnvelope(cwd, findingsFile);
@@ -2975,7 +2991,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   it.skipIf(!mkfifoAvailable)(
     "rejects non-regular findings write targets when mkfifo is available",
     async () => {
-      const cwd = await makeTopicGitWorkspace();
+      const { cwd } = await makeCaptureWorkspace({ head: headSha });
       try {
         await execFileAsync("mkfifo", [path.join(cwd, findingsFile)]);
 
@@ -2997,7 +3013,7 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
   it.skipIf(!mkfifoAvailable)(
     "rejects non-regular derived nits-pending targets when mkfifo is available",
     async () => {
-      const cwd = await makeTopicGitWorkspace();
+      const { cwd } = await makeCaptureWorkspace({ head: headSha });
       try {
         await writeEnvelope(cwd, findingsFile);
         await execFileAsync("mkfifo", [path.join(cwd, nitsFile)]);

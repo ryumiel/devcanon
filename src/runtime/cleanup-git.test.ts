@@ -1,5 +1,5 @@
 import * as childProcess from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { symlink } from "node:fs/promises";
 import os from "node:os";
@@ -23,15 +23,33 @@ import { runPrMergeWorktreeCommand } from "./pr-merge-worktree.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof childProcess>();
-  return { ...actual, spawn: vi.fn(actual.spawn) };
+  const { promisify } = await import("node:util");
+  const invoke = promisify(actual.execFile);
+  const execFile = Object.assign(actual.execFile.bind(null), {
+    [promisify.custom]: async (
+      file: string,
+      args: string[],
+      options: { cwd: string },
+    ) => {
+      if (file === "git" && controlledGit)
+        return { stdout: controlledGit(args, options.cwd), stderr: "" };
+      return invoke(file, args, options);
+    },
+  });
+  return { ...actual, execFile, spawn: vi.fn(actual.spawn) };
 });
 
 const symlinkAvailable = await canCreateSymlinks();
 const roots: string[] = [];
+let controlledGit: ((args: string[], cwd: string) => string) | undefined;
+const unexpectedCommands: string[][] = [];
 afterEach(async () => {
+  controlledGit = undefined;
+  const unexpected = unexpectedCommands.splice(0);
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
+  expect(unexpected).toEqual([]);
 });
 
 async function initRepo(directory: string) {
@@ -115,48 +133,111 @@ async function scopedCleanupEnv(primary: string, linked: string) {
   };
 }
 
-describe("nested Git cleanup custody and removal", () => {
-  it.each(["clean", "dirty", "local-only", "shared"])(
-    "applies targeted cleanup to %s submodule custody",
-    async (kind) => {
-      const { root, primary, linked } = await fixture();
-      const module = path.join(linked, "module");
-      if (kind === "dirty")
-        await writeFile(path.join(module, "untracked"), "keep");
-      if (kind === "local-only") {
-        await git(["config", "user.name", "Test"], module);
-        await git(["config", "user.email", "test@example.com"], module);
-        await writeFile(path.join(module, "local"), "keep");
-        await git(["add", "."], module);
-        await git(["commit", "-m", "local"], module);
-        await git(["reset", "--hard", "origin/main"], module);
+async function nestedPolicyFixture() {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "devcanon-cleanup-policy-"),
+  );
+  roots.push(root);
+  const primary = path.join(root, "primary");
+  const linked = path.join(root, "linked");
+  const module = path.join(linked, "module");
+  const linkedAdmin = path.join(primary, ".git", "worktrees", "linked");
+  const privateModule = path.join(linkedAdmin, "modules", "module");
+  const sharedModule = path.join(primary, ".git", "modules", "module");
+  for (const directory of [module, privateModule, sharedModule]) {
+    await mkdir(directory, { recursive: true });
+  }
+  await writeFile(path.join(module, ".git"), "fixture admin pointer\n");
+  for (const file of ["HEAD", "config"]) {
+    await writeFile(path.join(privateModule, file), "fixture administration\n");
+  }
+  const state = { moduleAdmin: privateModule, status: "", locked: false };
+  const record = (directory: string) =>
+    `worktree ${directory}\0branch refs/heads/main\0\0`;
+  const attempts: string[][] = [];
+  controlledGit = (args, cwd) => {
+    const [flag, selected, ...operands] = args;
+    if (flag === "-C" && selected === cwd) {
+      const request = operands.join(" ");
+      if (cwd === primary && request === "worktree list --porcelain -z") {
+        const lock = state.locked ? "locked fixture lock\0" : "";
+        return `${record(primary)}worktree ${linked}\0branch refs/heads/topic\0${lock}\0`;
       }
-      if (kind === "shared")
-        await git(
-          ["worktree", "add", "--detach", path.join(root, "external")],
-          module,
-        );
-      const head = (await git(["rev-parse", "HEAD"], linked)).stdout.trim();
-      const result = await runGitWorkspaceCleanupCommand([
-        "--repo",
-        primary,
-        "--worktree",
-        linked,
-        "--branch",
-        "feature/delivered",
-        "--expected-head",
-        head,
-        "--execute",
-      ]);
-      expect(result.exitCode).toBe(kind === "clean" ? 0 : 1);
-      expect(result.stdout).toContain(
-        `WORKTREE_STATUS=${kind === "clean" ? "removed" : "retained"}`,
-      );
-      if (kind === "clean") expect(await canonicalPath(linked)).toBeNull();
-      if (kind !== "clean") expect(await canonicalPath(linked)).not.toBeNull();
+      if (cwd === linked) {
+        if (request === "rev-parse --absolute-git-dir")
+          return `${linkedAdmin}\n`;
+        if (request === "ls-files --stage -z")
+          return `160000 ${"a".repeat(40)} 0\tmodule\0`;
+      }
+      if (cwd === module) {
+        if (
+          request === "rev-parse --absolute-git-dir" ||
+          request === "rev-parse --git-common-dir"
+        ) {
+          return `${state.moduleAdmin}\n`;
+        }
+        if (request === "worktree list --porcelain -z") return record(module);
+        if (request === "ls-files --stage -z") return "";
+        if (
+          request ===
+          "--no-optional-locks status --porcelain=v1 --untracked-files=all --ignored --ignore-submodules=none"
+        )
+          return state.status;
+      }
+      if (
+        cwd === primary &&
+        operands[0] === "worktree" &&
+        operands[1] === "remove"
+      ) {
+        attempts.push(operands);
+        throw new Error("fixture blocks an unexpected removal");
+      }
+    }
+    unexpectedCommands.push(args);
+    throw new Error(`Unexpected nested inspection: ${JSON.stringify(args)}`);
+  };
+  return {
+    primary,
+    linked,
+    module,
+    privateModule,
+    sharedModule,
+    state,
+    attempts,
+  };
+}
+
+async function producer(script: string, inspect: () => Promise<void>) {
+  const actual = (
+    await vi.importActual<typeof childProcess>("node:child_process")
+  ).spawn;
+  const children: ReturnType<typeof actual>[] = [];
+  vi.mocked(childProcess.spawn).mockImplementation(
+    (...args: Parameters<typeof actual>) => {
+      const child = (args[1] as string[]).includes("ls-files")
+        ? actual(process.execPath, ["-e", script], args[2])
+        : actual(...args);
+      children.push(child);
+      return child;
     },
   );
+  try {
+    await inspect();
+    expect(children.length).toBeGreaterThan(0);
+    expect(
+      children.every(
+        (child) => child.exitCode !== null || child.signalCode !== null,
+      ),
+    ).toBe(true);
+  } finally {
+    vi.mocked(childProcess.spawn).mockImplementation(actual);
+    for (const child of children)
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill("SIGKILL");
+  }
+}
 
+describe("nested Git cleanup custody and removal", () => {
   it("removes clean initialized submodules without changing shared configuration or other worktrees", async () => {
     const { root, primary, linked } = await fixture();
     const unrelated = path.join(root, "active");
@@ -197,46 +278,25 @@ describe("nested Git cleanup custody and removal", () => {
     expect(await canonicalPath(linked)).toBeNull();
   });
 
-  it("protects dirty nested work even with the broad dirty override and ignore configuration", async () => {
-    const { primary, linked } = await fixture();
-    await git(["config", "submodule.module.ignore", "all"], primary);
-    await writeFile(path.join(linked, "module", "untracked.txt"), "preserve\n");
-    expect(
-      nestedRepositoryBlocker(await inspectNestedRepositories(linked)),
-    ).toContain("dirty-or-untracked-submodule:");
-    await expect(removeLinkedWorktree(primary, linked, true)).rejects.toThrow(
-      "dirty-or-untracked-submodule:",
-    );
-    expect(
-      await readFile(path.join(linked, "module", "untracked.txt"), "utf8"),
-    ).toBe("preserve\n");
-  });
-
-  it("retains ignored submodule artifacts even when ordinary dirty removal is authorized", async () => {
-    const { primary, linked } = await fixture();
-    const module = path.join(linked, "module");
-    const admin = (
-      await git(["rev-parse", "--absolute-git-dir"], module)
-    ).stdout.trim();
-    await writeFile(path.join(admin, "info", "exclude"), "artifact.cache\n");
-    await writeFile(
-      path.join(module, "artifact.cache"),
-      "required local artifact\n",
-    );
-    expect(
-      (await git(["status", "--porcelain", "--untracked-files=all"], module))
-        .stdout,
-    ).toBe("");
-    for (const allowDirty of [false, true]) {
+  it.each([
+    [false, "?? untracked.txt", "untracked.txt"],
+    [true, "!! artifact.cache", "artifact.cache"],
+  ] as const)(
+    "protects nested content with force=%s and status %s",
+    async (force, status, name) => {
+      const fixture = await nestedPolicyFixture();
+      fixture.state.status = `${status}\n`;
+      const artifact = path.join(fixture.module, name);
+      await writeFile(artifact, "required local artifact\n");
       await expect(
-        removeLinkedWorktree(primary, linked, allowDirty),
-      ).rejects.toThrow("dirty-or-untracked-submodule:");
-    }
-    expect(await readFile(path.join(module, "artifact.cache"), "utf8")).toBe(
-      "required local artifact\n",
-    );
-    expect(await canonicalPath(linked)).not.toBeNull();
-  });
+        removeLinkedWorktree(fixture.primary, fixture.linked, force),
+      ).rejects.toThrow(`dirty-or-untracked-submodule:${fixture.module}`);
+      expect(fixture.attempts).toEqual([]);
+      await expect(readFile(artifact, "utf8")).resolves.toBe(
+        "required local artifact\n",
+      );
+    },
+  );
 
   it("protects clean submodule-local commits including work reachable only through reflogs", async () => {
     const { primary, linked } = await fixture();
@@ -283,21 +343,15 @@ describe("nested Git cleanup custody and removal", () => {
   );
 
   it("protects submodule administration shared with another checkout", async () => {
-    const { primary, linked } = await fixture();
-    const sharedDir = (
-      await git(
-        ["rev-parse", "--absolute-git-dir"],
-        path.join(primary, "module"),
-      )
-    ).stdout.trim();
-    const gitFile = path.join(linked, "module", ".git");
-    // Git for Windows may mark a submodule's .git pointer hidden.
-    await rm(gitFile);
-    await writeFile(gitFile, `gitdir: ${sharedDir}\n`);
-    await expect(removeLinkedWorktree(primary, linked)).rejects.toThrow(
-      "shared-or-external-submodule-git-dir:",
+    const fixture = await nestedPolicyFixture();
+    fixture.state.moduleAdmin = fixture.sharedModule;
+    await expect(
+      removeLinkedWorktree(fixture.primary, fixture.linked),
+    ).rejects.toThrow(`shared-or-external-submodule-git-dir:${fixture.module}`);
+    expect(fixture.attempts).toEqual([]);
+    expect(await canonicalPath(fixture.sharedModule)).toBe(
+      fixture.sharedModule,
     );
-    expect(await canonicalPath(path.join(primary, "module"))).not.toBeNull();
   });
 
   it("protects a submodule's external linked checkout and ignored bare repositories", async () => {
@@ -328,51 +382,60 @@ describe("nested Git cleanup custody and removal", () => {
   });
 
   it("protects cached administration after a submodule checkout is deinitialized", async () => {
-    const { primary, linked } = await fixture();
-    const module = path.join(linked, "module");
-    const admin = (
-      await git(["rev-parse", "--absolute-git-dir"], module)
-    ).stdout.trim();
-    // Remove only the temporary checkout, leaving its administration as deinit does.
-    await rm(module, { recursive: true });
-    await mkdir(module);
-    await expect(removeLinkedWorktree(primary, linked, true)).rejects.toThrow(
-      "uninitialized-submodule-administration:",
+    const fixture = await nestedPolicyFixture();
+    await rm(path.join(fixture.module, ".git"));
+    await expect(
+      removeLinkedWorktree(fixture.primary, fixture.linked),
+    ).rejects.toThrow(
+      `uninitialized-submodule-administration:${fixture.privateModule}`,
     );
-    expect(await readFile(path.join(admin, "HEAD"), "utf8")).not.toBe("");
+    expect(fixture.attempts).toEqual([]);
+    await expect(
+      readFile(path.join(fixture.privateModule, "HEAD"), "utf8"),
+    ).resolves.toBe("fixture administration\n");
   });
 
   it("protects primary and locked checkouts even through the shared removal primitive", async () => {
-    const { primary, linked } = await fixture();
-    await expect(removeLinkedWorktree(primary, primary, true)).rejects.toThrow(
-      "protected or unregistered",
-    );
-    await git(["worktree", "lock", linked], primary);
-    await expect(removeLinkedWorktree(primary, linked, true)).rejects.toThrow(
-      "protected or unregistered",
-    );
+    const fixture = await nestedPolicyFixture();
+    fixture.state.locked = true;
+    for (const target of [fixture.primary, fixture.linked]) {
+      await expect(
+        removeLinkedWorktree(fixture.primary, target, true),
+      ).rejects.toThrow(`protected or unregistered worktree: ${target}`);
+    }
+    expect(fixture.attempts).toEqual([]);
   });
 
   it("does not treat exact-file selections as directories", async () => {
-    const { linked } = await fixture();
-    await mkdir(path.join(linked, "ignored"));
-    await writeFile(path.join(linked, "ignored", "output"), "generated");
-    expect(await ignoredContentBlocker(linked, [], ["ignored"])).toBe(
-      "ignored-content:ignored/output",
+    const root = await mkdtemp(
+      path.join(os.tmpdir(), "devcanon-exact-ignored-"),
     );
+    roots.push(root);
+    await mkdir(path.join(root, "ignored"));
+    await writeFile(path.join(root, "ignored", "output"), "generated");
+    await producer("process.stdout.write('ignored/output\\0')", async () => {
+      expect(await ignoredContentBlocker(root, [], ["ignored"])).toBe(
+        "ignored-content:ignored/output",
+      );
+    });
   });
 
   it.skipIf(!symlinkAvailable)(
     "does not follow exact disposable symlink leaves",
     async () => {
-      const { root, linked } = await fixture();
-      await mkdir(path.join(linked, "ignored"));
-      const outside = path.join(root, "private");
-      await writeFile(outside, "preserve");
-      await symlink(outside, path.join(linked, "ignored", "output"));
-      expect(await ignoredContentBlocker(linked, [], ["ignored/output"])).toBe(
-        "unsafe-disposable-file:ignored/output",
+      const root = await mkdtemp(
+        path.join(os.tmpdir(), "devcanon-exact-symlink-"),
       );
+      roots.push(root);
+      const outside = path.join(root, "private");
+      await mkdir(path.join(root, "ignored"));
+      await writeFile(outside, "preserve");
+      await symlink(outside, path.join(root, "ignored", "output"));
+      await producer("process.stdout.write('ignored/output\\0')", async () => {
+        expect(await ignoredContentBlocker(root, [], ["ignored/output"])).toBe(
+          "unsafe-disposable-file:ignored/output",
+        );
+      });
       expect(await readFile(outside, "utf8")).toBe("preserve");
     },
   );
@@ -532,69 +595,152 @@ describe("raw squash equivalence", () => {
 
   // CLEANUP-04 shared proof owns complete producer/consumer termination, even after a match.
   it.each(["producer", "consumer"])(
-    "rejects a failed %s after matching output and reaps inspection children",
+    "rejects a failed %s after matching output and observes both child closes",
     async (failure) => {
       const root = await mkdtemp(
         path.join(os.tmpdir(), "devcanon-failed-patch-"),
       );
       roots.push(root);
-      await initRepo(root);
-      await git(["checkout", "-b", "feature"], root);
-      await writeFile(path.join(root, "tracked.txt"), "feature\n");
-      await git(["commit", "-am", "feature"], root);
-      await git(["checkout", "main"], root);
-      await git(["merge", "--squash", "feature"], root);
-      await git(["commit", "-m", "delivered"], root);
-      const patch = (await git(["show", "--format=%H", "HEAD"], root)).stdout;
-      const id = childProcess.spawnSync("git", ["patch-id", "--stable"], {
-        input: patch,
-        encoding: "utf8",
-      }).stdout;
-      const spawn = (
-        await vi.importActual<typeof childProcess>("node:child_process")
-      ).spawn;
-      const children: ReturnType<typeof spawn>[] = [];
-      let consumers = 0;
+      const patchId = "a".repeat(40);
+      const ancestor = "b".repeat(40);
+      const patch = "fixture patch bytes\n";
+      function inspectionChild() {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          exitCode: null as number | null,
+          kill: vi.fn(() => true),
+        });
+        function close(code: number) {
+          if (child.exitCode !== null) return;
+          child.exitCode = code;
+          child.stdout.end();
+          child.stderr.end();
+          child.emit("close", code, null);
+        }
+        return { child, close };
+      }
+      const children: ReturnType<typeof inspectionChild>[] = [];
+      let deliveredMatches = 0;
+      let releaseSibling: (() => void) | undefined;
+      const observation = new EventEmitter();
+      const failureClosed = once(observation, "failed-close");
+      const flags = [
+        "--binary",
+        "--no-textconv",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+        "--submodule=short",
+      ];
+      controlledGit = (args, cwd) => {
+        expect(cwd).toBe(root);
+        if (
+          args.join(" ") === `-C ${root} merge-base --is-ancestor feature main`
+        ) {
+          throw Object.assign(new Error("not an ancestor"), {
+            code: 1,
+            stdout: "",
+            stderr: "",
+          });
+        }
+        expect(args).toEqual(["-C", root, "merge-base", "main", "feature"]);
+        return `${ancestor}\n`;
+      };
       const spy = vi
         .mocked(childProcess.spawn)
-        .mockImplementation((...args: Parameters<typeof spawn>) => {
-          const gitArgs = args[1] as string[];
-          if (gitArgs.includes("patch-id")) consumers++;
-          const inject =
-            failure === "producer"
-              ? gitArgs.includes("log")
-              : consumers === 2 && gitArgs.includes("patch-id");
-          const child = inject
-            ? spawn(
-                process.execPath,
-                [
-                  "-e",
-                  failure === "producer"
-                    ? "process.stdout.write(process.argv[1], () => process.exit(1))"
-                    : "process.stdin.resume(); process.stdout.write(process.argv[1], () => process.exit(1))",
-                  failure === "producer" ? patch : id,
-                ],
-                args[2],
-              )
-            : spawn(...args);
-          children.push(child);
-          return child;
+        .mockImplementation((file, args, options) => {
+          expect(file).toBe("git");
+          expect(args?.slice(0, 2)).toEqual(["-C", root]);
+          expect(options).toMatchObject({
+            cwd: root,
+            shell: false,
+            stdio: "pipe",
+          });
+          const command = args?.slice(2);
+          const fixture = inspectionChild();
+          children.push(fixture);
+          if (command?.[0] === "patch-id") {
+            expect(command).toEqual(["patch-id", "--stable"]);
+            const producer = children.at(-2);
+            if (!producer) throw new Error("Missing patch producer");
+            const second = children.length === 4;
+            let input = "";
+            fixture.child.stdin.setEncoding("utf8");
+            fixture.child.stdin.on("data", (chunk: string) => {
+              input += chunk;
+            });
+            fixture.child.stdin.once("end", () => {
+              if (input !== patch) {
+                observation.emit("error", new Error("Patch input differed"));
+                producer.close(0);
+                fixture.close(2);
+                return;
+              }
+              // Deliver the match synchronously before either close event.
+              fixture.child.stdout.write(`${patchId} ${ancestor}\n`);
+              deliveredMatches++;
+              if (!second) {
+                producer.close(0);
+                fixture.close(0);
+                return;
+              }
+              const [failed, sibling] =
+                failure === "producer"
+                  ? [producer, fixture]
+                  : [fixture, producer];
+              releaseSibling = () => sibling.close(0);
+              failed.close(1);
+              observation.emit("failed-close");
+            });
+          } else {
+            if (command?.[0] === "log") {
+              expect(command).toEqual([
+                "log",
+                "--no-merges",
+                "--format=%H",
+                ...flags,
+                "-p",
+                `${ancestor}..main`,
+              ]);
+            } else {
+              expect(command).toEqual(["diff", ...flags, ancestor, "feature"]);
+            }
+            fixture.child.stdout.end(patch);
+          }
+          return fixture.child as unknown as ReturnType<
+            typeof childProcess.spawn
+          >;
         });
       try {
-        await expect(commitIsMerged(root, "feature", "main")).rejects.toThrow(
+        const outcome = commitIsMerged(root, "feature", "main");
+        let settled = false;
+        const settlement = outcome.then(
+          () => {
+            settled = true;
+          },
+          () => {
+            settled = true;
+          },
+        );
+        await Promise.race([failureClosed, settlement]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(deliveredMatches).toBe(2);
+        expect(settled).toBe(false);
+        expect(releaseSibling).toBeDefined();
+        releaseSibling?.();
+        await expect(outcome).rejects.toThrow(
           "patch equivalence inspection failed",
         );
-        expect(children.length).toBeGreaterThan(0);
-        expect(
-          children.every(
-            (child) => child.exitCode !== null || child.signalCode !== null,
-          ),
-        ).toBe(true);
+        expect(children.map(({ child }) => child.exitCode)).toEqual(
+          failure === "producer" ? [0, 0, 1, 0] : [0, 0, 0, 1],
+        );
       } finally {
-        spy.mockImplementation(spawn);
-        for (const child of children)
-          if (child.exitCode === null && child.signalCode === null)
-            child.kill("SIGKILL");
+        spy.mockImplementation(
+          (await vi.importActual<typeof childProcess>("node:child_process"))
+            .spawn,
+        );
+        for (const fixture of children) fixture.close(1);
       }
     },
   );
@@ -637,39 +783,8 @@ describe("streamed ignored-file inventory", () => {
   async function inventoryRepo() {
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-ignored-"));
     roots.push(root);
-    await initRepo(root);
     await mkdir(path.join(root, "build"));
     return root;
-  }
-
-  async function producer(script: string, inspect: () => Promise<void>) {
-    const actual = (
-      await vi.importActual<typeof childProcess>("node:child_process")
-    ).spawn;
-    const children: ReturnType<typeof actual>[] = [];
-    vi.mocked(childProcess.spawn).mockImplementation(
-      (...args: Parameters<typeof actual>) => {
-        const child = (args[1] as string[]).includes("ls-files")
-          ? actual(process.execPath, ["-e", script], args[2])
-          : actual(...args);
-        children.push(child);
-        return child;
-      },
-    );
-    try {
-      await inspect();
-      expect(children.length).toBeGreaterThan(0);
-      expect(
-        children.every(
-          (child) => child.exitCode !== null || child.signalCode !== null,
-        ),
-      ).toBe(true);
-    } finally {
-      vi.mocked(childProcess.spawn).mockImplementation(actual);
-      for (const child of children)
-        if (child.exitCode === null && child.signalCode === null)
-          child.kill("SIGKILL");
-    }
   }
 
   it.each(["collision", "truncated-codepoint"])(
@@ -802,6 +917,7 @@ describe("streamed ignored-file inventory", () => {
 
   it("uses real Git ignores and preserves physical-directory and prefix safeguards", async () => {
     const root = await inventoryRepo();
+    await initRepo(root);
     await writeFile(
       path.join(root, ".gitignore"),
       "build/\nbuild-other/\nlinked/\n",

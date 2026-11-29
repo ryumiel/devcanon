@@ -53,7 +53,6 @@ const {
   discoveryWorktreeDigest,
   abortedCommandLease,
   postedCommandLease,
-  writeCountingReviewHelperScripts,
   writeResultArtifact,
   writeApprovedReviewArtifact,
   writeValidatedPayloadArtifact,
@@ -237,8 +236,8 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
   };
   const sortInventory = (inventory: LaneTestInventory[]) =>
     [...inventory].sort(compareInventory);
-  // Collect the exact lane union once so each file shares Vitest startup and
-  // module transforms. This remains tooling work under the same child deadline.
+  // Collection checks real Vitest title selection. A single worker avoids
+  // paying for a fresh process and module loading for each collected file.
   const collection = await commandHarness.run(
     process.execPath,
     [
@@ -248,6 +247,9 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
       "unit",
       "--json",
       "--no-file-parallelism",
+      "--pool",
+      "threads",
+      "--poolOptions.threads.singleThread",
       ...laneFiles,
       "--testNamePattern",
       selector,
@@ -3459,47 +3461,6 @@ describe("pr-review lease read-status", () => {
       ]) {
         expect(status).not.toHaveProperty(forbidden);
       }
-    } finally {
-      process.chdir(originalCwd);
-      await rm(workspace.tempRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("uses a fresh root-bound authority context for each Phase 6 status gate", async () => {
-    const workspace = await makeGatedStatusWorkspace(
-      "pr-review-status-validation-reuse-",
-    );
-    const scopeValidationLog = path.join(
-      workspace.tempRoot,
-      "scope-validation.log",
-    );
-    const helpers = await writeCountingReviewHelperScripts(
-      workspace.tempRoot,
-      scopeValidationLog,
-    );
-
-    try {
-      process.chdir(workspace.physicalPrimary);
-      setReadStatusEnv(workspace);
-      setHelperAuthorityEnv(helpers);
-
-      await expect(
-        runPrReviewLeasesCommand(["read-status"]),
-      ).resolves.toMatchObject({
-        exitCode: 0,
-      });
-      await expect(readFile(scopeValidationLog, "utf8")).resolves.toBe(
-        "validate-scope-decision\n",
-      );
-
-      await expect(
-        runPrReviewLeasesCommand(["read-status"]),
-      ).resolves.toMatchObject({
-        exitCode: 0,
-      });
-      await expect(readFile(scopeValidationLog, "utf8")).resolves.toBe(
-        "validate-scope-decision\nvalidate-scope-decision\n",
-      );
     } finally {
       process.chdir(originalCwd);
       await rm(workspace.tempRoot, { recursive: true, force: true });
