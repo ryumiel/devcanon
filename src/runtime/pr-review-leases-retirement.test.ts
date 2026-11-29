@@ -23,7 +23,9 @@ import {
 } from "./review-artifacts.js";
 
 const repositories = new Map<string, GitCheckout>();
+const removedWorktrees = new Set<string>();
 const unexpectedGit: string[][] = [];
+const worktreeRemovals: Array<{ primary: string; args: string[] }> = [];
 const originalHead = "1".repeat(40);
 const correctiveHead = "2".repeat(40);
 
@@ -48,6 +50,48 @@ async function registerRepository(primary: string) {
   });
 }
 
+async function registerWorktree(
+  primary: string,
+  worktree: string,
+  head: string,
+  branch: string,
+) {
+  await mkdir(worktree, { recursive: true });
+  await mkdir(
+    path.join(primary, ".git", "worktrees", path.basename(worktree)),
+    {
+      recursive: true,
+    },
+  );
+  removedWorktrees.delete(worktree);
+  repositories.set(worktree, {
+    primary,
+    worktree,
+    registered: true,
+    head,
+    branch,
+    tracked: new Set(),
+  });
+}
+
+async function removeFixtureWorktree(worktree: string) {
+  const checkout = repositories.get(worktree);
+  if (!checkout || checkout.primary === checkout.worktree)
+    throw new Error(`Missing registered worktree fixture: ${worktree}`);
+  await fsPromises.rm(checkout.worktree, { recursive: true });
+  await fsPromises.rm(
+    path.join(
+      checkout.primary,
+      ".git",
+      "worktrees",
+      path.basename(checkout.worktree),
+    ),
+    { recursive: true },
+  );
+  repositories.delete(checkout.worktree);
+  removedWorktrees.add(checkout.worktree);
+}
+
 function unexpectedCommand(args: readonly string[]): never {
   unexpectedGit.push([...args]);
   throw new Error(`Unexpected Git fixture command: ${JSON.stringify(args)}`);
@@ -59,7 +103,15 @@ async function executeGit(
 ): Promise<string> {
   if (args[0] === "--no-optional-locks") return executeGit(args.slice(1), cwd);
   if (args[0] === "-C" && args[1]) return executeGit(args.slice(2), args[1]);
-  const checkout = repositories.get(path.normalize(cwd));
+  const directory = path.normalize(cwd);
+  const checkout = repositories.get(directory);
+  if (
+    !checkout &&
+    removedWorktrees.has(directory) &&
+    args.join(" ") === "rev-parse HEAD"
+  ) {
+    throw Object.assign(new Error("fixture worktree is absent"), { code: 128 });
+  }
   if (!checkout) return unexpectedCommand(args);
   const [command, ...operands] = args;
   const request = operands.join(" ");
@@ -174,19 +226,30 @@ async function executeGit(
           ((detached && [originalHead, correctiveHead].includes(head ?? "")) ||
             (mode === "-b" && branch === "review-topic" && head === "HEAD"))
         ) {
-          await mkdir(worktree, { recursive: true });
-          await mkdir(
-            path.join(commonDir, "worktrees", path.basename(worktree)),
-            { recursive: true },
-          );
-          repositories.set(worktree, {
-            primary: checkout.primary,
+          await registerWorktree(
+            checkout.primary,
             worktree,
-            registered: true,
-            head: head === "HEAD" ? checkout.head : (head ?? originalHead),
-            branch: detached ? "HEAD" : "review-topic",
-            tracked: new Set(),
+            head === "HEAD" ? checkout.head : (head ?? originalHead),
+            detached ? "HEAD" : "review-topic",
+          );
+          return "";
+        }
+      }
+      if (
+        operands[0] === "remove" &&
+        operands[1] === "-f" &&
+        operands.length === 3
+      ) {
+        const target = repositories.get(operands[2] ?? "");
+        if (
+          target?.primary === checkout.worktree &&
+          target.worktree !== checkout.primary
+        ) {
+          worktreeRemovals.push({
+            primary: checkout.primary,
+            args: [...operands],
           });
+          await removeFixtureWorktree(target.worktree);
           return "";
         }
       }
@@ -265,6 +328,12 @@ const {
   execFileAsync,
   rm,
   runPrReviewLeasesCommand,
+  discoverPrReviewSession,
+  setLeaseCommandEnv,
+  abortedCommandLease,
+  postedCommandLease,
+  writeApprovedReviewArtifact,
+  writeValidatedPayloadArtifact,
   readLease,
   sha256File,
   makeGatedStatusWorkspace,
@@ -285,6 +354,8 @@ const {
 beforeEach(() => {
   onTestFinished(() => {
     repositories.clear();
+    removedWorktrees.clear();
+    worktreeRemovals.length = 0;
     expect(unexpectedGit.splice(0)).toEqual([]);
   });
 });
@@ -1682,4 +1753,400 @@ describe("pr-review lease command validation", () => {
       }
     },
   );
+});
+
+describe("pr-review lease terminal archival", () => {
+  function configureFreshLease(
+    workspace: Awaited<ReturnType<typeof makeGatedStatusWorkspace>>,
+  ) {
+    process.chdir(workspace.physicalPrimary);
+    setLeaseCommandEnv(workspace.physicalPrimary, workspace.physicalWorktree);
+    Object.assign(process.env, {
+      LEASE_FILE: workspace.leaseFile,
+      STATE: "created",
+      BASE_REF: "main",
+      HEAD_REF: "topic",
+      CREATED_AT: "2026-06-11T00:04:00Z",
+      UPDATED_AT: "2026-06-11T00:04:00Z",
+    });
+  }
+
+  it("rejects invalid cleanup chronology before discovery reentry or terminal archive writes", async () => {
+    for (const state of ["posted", "aborted"] as const) {
+      const workspace = await makeGatedStatusWorkspace(
+        `pr-review-${state}-archive-cleanup-chronology-`,
+        true,
+      );
+
+      try {
+        const terminal =
+          state === "posted"
+            ? postedCommandLease({
+                leaseFile: workspace.leaseFile,
+                worktreePath: workspace.physicalWorktree,
+                worktreeDigest: workspace.worktreeDigest,
+                resultFile: workspace.resultFile,
+                resultSha256: workspace.resultSha256,
+                approvedReviewFile: `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`,
+                validatedPayloadFile: `.ephemeral/pr-432-${workspace.reviewHead}-validated-review-payload.json`,
+              })
+            : abortedCommandLease(
+                workspace.leaseFile,
+                workspace.physicalWorktree,
+                workspace.worktreeDigest,
+              );
+        const finishedAt = terminal.terminal.finished_at ?? "";
+        terminal.cleanup = {
+          last_outcome: "removed",
+          last_checked_at: "2026-06-11T00:00:00Z",
+          removed_at: finishedAt,
+        };
+        const terminalBytes = `${JSON.stringify(terminal, null, 2)}\n`;
+        await writeFile(
+          path.join(workspace.primary, workspace.leaseFile),
+          terminalBytes,
+        );
+        const archiveFile = `.ephemeral/pr-432-${workspace.worktreeDigest}-${finishedAt.replace(/[-:Z]/gu, "")}-${state}-archived-lease.json`;
+        const archivePath = path.join(workspace.primary, archiveFile);
+        await writeFile(archivePath, terminalBytes);
+        await removeFixtureWorktree(workspace.physicalWorktree);
+
+        process.chdir(workspace.physicalPrimary);
+        setLeaseCommandEnv(
+          workspace.physicalPrimary,
+          workspace.physicalWorktree,
+        );
+        expect(await discoverPrReviewSession()).toMatchObject({
+          disposition: "invalid",
+          active: [
+            {
+              lease_file: workspace.leaseFile,
+              classification: "invalid",
+            },
+          ],
+        });
+        await expect(
+          readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+        ).resolves.toBe(terminalBytes);
+        await expect(readFile(archivePath, "utf8")).resolves.toBe(
+          terminalBytes,
+        );
+
+        await registerWorktree(
+          workspace.physicalPrimary,
+          workspace.physicalWorktree,
+          workspace.reviewHead,
+          "review-topic",
+        );
+        configureFreshLease(workspace);
+        const write = await runPrReviewLeasesCommand(["write"]);
+        expect(write.exitCode, state).toBe(1);
+        expect(write.stderr, state).toContain(
+          "cleanup.last_checked_at cannot precede terminal.finished_at",
+        );
+        await expect(
+          readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+        ).resolves.toBe(terminalBytes);
+        await expect(readFile(archivePath, "utf8")).resolves.toBe(
+          terminalBytes,
+        );
+      } finally {
+        process.chdir(originalCwd);
+        await rm(workspace.tempRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("retries helper-recorded terminal archival after fresh creation is interrupted", async () => {
+    for (const state of ["posted", "aborted"] as const) {
+      const workspace = await makeGatedStatusWorkspace(
+        `pr-review-${state}-archive-after-cleanup-`,
+        true,
+      );
+
+      try {
+        const prior =
+          state === "posted"
+            ? postedCommandLease({
+                leaseFile: workspace.leaseFile,
+                worktreePath: workspace.physicalWorktree,
+                worktreeDigest: workspace.worktreeDigest,
+                resultFile: workspace.resultFile,
+                resultSha256: workspace.resultSha256,
+                approvedReviewFile: `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`,
+                validatedPayloadFile: `.ephemeral/pr-432-${workspace.reviewHead}-validated-review-payload.json`,
+              })
+            : {
+                ...(await readLease(workspace.primary, workspace.leaseFile)),
+                state: "aborted" as const,
+                updated_at: "2026-06-11T00:03:00Z",
+                terminal: {
+                  finished_at: "2026-06-11T00:03:00Z",
+                  reason: "user-aborted",
+                },
+              };
+        if (state === "posted") {
+          await writeApprovedReviewArtifact(
+            workspace.worktree,
+            prior.artifacts.approved_review_file ?? "",
+            workspace.reviewHead,
+          );
+          await writeValidatedPayloadArtifact(
+            workspace.worktree,
+            workspace.reviewHead,
+          );
+        }
+        await writeFile(
+          path.join(workspace.primary, workspace.leaseFile),
+          `${JSON.stringify(prior, null, 2)}\n`,
+        );
+        const diagnosticsDirectory = path.join(
+          workspace.physicalPrimary,
+          ".ephemeral",
+          `pr-432-controller-diagnostics-${state}-cleanup-run`,
+        );
+        await mkdir(diagnosticsDirectory);
+        const diagnosticsFile = path.join(
+          diagnosticsDirectory,
+          "terminal-report.txt",
+        );
+        const diagnosticBytes = `terminal report before ${state} cleanup\n`;
+        await writeFile(diagnosticsFile, diagnosticBytes);
+        process.chdir(workspace.physicalPrimary);
+        setReadStatusEnv(workspace);
+        const removalCount = worktreeRemovals.length;
+        const cleanup = await runPrReviewLeasesCommand(["cleanup-worktree"]);
+        expect(cleanup.exitCode, cleanup.stderr).toBe(0);
+        expect(cleanup.stdout, state).toContain("OUTCOME=removed");
+        expect(worktreeRemovals.slice(removalCount)).toEqual([
+          {
+            primary: workspace.physicalPrimary,
+            args: ["remove", "-f", workspace.physicalWorktree],
+          },
+        ]);
+        await expect(readFile(diagnosticsFile, "utf8")).resolves.toBe(
+          diagnosticBytes,
+        );
+        const removedLease = await readLease(
+          workspace.primary,
+          workspace.leaseFile,
+        );
+        expect(removedLease.cleanup).toMatchObject({ last_outcome: "removed" });
+        expect(removedLease.cleanup?.removed_at).toMatch(
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u,
+        );
+        const removedAt = removedLease.cleanup?.removed_at;
+        const retry = await runPrReviewLeasesCommand(["cleanup-worktree"]);
+        expect(retry.exitCode, state).toBe(0);
+        expect(retry.stdout, state).toContain("OUTCOME=skipped");
+        expect(worktreeRemovals).toHaveLength(removalCount + 1);
+        const retriedLease = await readLease(
+          workspace.primary,
+          workspace.leaseFile,
+        );
+        expect(retriedLease.cleanup).toMatchObject({
+          last_outcome: "skipped",
+          removed_at: removedAt,
+        });
+        await registerWorktree(
+          workspace.physicalPrimary,
+          workspace.physicalWorktree,
+          workspace.reviewHead,
+          "review-topic",
+        );
+        configureFreshLease(workspace);
+
+        const before = await readFile(
+          path.join(workspace.primary, workspace.leaseFile),
+          "utf8",
+        );
+        const writeSpy = vi
+          .spyOn(artifacts, "writeTextAtomically")
+          .mockRejectedValueOnce(new Error("interrupted fresh lease write"));
+        const interrupted = await runPrReviewLeasesCommand(["write"]).finally(
+          () => writeSpy.mockRestore(),
+        );
+        expect(interrupted.exitCode).toBe(1);
+        expect(interrupted.stderr).toContain("interrupted fresh lease write");
+        await expect(
+          readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+        ).resolves.toBe(before);
+        const interruptedEntries = await readdir(
+          path.join(workspace.primary, ".ephemeral"),
+        );
+        const interruptedArchive = interruptedEntries.find((entry) =>
+          entry.includes(`-${state}-archived-lease.json`),
+        );
+        expect(interruptedArchive).toBeDefined();
+        await expect(
+          readFile(
+            path.join(
+              workspace.primary,
+              ".ephemeral",
+              interruptedArchive ?? "",
+            ),
+            "utf8",
+          ),
+        ).resolves.toBe(before);
+        expect(await discoverPrReviewSession()).toMatchObject({
+          disposition: "create",
+          canonical_worktree_present: true,
+          active: [
+            {
+              lease_file: workspace.leaseFile,
+              state,
+              classification: "reentry",
+              worktree_dirty: false,
+              unmanaged_ephemeral_artifacts: false,
+            },
+          ],
+          resume: null,
+        });
+
+        const archivePath = path.join(
+          workspace.primary,
+          ".ephemeral",
+          interruptedArchive ?? "",
+        );
+        await writeFile(archivePath, '{"collision":true}\n');
+        const collision = await runPrReviewLeasesCommand(["write"]);
+        expect(collision.exitCode, state).toBe(1);
+        expect(collision.stderr, state).toContain("archived lease collision");
+        await expect(
+          readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+        ).resolves.toBe(before);
+        await expect(readFile(archivePath, "utf8")).resolves.toBe(
+          '{"collision":true}\n',
+        );
+        await writeFile(archivePath, before);
+
+        const result = await runPrReviewLeasesCommand(["write"]);
+        expect(result.exitCode, state).toBe(0);
+        const fresh = await readLease(workspace.primary, workspace.leaseFile);
+        expect(fresh).toMatchObject({
+          state: "created",
+          artifacts: {
+            handoff_file: null,
+            result_file: null,
+            approved_review_file: null,
+            validated_payload_file: null,
+          },
+        });
+        expect("cleanup" in fresh).toBe(false);
+        await expect(readFile(archivePath, "utf8")).resolves.toBe(before);
+        await expect(readFile(diagnosticsFile, "utf8")).resolves.toBe(
+          diagnosticBytes,
+        );
+      } finally {
+        process.chdir(originalCwd);
+        await rm(workspace.tempRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("keeps noncanonical helper-recorded removed terminal leases under strict archive validation", async () => {
+    const workspace = await makeGatedStatusWorkspace(
+      "pr-review-noncanonical-archive-after-cleanup-",
+    );
+
+    try {
+      const prior = postedCommandLease({
+        leaseFile: workspace.leaseFile,
+        worktreePath: workspace.physicalWorktree,
+        worktreeDigest: workspace.worktreeDigest,
+        resultFile: workspace.resultFile,
+        resultSha256: workspace.resultSha256,
+        approvedReviewFile: `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`,
+        validatedPayloadFile: `.ephemeral/pr-432-${workspace.reviewHead}-validated-review-payload.json`,
+      });
+      prior.cleanup = {
+        last_outcome: "removed",
+        last_checked_at: "2026-06-11T00:03:00Z",
+        removed_at: "2026-06-11T00:03:00Z",
+      };
+      const leasePath = path.join(workspace.primary, workspace.leaseFile);
+      const priorBytes = `${JSON.stringify(prior, null, 2)}\n`;
+      await writeFile(leasePath, priorBytes);
+      await fsPromises.unlink(
+        path.join(workspace.worktree, workspace.resultFile),
+      );
+      configureFreshLease(workspace);
+
+      const result = await runPrReviewLeasesCommand(["write"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        "result file missing or not a regular file",
+      );
+      await expect(readFile(leasePath, "utf8")).resolves.toBe(priorBytes);
+      expect(
+        await readdir(path.join(workspace.primary, ".ephemeral")),
+      ).not.toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("-posted-archived-lease.json"),
+        ]),
+      );
+    } finally {
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps legacy removed cleanup observations under strict archive validation", async () => {
+    const workspace = await makeGatedStatusWorkspace(
+      "pr-review-legacy-cleanup-authority-",
+    );
+
+    try {
+      const lease = await readLease(workspace.primary, workspace.leaseFile);
+      const legacy = {
+        ...lease,
+        state: "aborted" as const,
+        updated_at: "2026-06-11T00:03:00Z",
+        terminal: {
+          finished_at: "2026-06-11T00:03:00Z",
+          reason: "user-aborted",
+        },
+        cleanup: {
+          last_outcome: "removed" as const,
+          last_checked_at: "2026-06-11T00:03:00Z",
+        },
+      };
+      await writeFile(
+        path.join(workspace.primary, workspace.leaseFile),
+        `${JSON.stringify(legacy, null, 2)}\n`,
+      );
+      const before = await readFile(
+        path.join(workspace.primary, workspace.leaseFile),
+        "utf8",
+      );
+      process.chdir(workspace.physicalPrimary);
+      setReadStatusEnv(workspace);
+      const validation = await runPrReviewLeasesCommand(["validate"]);
+      expect(validation.exitCode, validation.stderr).toBe(0);
+      await expect(
+        readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+      ).resolves.toBe(before);
+      expect(
+        (await readLease(workspace.primary, workspace.leaseFile)).cleanup,
+      ).toEqual(legacy.cleanup);
+      await fsPromises.unlink(
+        path.join(workspace.worktree, workspace.resultFile),
+      );
+      configureFreshLease(workspace);
+
+      const result = await runPrReviewLeasesCommand(["write"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("result file missing");
+      await expect(
+        readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+      ).resolves.toBe(before);
+      const entries = await readdir(path.join(workspace.primary, ".ephemeral"));
+      expect(
+        entries.some((entry) => entry.includes("-archived-lease.json")),
+      ).toBe(false);
+    } finally {
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
 });
