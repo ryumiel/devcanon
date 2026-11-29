@@ -250,6 +250,10 @@ replacing allocated receipts. Unsupported leaf names refuse without changing
 the allocated receipt. Receipt publication failure removes only its unchanged
 empty allocation or reports the exact retained locator.
 
+Device and inode IDs use JSON numbers within the JavaScript safe integer range
+and canonical decimal strings outside it. Both receipt and guarded scratch
+validation use exact filesystem IDs.
+
 There is no general qualification command, recovered receipt production, source
 reference/recovery fields, or standalone-file receipt compatibility. Historical
 qualification packets are not executable inputs. Never fabricate a current

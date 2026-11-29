@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
@@ -215,37 +215,43 @@ async function runHelperScriptFixture(input: {
     | "scripts/lint-tracked-markdown.mjs";
   args: string[];
   trackedMarkdownFiles: string[];
-}): Promise<FixtureResult> {
+  unformatted?: string;
+}) {
   const rootDir = await mkdtemp(path.join(os.tmpdir(), "am-markdown-helper-"));
-  const invocationLogPath = path.join(rootDir, "pnpm-invocations.json");
   tempDirs.push(rootDir);
 
   await initializeGitRepo(rootDir);
-  await writeFile(invocationLogPath, "[]\n", "utf8");
   await stageFixtureFiles(rootDir, input.trackedMarkdownFiles, []);
-  const shimDir = await createPnpmShim(rootDir, invocationLogPath);
+  if (input.unformatted) {
+    await writeFile(path.join(rootDir, input.unformatted), "#  Unformatted\n");
+  }
 
   const result = await runExecResult(
-    "node",
+    process.execPath,
     [path.join(repoRoot, input.script), ...input.args],
     rootDir,
-    {
-      ...process.env,
-      PATH: `${shimDir}${path.delimiter}${process.env.PATH ?? ""}`,
-      PNPM_INVOCATION_LOG_PATH: invocationLogPath,
-      PNPM_BEHAVIORS_JSON: "{}",
-    },
   );
 
-  const invocations = JSON.parse(
-    await readFile(invocationLogPath, "utf8"),
-  ) as string[][];
+  const reportedFiles =
+    input.script === "scripts/format-tracked-markdown.mjs"
+      ? Array.from(
+          stripVTControlCharacters(result.stdout).matchAll(
+            /^(.+\.md) \d+ms(?: \(unchanged\))?\r?$/gmu,
+          ),
+          (match) => match[1],
+        )
+      : (/^Finding: (.+)\r?$/mu.exec(result.stdout)?.[1]?.split(" ") ?? []);
 
   return {
     status: result.code,
     stdout: result.stdout,
     stderr: result.stderr,
-    invocations,
+    reportedFiles: reportedFiles.map((file) => file.split(path.sep).join("/")),
+    unformattedContents: input.unformatted
+      ? (
+          await readFile(path.join(rootDir, input.unformatted), "utf8")
+        ).replaceAll("\r\n", "\n")
+      : undefined,
   };
 }
 
@@ -362,15 +368,14 @@ describe("pre-commit markdown scripts", () => {
       script: "scripts/format-tracked-markdown.mjs",
       args: ["--check", "--", "docs/staged.md"],
       trackedMarkdownFiles: ["docs/staged.md", "docs/unrelated.md"],
+      unformatted: "docs/unrelated.md",
     });
 
-    expect(result.invocations).toContainEqual([
-      "exec",
-      "prettier",
-      "--check",
-      "docs/staged.md",
-    ]);
-    expect(result.invocations.flat()).not.toContain("docs/unrelated.md");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(
+      "All matched files use Prettier code style!",
+    );
+    expect(result.unformattedContents).toBe("#  Unformatted\n");
   });
 
   it("linter uses explicit file arguments instead of rediscovering tracked files", async () => {
@@ -380,25 +385,19 @@ describe("pre-commit markdown scripts", () => {
       trackedMarkdownFiles: ["docs/staged.md", "docs/unrelated.md"],
     });
 
-    expect(result.invocations).toContainEqual([
-      "exec",
-      "markdownlint-cli2",
-      "docs/staged.md",
-    ]);
-    expect(result.invocations.flat()).not.toContain("docs/unrelated.md");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.reportedFiles).toEqual(["docs/staged.md"]);
   });
 
   it("helper scripts keep tracked-file fallback when no file arguments are provided", async () => {
     const formatResult = await runHelperScriptFixture({
       script: "scripts/format-tracked-markdown.mjs",
-      args: ["--check"],
+      args: ["--write"],
       trackedMarkdownFiles: ["docs/staged.md", "docs/unrelated.md"],
     });
 
-    expect(formatResult.invocations).toContainEqual([
-      "exec",
-      "prettier",
-      "--check",
+    expect(formatResult.status, formatResult.stderr).toBe(0);
+    expect(formatResult.reportedFiles).toEqual([
       "docs/staged.md",
       "docs/unrelated.md",
     ]);
@@ -409,9 +408,8 @@ describe("pre-commit markdown scripts", () => {
       trackedMarkdownFiles: ["docs/staged.md", "docs/unrelated.md"],
     });
 
-    expect(lintResult.invocations).toContainEqual([
-      "exec",
-      "markdownlint-cli2",
+    expect(lintResult.status, lintResult.stderr).toBe(0);
+    expect(lintResult.reportedFiles).toEqual([
       "docs/staged.md",
       "docs/unrelated.md",
     ]);
@@ -420,13 +418,13 @@ describe("pre-commit markdown scripts", () => {
   describe.each([
     {
       script: "scripts/format-tracked-markdown.mjs" as const,
-      pnpmArgs: ["exec", "prettier", "--check"],
+      toolArgs: ["--write"],
     },
     {
       script: "scripts/lint-tracked-markdown.mjs" as const,
-      pnpmArgs: ["exec", "markdownlint-cli2"],
+      toolArgs: [],
     },
-  ])("$script file selection", ({ script, pnpmArgs }) => {
+  ])("$script file selection", ({ script, toolArgs }) => {
     const trackedMarkdownFiles = ["docs/a.md", "docs/b.md", "docs/c.md"];
 
     it.each([
@@ -438,33 +436,29 @@ describe("pre-commit markdown scripts", () => {
     ])("keeps $kind paths in argument order", async ({ args }) => {
       const result = await runHelperScriptFixture({
         script,
-        args,
+        args: [...toolArgs, ...args],
         trackedMarkdownFiles,
       });
 
       expect(result.status).toBe(0);
-      expect(result.invocations).toEqual([
-        [...pnpmArgs, "docs/c.md", "docs/a.md"],
-      ]);
+      expect(result.reportedFiles).toEqual(["docs/c.md", "docs/a.md"]);
     });
 
     it("uses tracked Markdown after a bare separator", async () => {
       const result = await runHelperScriptFixture({
         script,
-        args: ["docs/c.md", "--"],
+        args: [...toolArgs, "docs/c.md", "--"],
         trackedMarkdownFiles,
       });
 
       expect(result.status).toBe(0);
-      expect(result.invocations).toEqual([
-        [...pnpmArgs, ...trackedMarkdownFiles],
-      ]);
+      expect(result.reportedFiles).toEqual(trackedMarkdownFiles);
     });
 
     it.each([
       { kind: "positional", args: ["missing.md"] },
       { kind: "separator", args: ["--", "missing.md"] },
-    ])("skips pnpm when all $kind paths are missing", async ({ args }) => {
+    ])("skips the tool when all $kind paths are missing", async ({ args }) => {
       const result = await runHelperScriptFixture({
         script,
         args,
@@ -472,7 +466,8 @@ describe("pre-commit markdown scripts", () => {
       });
 
       expect(result.status).toBe(0);
-      expect(result.invocations).toEqual([]);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe("");
     });
   });
 
@@ -481,11 +476,30 @@ describe("pre-commit markdown scripts", () => {
       script: "scripts/format-tracked-markdown.mjs",
       args: ["--write", "docs/staged.md"],
       trackedMarkdownFiles: ["docs/staged.md"],
+      unformatted: "docs/staged.md",
     });
 
     expect(result.status).toBe(0);
-    expect(result.invocations).toEqual([
-      ["exec", "prettier", "--write", "docs/staged.md"],
-    ]);
+    expect(result.reportedFiles).toEqual(["docs/staged.md"]);
+    expect(result.unformattedContents).toBe("# Unformatted\n");
+  });
+
+  it("reports a formatting failure from a later batch", async () => {
+    const earlierFiles = Array.from(
+      { length: 120 },
+      (_, index) =>
+        `docs/${String(index).padStart(3, "0")}-${"a".repeat(100)}.md`,
+    );
+    const unformatted = "docs/z-unformatted.md";
+    const result = await runHelperScriptFixture({
+      script: "scripts/format-tracked-markdown.mjs",
+      args: ["--check"],
+      trackedMarkdownFiles: [...earlierFiles, unformatted],
+      unformatted,
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout.match(/Checking formatting\.\.\./gu)).toHaveLength(2);
+    expect(result.stderr).toContain(unformatted);
   });
 });

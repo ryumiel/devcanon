@@ -203,9 +203,9 @@ describe("trusted runtime bootstrap", () => {
       const rawOverride = `${runtime}/.`;
       const validated = await validateRuntimeOverride(rawOverride);
       expect(validated.rawPath).toBe(rawOverride);
-      expect(validated.entrypoint).toContain(
-        "scripts/runtime/devcanon-runtime.mjs",
-      );
+      expect(
+        path.relative(validated.runtimeDirectory, validated.entrypoint),
+      ).toBe(path.join("scripts", "runtime", "devcanon-runtime.mjs"));
 
       const originalOverride = process.env.DEVCANON_RUNTIME_DIR;
       const originalArguments = process.env.DEVCANON_TEST_ARGUMENTS;

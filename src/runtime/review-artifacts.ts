@@ -434,11 +434,52 @@ async function runPrReviewProviderScopeEvidenceCommandInContext(
   }
 }
 
-export interface ProviderScopeSnapshot {
+type ReviewFileId = number | string;
+
+export interface ReviewFileIdentity {
+  dev: ReviewFileId;
+  ino: ReviewFileId;
+}
+
+function encodeReviewFileId(value: bigint): ReviewFileId {
+  const numeric = Number(value);
+  return Number.isSafeInteger(numeric) ? numeric : value.toString();
+}
+
+export function encodeReviewFileIdentity(stat: {
+  dev: bigint;
+  ino: bigint;
+}): ReviewFileIdentity {
+  return {
+    dev: encodeReviewFileId(stat.dev),
+    ino: encodeReviewFileId(stat.ino),
+  };
+}
+
+export function isReviewFileId(value: unknown): value is ReviewFileId {
+  if (Number.isSafeInteger(value)) return true;
+  if (typeof value !== "string" || !/^-?[1-9][0-9]{15,19}$/u.test(value))
+    return false;
+  const exact = BigInt(value);
+  // Filesystem stats can carry signed or unsigned 64-bit values.
+  return (
+    exact >= -(1n << 63n) &&
+    exact < 1n << 64n &&
+    !Number.isSafeInteger(Number(exact))
+  );
+}
+
+export function matchesReviewFileIdentity(
+  stat: { dev: bigint; ino: bigint },
+  expected: ReviewFileIdentity,
+): boolean {
+  const identity = encodeReviewFileIdentity(stat);
+  return identity.dev === expected.dev && identity.ino === expected.ino;
+}
+
+export interface ProviderScopeSnapshot extends ReviewFileIdentity {
   resource: string;
-  dev: number;
-  ino: number;
-  entries: { name: string; sha256: string; dev: number; ino: number }[];
+  entries: (ReviewFileIdentity & { name: string; sha256: string })[];
 }
 export interface OriginalReviewArtifact extends ProviderScopeSnapshot {
   schema: "pr-review/original-artifact/v1";
@@ -556,8 +597,8 @@ export function validateProviderScopeSnapshot(
   assertClosedOriginalObject(value, ["resource", "dev", "ino", "entries"]);
   if (
     typeof value.resource !== "string" ||
-    !Number.isSafeInteger(value.dev) ||
-    !Number.isSafeInteger(value.ino) ||
+    !isReviewFileId(value.dev) ||
+    !isReviewFileId(value.ino) ||
     !Array.isArray(value.entries)
   )
     fail("invalid provider scratch snapshot");
@@ -573,8 +614,8 @@ export function validateProviderScopeSnapshot(
       names.has(entry.name) ||
       typeof entry.sha256 !== "string" ||
       !/^[a-f0-9]{64}$/u.test(entry.sha256) ||
-      !Number.isSafeInteger(entry.dev) ||
-      !Number.isSafeInteger(entry.ino)
+      !isReviewFileId(entry.dev) ||
+      !isReviewFileId(entry.ino)
     )
       fail("invalid original producer entries");
     names.add(entry.name);
@@ -667,23 +708,22 @@ export async function snapshotOriginalReviewResource(
   )
     fail("original resource parent must be physical");
   const target = path.join(record.worktree_path, record.resource);
-  const before = await lstat(target);
+  const before = await lstat(target, { bigint: true });
   if (
     before.isSymbolicLink() ||
     !before.isDirectory() ||
-    before.dev !== record.dev ||
-    before.ino !== record.ino
+    !matchesReviewFileIdentity(before, record)
   )
     fail("original resource identity changed");
   const names = (await readdir(target)).sort();
   const entries: OriginalReviewArtifact["entries"] = [];
   for (const name of names) {
     const leaf = path.join(target, name);
-    const first = await lstat(leaf);
+    const first = await lstat(leaf, { bigint: true });
     if (!first.isFile() || first.isSymbolicLink())
       fail("original resource entries must be regular nonsymlink files");
     const bytes = await readFile(leaf);
-    const last = await lstat(leaf);
+    const last = await lstat(leaf, { bigint: true });
     if (
       !last.isFile() ||
       last.isSymbolicLink() ||
@@ -694,11 +734,10 @@ export async function snapshotOriginalReviewResource(
     entries.push({
       name,
       sha256: createHash("sha256").update(bytes).digest("hex"),
-      dev: first.dev,
-      ino: first.ino,
+      ...encodeReviewFileIdentity(first),
     });
   }
-  const after = await lstat(target);
+  const after = await lstat(target, { bigint: true });
   if (before.dev !== after.dev || before.ino !== after.ino)
     fail("original resource identity changed");
   return entries;
@@ -773,7 +812,7 @@ async function originalProducerOperation(
     )
       fail("original production requires exact repository and PR identity");
     const resource = await mkdtemp(PROVIDER_SCOPE_SCRATCH_PREFIX);
-    const entry = await lstat(resource);
+    const entry = await lstat(resource, { bigint: true });
     const record: OriginalReviewArtifact = {
       schema: "pr-review/original-artifact/v1",
       producer: "pr-review/provider-scope",
@@ -783,8 +822,7 @@ async function originalProducerOperation(
       worktree_path: root,
       old_head: (await git(["rev-parse", "HEAD"])).trim(),
       resource,
-      dev: entry.dev,
-      ino: entry.ino,
+      ...encodeReviewFileIdentity(entry),
       production: "allocated",
       entries: [],
     };
@@ -800,7 +838,7 @@ async function originalProducerOperation(
       let released = false;
       let removalAttempted = false;
       try {
-        const current = await lstat(allocation);
+        const current = await lstat(allocation, { bigint: true });
         if (
           current.isDirectory() &&
           !current.isSymbolicLink() &&
@@ -808,7 +846,7 @@ async function originalProducerOperation(
           current.ino === entry.ino &&
           (await readdir(allocation)).length === 0
         ) {
-          const verified = await lstat(allocation);
+          const verified = await lstat(allocation, { bigint: true });
           if (
             verified.isDirectory() &&
             !verified.isSymbolicLink() &&

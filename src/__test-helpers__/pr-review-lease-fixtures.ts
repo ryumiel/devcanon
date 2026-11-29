@@ -17,7 +17,11 @@ import {
   type PrReviewLease,
   runPrReviewLeasesCommand as runPrReviewLeasesRuntimeCommand,
 } from "../runtime/pr-review-leases.js";
-import { runPrReviewProviderScopeEvidenceCommand } from "../runtime/review-artifacts.js";
+import {
+  type ProviderScopeSnapshot,
+  encodeReviewFileIdentity,
+  runPrReviewProviderScopeEvidenceCommand,
+} from "../runtime/review-artifacts.js";
 import { PrReviewCommandHarness } from "./pr-review-command-harness.js";
 
 interface DiscoveryResult {
@@ -46,6 +50,10 @@ interface TerminalAdvanceRefusalFixture {
   archiveName: string;
   handoffFile: string;
   handoffBytes: string;
+}
+
+export function relativeLeaseFile(root: string, leasePath: string): string {
+  return path.relative(root, leasePath).split(path.sep).join("/");
 }
 
 /** Each suite owns its processes, cwd/environment snapshots, and case cleanup. */
@@ -720,7 +728,12 @@ export function createPrReviewLeaseFixtures() {
       ]),
     ]);
     expect(head.trim()).toBe(fixture.oldHead);
-    expect(registrations).toContain(`worktree ${fixture.worktree}\n`);
+    expect(
+      registrations
+        .split(/\r?\n/u)
+        .filter((line) => line.startsWith("worktree "))
+        .map((line) => path.normalize(line.slice("worktree ".length))),
+    ).toContain(path.normalize(fixture.worktree));
     await expect(
       readFile(path.join(fixture.worktree, fixture.handoffFile), "utf8"),
     ).resolves.toBe(fixture.handoffBytes);
@@ -1319,7 +1332,7 @@ export function createPrReviewLeaseFixtures() {
         pr_number: 432,
         worktree_path: fixture.worktree,
         old_head: fixture.oldHead,
-        lease_file: path.relative(
+        lease_file: relativeLeaseFile(
           fixture.repository.physicalRepository,
           fixture.leasePath,
         ),
@@ -1375,7 +1388,7 @@ export function createPrReviewLeaseFixtures() {
         worktree_path: fixture.worktree,
         old_head: fixture.oldHead,
         target_head: fixture.newHead,
-        lease_file: path.relative(
+        lease_file: relativeLeaseFile(
           fixture.repository.physicalRepository,
           fixture.leasePath,
         ),
@@ -1674,14 +1687,15 @@ export function createPrReviewLeaseFixtures() {
       path.join(directory, "validator.stderr"),
       "original diagnostic\n",
     );
-    const stat = await fsPromises.lstat(directory);
+    const stat = await fsPromises.lstat(directory, { bigint: true });
     const entries = [];
     for (const name of (await readdir(directory)).sort()) {
-      const leaf = await fsPromises.lstat(path.join(directory, name));
+      const leaf = await fsPromises.lstat(path.join(directory, name), {
+        bigint: true,
+      });
       entries.push({
         name,
-        dev: leaf.dev,
-        ino: leaf.ino,
+        ...encodeReviewFileIdentity(leaf),
         sha256: await sha256File(path.join(directory, name)),
       });
     }
@@ -1697,8 +1711,10 @@ export function createPrReviewLeaseFixtures() {
         pr_number: 432,
         worktree_path: fixture.worktree,
         old_head: fixture.oldHead,
-        lease_file: path.relative(primary, fixture.leasePath),
-        expected_scratch: [{ resource, dev: stat.dev, ino: stat.ino, entries }],
+        lease_file: relativeLeaseFile(primary, fixture.leasePath),
+        expected_scratch: [
+          { resource, ...encodeReviewFileIdentity(stat), entries },
+        ],
         authority_ref: "fixture-owner/covered-cleanup",
         active_consumers: [],
         pending_effects: [],
@@ -1715,32 +1731,25 @@ export function createPrReviewLeaseFixtures() {
           path.join(secondDirectory, name),
           await readFile(path.join(directory, name)),
         );
-      const snapshot = {
+      const snapshot: ProviderScopeSnapshot = {
         resource: second,
-        ...(await fsPromises.lstat(secondDirectory)),
-        entries: [] as {
-          name: string;
-          sha256: string;
-          dev: number;
-          ino: number;
-        }[],
+        ...encodeReviewFileIdentity(
+          await fsPromises.lstat(secondDirectory, { bigint: true }),
+        ),
+        entries: [],
       };
       for (const name of (await readdir(secondDirectory)).sort()) {
-        const leaf = await fsPromises.lstat(path.join(secondDirectory, name));
+        const leaf = await fsPromises.lstat(path.join(secondDirectory, name), {
+          bigint: true,
+        });
         snapshot.entries.push({
           name,
           sha256: await sha256File(path.join(secondDirectory, name)),
-          dev: leaf.dev,
-          ino: leaf.ino,
+          ...encodeReviewFileIdentity(leaf),
         });
       }
       const request = JSON.parse(await readFile(requestFile, "utf8"));
-      request.expected_scratch.push({
-        resource: second,
-        dev: snapshot.dev,
-        ino: snapshot.ino,
-        entries: snapshot.entries,
-      });
+      request.expected_scratch.push(snapshot);
       await writeFile(requestFile, JSON.stringify(request));
       resources.push(second);
     }

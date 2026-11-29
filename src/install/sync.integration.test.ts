@@ -1104,7 +1104,7 @@ describe("sync", () => {
         provider,
       );
       expect(applied.errors).toEqual([]);
-      expect(await readdir(derived)).toEqual([
+      expect((await readdir(derived)).sort()).toEqual([
         "THIRD_PARTY_LICENSES",
         "devcanon-runtime.mjs",
         "runtime-manifest.json",

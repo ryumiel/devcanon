@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { constants, type Stats } from "node:fs";
 import { access, lstat, realpath } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   type RuntimeDirectoryPath,
   RuntimePathError,
@@ -106,12 +107,25 @@ export async function validateRuntimeOverride(
       "devcanon-runtime entrypoint resolves outside DEVCANON_RUNTIME_DIR",
     );
   }
+  if (process.platform === "win32") assertWindowsEntrypointFileUrl(entrypoint);
   return {
     rawPath,
     inspectionPath: parsed.inspectionPath,
     runtimeDirectory,
     entrypoint,
   };
+}
+
+function assertWindowsEntrypointFileUrl(entrypoint: string): void {
+  try {
+    const roundTripped = fileURLToPath(pathToFileURL(entrypoint));
+    if (path.win32.relative(entrypoint, roundTripped) === "") return;
+  } catch {
+    // Some UNC authorities (such as localhost) are normalized away by file URLs.
+  }
+  throw new RuntimeBootstrapError(
+    "devcanon-runtime typed entrypoint is not representable as a Windows file URL",
+  );
 }
 
 export async function dispatchRuntimeOverride(

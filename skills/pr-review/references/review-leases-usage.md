@@ -198,6 +198,10 @@ subset can finish independently while unrelated artifacts remain untouched. Each
 provider-scope scratch directory; files, nested resources and symlinks refuse.
 Old recovered/general receipt variants are rejected, not migrated.
 
+Encode each device and inode ID as a JSON number within the JavaScript safe
+integer range and as a canonical decimal string outside it. Session advancement
+receipts use the same encoding.
+
 The snapshot proves only an exact deletion precondition. The original
 owner/controller must already establish original custody, resolve readers,
 recovery and pending effects, verify durable publication and current action

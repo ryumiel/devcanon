@@ -10,9 +10,15 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createPrReviewLeaseFixtures } from "../__test-helpers__/pr-review-lease-fixtures.js";
+import {
+  createPrReviewLeaseFixtures,
+  relativeLeaseFile,
+} from "../__test-helpers__/pr-review-lease-fixtures.js";
 import * as artifacts from "./artifacts.js";
-import { runPrReviewProviderScopeEvidenceCommand } from "./review-artifacts.js";
+import {
+  encodeReviewFileIdentity,
+  runPrReviewProviderScopeEvidenceCommand,
+} from "./review-artifacts.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -151,9 +157,10 @@ describe("pr-review lease command validation", () => {
       request.schema = "pr-review/provider-scope-cleanup/v1";
       const accepted = await fsPromises.lstat(
         path.join(fixture.worktree, resource),
+        { bigint: true },
       );
       request.expected_scratch = [
-        { resource, dev: accepted.dev, ino: accepted.ino, entries: [] },
+        { resource, ...encodeReviewFileIdentity(accepted), entries: [] },
       ];
       await writeFile(fixture.requestFile, JSON.stringify(request));
       const before = new Map<string, Buffer>();
@@ -967,7 +974,7 @@ describe("pr-review lease command validation", () => {
           pr_number: 432,
           worktree_path: fixture.worktree,
           old_head: fixture.oldHead,
-          lease_file: path.relative(
+          lease_file: relativeLeaseFile(
             fixture.repository.physicalRepository,
             fixture.leasePath,
           ),
@@ -1109,7 +1116,7 @@ describe("pr-review lease command validation", () => {
     expect(JSON.parse(held.stdout)).toMatchObject({ outcome: "held" });
     Object.assign(process.env, {
       WORKTREE_PATH: fixture.worktree,
-      LEASE_FILE: path.relative(
+      LEASE_FILE: relativeLeaseFile(
         fixture.repository.physicalRepository,
         fixture.leasePath,
       ),
