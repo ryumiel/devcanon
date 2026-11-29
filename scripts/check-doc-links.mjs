@@ -96,10 +96,17 @@ function inspectRepositoryPath(file) {
 }
 
 function checkLink(file, url) {
-  if (/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(url)) return;
-  const [target, fragment] = url.split("#", 2);
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(url)) return;
+  const hash = url.indexOf("#");
+  const fragment = hash === -1 ? "" : url.slice(hash + 1);
+  const locator = hash === -1 ? url : url.slice(0, hash);
+  const [target] = locator.split("?", 1);
+  const rooted = target.startsWith("/");
   const destination = target
-    ? path.resolve(path.dirname(file), decodeURIComponent(target))
+    ? path.resolve(
+        rooted ? root : path.dirname(file),
+        decodeURIComponent(rooted ? target.slice(1) : target),
+      )
     : file;
   const entry = inspectRepositoryPath(destination);
   if (fragment && /\.md$/i.test(destination) && entry.isFile()) {

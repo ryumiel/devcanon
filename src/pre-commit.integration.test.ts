@@ -483,38 +483,50 @@ describe("pre-commit markdown scripts", () => {
     ]);
   });
 
-  it("checks relative Markdown links against exact committed paths", async () => {
+  it("checks Markdown link locations and fragments against the committed tree", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "am-doc-links-"));
     tempDirs.push(rootDir);
     await initializeGitRepo(rootDir);
     await writeFile(path.join(rootDir, "README.md"), "# Quick start\n");
+    await mkdir(path.join(rootDir, "docs"));
     await writeFile(
-      path.join(rootDir, "guide.md"),
+      path.join(rootDir, "docs", "guide.md"),
       [
-        "[valid](README.md#quick-start)",
-        "[wrong case](readme.md#quick-start)",
+        "# Test guide",
+        "[root-relative](/README.md#quick-start)",
+        "[document-relative](../README.md?plain=1#quick-start)",
+        "[same-document query](?plain=1#test-guide)",
+        "[external](https://example.invalid/README.md)",
+        "[protocol-relative](//example.invalid/README.md)",
+        "[wrong case](../readme.md#quick-start)",
         "[untracked](scratch.md)",
+        "[missing rooted target](/missing.md)",
+        "[wrong rooted case](/readme.md)",
+        "[complete fragment](#test-guide#missing)",
         "",
       ].join("\n"),
     );
-    await execFileAsync("git", ["add", "--", "README.md", "guide.md"], {
+    await execFileAsync("git", ["add", "--", "README.md", "docs/guide.md"], {
       cwd: rootDir,
     });
     await execFileAsync("git", ["commit", "-m", "docs: fixture"], {
       cwd: rootDir,
     });
-    await writeFile(path.join(rootDir, "scratch.md"), "# Local only\n");
+    await writeFile(path.join(rootDir, "docs", "scratch.md"), "# Local only\n");
 
     const result = await runExecResult(
       process.execPath,
-      [path.join(repoRoot, "scripts/check-doc-links.mjs"), "guide.md"],
+      [path.join(repoRoot, "scripts/check-doc-links.mjs"), "docs/guide.md"],
       rootDir,
     );
 
     expect(result.code).toBe(1);
     expect(result.stderr.trim().split(/\r?\n/u)).toEqual([
-      "guide.md:2: path is absent from the committed tree or has different casing: readme.md#quick-start",
-      "guide.md:3: path is absent from the committed tree or has different casing: scratch.md",
+      "docs/guide.md:7: path is absent from the committed tree or has different casing: ../readme.md#quick-start",
+      "docs/guide.md:8: path is absent from the committed tree or has different casing: scratch.md",
+      "docs/guide.md:9: path is absent from the committed tree or has different casing: /missing.md",
+      "docs/guide.md:10: path is absent from the committed tree or has different casing: /readme.md",
+      "docs/guide.md:11: missing heading or anchor: #test-guide#missing",
     ]);
   });
 
