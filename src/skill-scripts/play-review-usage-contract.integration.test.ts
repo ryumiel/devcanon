@@ -12,7 +12,9 @@ const usageDocument = path.join(
 
 async function readPowerShellBlock(): Promise<string> {
   const usage = await readFile(usageDocument, "utf8");
-  const powershellBlock = usage.match(/```powershell\n([\s\S]*?)\n```/u)?.[1];
+  const powershellBlock = usage.match(
+    /```powershell[ \t]*\r?\n([\s\S]*?)\r?\n```/u,
+  )?.[1];
   expect(powershellBlock).toBeDefined();
   return powershellBlock ?? "";
 }
@@ -22,18 +24,22 @@ describe("review-artifacts usage contract", () => {
     const powershellBlock = await readPowerShellBlock();
 
     expect(powershellBlock).not.toContain("<operation>");
-    expect(powershellBlock).toContain('$env:HEAD_SHA = "<review-head-sha>"');
-    expect(powershellBlock).toContain(
-      '$env:FINDINGS_FILE = ".ephemeral/<branch>-<review-head-sha>-findings.json"',
+    expect(powershellBlock).toMatch(
+      /^[ \t]*\$env:HEAD_SHA[ \t]*=[ \t]*(["'])<review-head-sha>\1/mu,
     );
-    expect(powershellBlock).toContain(
-      '& $VerifiedBash (Join-Path $PlayReviewDir "scripts/review-artifacts.sh") validate-findings',
+    expect(powershellBlock).toMatch(
+      /^[ \t]*\$env:FINDINGS_FILE[ \t]*=[ \t]*(["'])\.ephemeral\/<branch>-<review-head-sha>-findings\.json\1/mu,
     );
-    expect(powershellBlock).toContain(
-      '$env:JUDGMENT_REQUIRED_FINDING_INDEXES = "0,2"',
+    expect(powershellBlock).toMatch(
+      /^[ \t]*\$env:JUDGMENT_REQUIRED_FINDING_INDEXES[ \t]*=[ \t]*(["'])0,2\1/mu,
     );
-    expect(powershellBlock).toContain(
-      '& $VerifiedBash (Join-Path $PlayReviewDir "scripts/review-artifacts.sh") prepare-judgment-nits',
+    const operations = [
+      ...powershellBlock.matchAll(
+        /^[ \t]*&[ \t]*\$VerifiedBash[ \t]+\([ \t]*Join-Path[ \t]+\$PlayReviewDir[ \t]+(["'])scripts\/review-artifacts\.sh\1[ \t]*\)[ \t]+(["']?)([\w-]+)\2(?=[ \t\r\n]|$)/gmu,
+      ),
+    ].map((match) => match[3]);
+    expect(operations).toEqual(
+      expect.arrayContaining(["validate-findings", "prepare-judgment-nits"]),
     );
     expect(powershellBlock).not.toMatch(
       /(?:^|\n)\s*(?:&\s*)?bash(?:\.exe)?\b/iu,

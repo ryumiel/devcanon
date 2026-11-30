@@ -1,28 +1,36 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`renderCodexSkill > matches snapshot for a representative skill with sidecar > sidecar 1`] = `
-"interface:
-  display_name: Snap
-  short_description: Snapshot blurb
-  brand_color: "#00ccff"
-policy:
-  allow_implicit_invocation: true
-dependencies:
-  tools:
-    - fs
-    - web
-"
+{
+  "dependencies": {
+    "tools": [
+      "fs",
+      "web",
+    ],
+  },
+  "interface": {
+    "brand_color": "#00ccff",
+    "display_name": "Snap",
+    "short_description": "Snapshot blurb",
+  },
+  "policy": {
+    "allow_implicit_invocation": true,
+  },
+}
 `;
 
 exports[`renderCodexSkill > matches snapshot for a representative skill with sidecar > skillMd 1`] = `
-"---
-name: snap-skill
-description: Snapshot fixture skill.
-allowed-tools: Bash Read
-license: MIT
-metadata:
-  short-description: Snapshot blurb
----
-Use gpt-5.4-pro for synthesis.
-"
+{
+  "body": "Use gpt-5.4-pro for synthesis.
+",
+  "frontmatter": {
+    "allowed-tools": "Bash Read",
+    "description": "Snapshot fixture skill.",
+    "license": "MIT",
+    "metadata": {
+      "short-description": "Snapshot blurb",
+    },
+    "name": "snap-skill",
+  },
+}
 `;

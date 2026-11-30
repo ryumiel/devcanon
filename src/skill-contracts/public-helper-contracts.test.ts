@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
+import { markdownLinkTargets } from "../__test-helpers__/skill-contracts.js";
+
 const repositoryRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../..",
@@ -79,15 +81,10 @@ function catalogRelativeTarget(target: string): string {
 }
 
 function markdownLinkTarget(value: string): string {
-  const match = /^\[[^\]]+\]\(([^)]+)\)$/.exec(value);
-  if (!match) throw new Error(`expected a Markdown link, got: ${value}`);
-  return match[1];
-}
-
-function markdownLinkTargets(markdown: string): string[] {
-  return [...markdown.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)].map(
-    (match) => match[1],
-  );
+  const targets = markdownLinkTargets(value);
+  if (targets.length !== 1)
+    throw new Error(`expected a Markdown link, got: ${value}`);
+  return targets[0];
 }
 
 function assertRequiredUsageHeadings(usage: string): void {
@@ -175,7 +172,7 @@ async function assertUsageBacklinks(
 ): Promise<void> {
   for (const row of rows) {
     const usage = await loadUsage(row);
-    if (!/\[[^\]]+\]\(\.\.\/SKILL\.md\)/.test(usage)) {
+    if (!markdownLinkTargets(usage).includes("../SKILL.md")) {
       throw new Error(`owning SKILL backlink missing: ${row.helperId}`);
     }
   }

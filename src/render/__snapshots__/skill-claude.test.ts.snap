@@ -1,14 +1,16 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`renderClaudeSkill > matches snapshot for a representative skill 1`] = `
-"---
-name: snap-skill
-description: Snapshot fixture skill.
-allowed-tools: Bash Read
-effort: high
-model: opus
-when_to_use: Use when synthesizing.
----
-Use opus for synthesis.
-"
+{
+  "body": "Use opus for synthesis.
+",
+  "frontmatter": {
+    "allowed-tools": "Bash Read",
+    "description": "Snapshot fixture skill.",
+    "effort": "high",
+    "model": "opus",
+    "name": "snap-skill",
+    "when_to_use": "Use when synthesizing.",
+  },
+}
 `;

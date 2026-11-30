@@ -566,12 +566,15 @@ async function documentedBindScopeDecisionArtifact(): Promise<string> {
     path.join(process.cwd(), "skills/pr-review/SKILL.md"),
     "utf8",
   );
-  const start = skill.indexOf("bind_scope_decision_artifact() {");
-  const end = skill.indexOf("\n}\n\nSCOPE_DECISION_STATUS=0", start);
-  if (start < 0 || end < 0) {
+  const documented = skill.match(
+    /^[ \t]*bind_scope_decision_artifact[ \t]*\([ \t]*\)[ \t]*\{[\s\S]*?^[ \t]*\}[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*SCOPE_DECISION_STATUS=/mu,
+  )?.[0];
+  if (documented === undefined) {
     throw new Error("documented bind_scope_decision_artifact block missing");
   }
-  return skill.slice(start, end + 2);
+  return documented
+    .slice(0, documented.lastIndexOf("SCOPE_DECISION_STATUS"))
+    .trimEnd();
 }
 
 async function writeProviderFetchHarness(root: string) {
@@ -606,6 +609,7 @@ async function writeProviderFetchHarness(root: string) {
     [
       "#!/usr/bin/env bash",
       "set -euo pipefail",
+      'printf "%s\\n" "$1" >> "$HELPER_CALLS"',
       'case "$1" in',
       "  allocate-original)",
       '    [ "${REPOSITORY:-}" = "$PR_REPOSITORY" ] && [ "${PR_NUMBER:-}" = "390" ] || exit 92',
@@ -625,14 +629,20 @@ async function writeProviderFetchHarness(root: string) {
       '    exec bash "$REAL_ARTIFACT_HELPER" "$@"',
       "    ;;",
       "  write-provider-scope-evidence)",
+      '    printf "%s\\n" "$PROVIDER_SCOPE_CAPTURE_FILE" > "$CAPTURE_USED"',
+
       '    evidence="${PROVIDER_SCOPE_CAPTURE_FILE%-capture.json}-evidence.json"',
-      '    printf \'{"provider_pr_diff_base_sha":"%s","full_pr_diff_range":"%s..%s"}\\n\' "$PR_BASE_OID" "$PR_BASE_OID" "$HEAD_SHA" > "$evidence"',
+      '    printf \'{"provider_pr_diff_base_sha":"%s","full_pr_diff_range":"%s..%s"}\\n\' "$EXPECTED_PROVIDER_BASE" "$EXPECTED_PROVIDER_BASE" "$HEAD_SHA" > "$evidence"',
       '    printf "%s\\n" "$evidence"',
       "    ;;",
       "  prepare-scope-decision-write)",
       "    printf '.ephemeral/stub-scope-decision.json\\n'",
       "    ;;",
       "  validate-scope-decision)",
+      '    capture="$(cat "$CAPTURE_USED")"',
+      '    [ "$BASE_REF" = "$EXPECTED_PROVIDER_BASE" ] || exit 93',
+      '    [ "$PROVIDER_SCOPE_EVIDENCE_FILE" = "${capture%-capture.json}-evidence.json" ] || exit 94',
+      '    [ -f "$PROVIDER_SCOPE_EVIDENCE_FILE" ] || exit 95',
       "    ;;",
       "  *)",
       '    printf "unexpected helper command: %s\\n" "$1" >&2',
@@ -648,7 +658,8 @@ async function writeProviderFetchHarness(root: string) {
       "#!/usr/bin/env bash",
       "set -uo pipefail",
       await documentedBindScopeDecisionArtifact(),
-      "bind_scope_decision_artifact",
+      'bind_scope_decision_artifact || exit "$?"',
+      'printf "%s\\n" "$REVIEW_SCOPE_BASE_REF" "$FULL_PR_DIFF_RANGE" > "$SCOPE_SELECTION"',
       "",
     ].join("\n"),
   );
@@ -665,13 +676,19 @@ async function runDocumentedProviderFetch(
   baseSha: string,
   root: string,
   bindings: readonly string[],
-  materializer = "real",
-  failClassifierRead = false,
+  options: {
+    materializer?: "real" | "fail";
+    failClassifierRead?: boolean;
+    diffBaseSha?: string;
+  } = {},
 ) {
   const { bin, runner } = await writeProviderFetchHarness(root);
   const bindingFile = path.join(root, "bindings.jsonl");
   const bindingCount = path.join(root, "binding-count");
   const materializeCalls = path.join(root, "materialize-calls");
+  const helperCalls = path.join(root, "helper-calls");
+  const captureUsed = path.join(root, "capture-used");
+  const scopeSelection = path.join(root, "scope-selection");
   await writeFile(bindingFile, `${bindings.join("\n")}\n`);
   await mkdir(path.join(root, ".ephemeral"), { recursive: true });
   return {
@@ -693,13 +710,20 @@ async function runDocumentedProviderFetch(
         GH_BINDINGS_FILE: bindingFile,
         GH_BINDING_COUNT: bindingCount,
         MATERIALIZE_CALLS: materializeCalls,
-        MATERIALIZE_MODE: materializer,
-        ...(failClassifierRead ? { CLASSIFIER_EXIT: "3" } : {}),
+        HELPER_CALLS: helperCalls,
+        CAPTURE_USED: captureUsed,
+        SCOPE_SELECTION: scopeSelection,
+        EXPECTED_PROVIDER_BASE: options.diffBaseSha ?? baseSha,
+        MATERIALIZE_MODE: options.materializer ?? "real",
+        ...(options.failClassifierRead ? { CLASSIFIER_EXIT: "3" } : {}),
       },
       maxBuffer: 1024 * 1024,
     }),
     bindingCount,
     materializeCalls,
+    helperCalls,
+    captureUsed,
+    scopeSelection,
   };
 }
 
@@ -881,51 +905,43 @@ describe("documented provider-scope capture materialization", () => {
   });
 });
 
-describe("documented capture-block delegation", () => {
-  it("delegates scratch, reconcile, classify, and field reads to the helper", async () => {
-    const documented = await documentedBindScopeDecisionArtifact();
-
-    for (const command of [
-      'bash "$PR_REVIEW_ARTIFACT_HELPER" create-provider-scope-scratch',
-      'bash "$PR_REVIEW_ARTIFACT_HELPER" remove-provider-scope-scratch "$capture_tmp"',
-      'bash "$PR_REVIEW_ARTIFACT_HELPER" reconcile-provider-scope-fetch "$capture_tmp"',
-      'bash "$PR_REVIEW_ARTIFACT_HELPER" classify-provider-scope-capture',
-      'bash "$PR_REVIEW_ARTIFACT_HELPER" read-provider-scope-evidence-field --field provider_pr_diff_base_sha',
-      'bash "$PR_REVIEW_ARTIFACT_HELPER" read-provider-scope-evidence-field --field full_pr_diff_range',
-    ]) {
-      expect(documented).toContain(command);
-    }
-
-    for (const inlined of ["mktemp -d", "cmp -s", "node -e", "rm -rf"]) {
-      expect(documented).not.toContain(inlined);
-    }
-
-    const traps = documented
-      .split("\n")
-      .filter((line) => line.trim().startsWith("trap '"));
-    expect(traps).toEqual([
-      `    trap 'bash "$PR_REVIEW_ARTIFACT_HELPER" remove-provider-scope-scratch "$capture_tmp"' RETURN`,
-    ]);
-    expect(documented.match(/^\s*gh api /gmu)).toHaveLength(4);
-  });
-});
-
 describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
   it("discards an unstable private attempt and publishes only the second stable capture", async () => {
     const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
+    const diffBaseSha = "e".repeat(40);
     const binding = (baseRefOid: string, headRefOid: string) =>
       JSON.stringify({ number: 390, baseRefOid, headRefOid });
     try {
-      const run = await runDocumentedProviderFetch(cwd, baseSha, root, [
-        binding(baseSha, headSha),
-        binding(baseSha, "a".repeat(40)),
-        binding(baseSha, headSha),
-        binding(baseSha, headSha),
-      ]);
+      const run = await runDocumentedProviderFetch(
+        cwd,
+        baseSha,
+        root,
+        [
+          binding(baseSha, headSha),
+          binding(baseSha, "a".repeat(40)),
+          binding(baseSha, headSha),
+          binding(baseSha, headSha),
+        ],
+        { diffBaseSha },
+      );
 
       await expect(run.result).resolves.toMatchObject({ stderr: "" });
+      await expect(readFile(run.scopeSelection, "utf8")).resolves.toBe(
+        `${diffBaseSha}\n${diffBaseSha}..${headSha}\n`,
+      );
       await expect(readFile(run.bindingCount, "utf8")).resolves.toBe("4\n");
+      const helperCalls = (await readFile(run.helperCalls, "utf8"))
+        .trim()
+        .split("\n");
+      expect(helperCalls).toEqual(
+        expect.arrayContaining([
+          "create-provider-scope-scratch",
+          "remove-provider-scope-scratch",
+          "reconcile-provider-scope-fetch",
+          "read-provider-scope-evidence-field",
+        ]),
+      );
       const materialized = await readFile(run.materializeCalls, "utf8");
       expect(materialized.trim().split("\n")).toHaveLength(1);
       await expect(
@@ -942,6 +958,44 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
           entry.startsWith("provider-scope-capture."),
         ),
       ).toEqual([]);
+    } finally {
+      await cleanupTempDir(cwd);
+      await cleanupTempDir(root);
+    }
+  });
+
+  it("cleans private capture scratch when the documented materializer fails", async () => {
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
+    const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
+    const binding = JSON.stringify({
+      number: 390,
+      baseRefOid: baseSha,
+      headRefOid: headSha,
+    });
+    try {
+      const run = await runDocumentedProviderFetch(
+        cwd,
+        baseSha,
+        root,
+        [binding, binding],
+        { materializer: "fail" },
+      );
+
+      await expect(run.result).rejects.toMatchObject({ code: 1 });
+      const temporaryCapture = (
+        await readFile(run.materializeCalls, "utf8")
+      ).trim();
+      expect(temporaryCapture).toMatch(/capture\.json$/u);
+      await expect(
+        lstat(path.resolve(cwd, path.dirname(temporaryCapture))),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readdir(path.join(cwd, ".ephemeral"))).resolves.toEqual([]);
+      await expect(readFile(run.captureUsed, "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(readFile(run.scopeSelection, "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     } finally {
       await cleanupTempDir(cwd);
       await cleanupTempDir(root);
@@ -1083,14 +1137,9 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
         baseRefOid: baseSha,
         headRefOid: headSha,
       });
-      const run = await runDocumentedProviderFetch(
-        cwd,
-        baseSha,
-        root,
-        [],
-        "real",
-        true,
-      );
+      const run = await runDocumentedProviderFetch(cwd, baseSha, root, [], {
+        failClassifierRead: true,
+      });
 
       await expect(run.result).rejects.toMatchObject({
         code: 1,
@@ -1143,13 +1192,9 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
         headRefOid: headSha,
       });
       const original = await readFile(path.join(cwd, capturePath), "utf8");
-      const run = await runDocumentedProviderFetch(
-        cwd,
-        baseSha,
-        root,
-        [],
-        "fail",
-      );
+      const run = await runDocumentedProviderFetch(cwd, baseSha, root, [], {
+        materializer: "fail",
+      });
 
       await expect(run.result).resolves.toMatchObject({ stderr: "" });
       await expect(readFile(path.join(cwd, capturePath), "utf8")).resolves.toBe(
@@ -1739,21 +1784,20 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
 
   it("uses the runtime ASCII branch slug for a Unicode provider capture path", async () => {
     const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
+    const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
     const capturePath = `.ephemeral/feat--${headSha}-provider-scope-capture.json`;
     const evidencePath = `.ephemeral/feat--${headSha}-provider-scope-evidence.json`;
     try {
       captureGitFixtures.set(cwd, { root: cwd, branch: "feat/한글" });
-      await expect(
-        readFile(path.join(process.cwd(), "skills/pr-review/SKILL.md"), "utf8"),
-      ).resolves.toContain("LC_ALL=C tr -cd '[:alnum:]._-'");
-      const { stdout: documentedSlug } = await execFileAsync("bash", [
-        "-c",
-        'LC_ALL=C printf "%s" "$1" | LC_ALL=C tr "/" "-" | LC_ALL=C tr -cd "[:alnum:]._-"',
-        "bash",
-        "feat/한글",
-      ]);
-      expect(documentedSlug).toBe("feat-");
       await writeJson(cwd, capturePath, providerScopeCapture(baseSha, headSha));
+      const run = await runDocumentedProviderFetch(cwd, baseSha, root, []);
+      await expect(run.result).resolves.toMatchObject({ stderr: "" });
+      await expect(readFile(run.captureUsed, "utf8")).resolves.toBe(
+        `${capturePath}\n`,
+      );
+      await expect(readFile(run.bindingCount, "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       await expect(
         runHelper(cwd, helperScript, "prepare-provider-scope-evidence-write", {
           HEAD_SHA: headSha,
@@ -1767,6 +1811,7 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
       ).resolves.toMatchObject({ stdout: `${evidencePath}\n`, stderr: "" });
     } finally {
       await cleanupTempDir(cwd);
+      await cleanupTempDir(root);
     }
   });
 

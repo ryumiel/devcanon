@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseMarkdownStructure } from "../utils/markdown-structure.js";
 
 const execFileAsync = promisify(execFile);
 const sourceSkill = path.join(process.cwd(), "skills/pr-review/SKILL.md");
@@ -11,6 +12,20 @@ const helperScript = path.join(
   process.cwd(),
   "skills/pr-review/scripts/prior-thread-artifacts.sh",
 );
+const source = await readFile(sourceSkill, "utf8");
+const scopeNoticeRange = parseMarkdownStructure(source)
+  .blockCodeRanges()
+  .find(({ start, end }) =>
+    source.slice(start, end).includes("render-scope-notice"),
+  );
+if (!scopeNoticeRange) throw new Error("Missing documented scope notice block");
+const scopeNoticeBlockEnd = scopeNoticeRange.end;
+const scopeNoticeCommands = source
+  .slice(scopeNoticeRange.start, scopeNoticeBlockEnd)
+  .trimEnd()
+  .split(/\r?\n/u)
+  .slice(1, -1);
+
 const createdRoots: string[] = [];
 
 afterEach(async () => {
@@ -23,30 +38,52 @@ afterEach(async () => {
 
 async function runScopeNotice(
   artifact: string | undefined,
+  validation: "valid" | "bad-handoff" | "stale-head" = "valid",
 ): Promise<{ status: number; stdout: string; stderr: string }> {
   const root = await mkdtemp(
     path.join(os.tmpdir(), "devcanon-pr-scope-notice-"),
   );
   createdRoots.push(root);
   const script = path.join(root, "scope-notice.sh");
-  await writeFile(
-    script,
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      'bash "$PR_REVIEW_ARTIFACT_HELPER" render-scope-notice || exit 1',
-      'printf "PLAY_REVIEW_CONTINUATION\\n"',
-      "",
-    ].join("\n"),
-  );
+  const bin = path.join(root, "bin");
+  const handoffHelper = path.join(root, "handoff.sh");
+  await mkdir(bin);
+  await Promise.all([
+    writeFile(
+      script,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        ...scopeNoticeCommands,
+        'printf "PLAY_REVIEW_CONTINUATION\\n"',
+        "",
+      ].join("\n"),
+    ),
+    writeFile(
+      handoffHelper,
+      'test "$1" = validate-handoff && test "$PROBE_HANDOFF" = valid\n',
+    ),
+    writeFile(
+      path.join(bin, "git"),
+      '#!/usr/bin/env bash\ntest "$*" = "rev-parse HEAD" && printf "%s\\n" "$PROBE_HEAD"\n',
+      { mode: 0o755 },
+    ),
+  ]);
 
   try {
-    const env = { ...process.env };
-    env.PR_REVIEW_ARTIFACT_HELPER = helperScript;
-    env.REVIEW_SCOPE_DECISION_FILE = undefined;
-    if (artifact !== undefined) {
-      env.REVIEW_SCOPE_DECISION_FILE = artifact;
-    }
+    const env = {
+      ...process.env,
+      PATH: [bin, process.env.PATH].join(path.delimiter),
+      WORKING_DIRECTORY: root,
+      PR_REVIEW_MANIFEST_HELPER: handoffHelper,
+      PR_REVIEW_ARTIFACT_HELPER: helperScript,
+      REVIEW_HANDOFF_FILE: "handoff.json",
+      PR_NUMBER: "1",
+      REVIEW_HEAD_SHA: "review-head",
+      REVIEW_SCOPE_DECISION_FILE: artifact ?? "",
+      PROBE_HEAD: validation === "stale-head" ? "current-head" : "review-head",
+      PROBE_HANDOFF: validation === "bad-handoff" ? "invalid" : "valid",
+    };
     const { stdout, stderr } = await execFileAsync("bash", [script], {
       cwd: root,
       env,
@@ -147,30 +184,30 @@ describe("pr-review Phase 4 scope notice", () => {
     }
   });
 
-  it("places the consumer after handoff and HEAD validation and before play-review", async () => {
-    const skill = await readFile(sourceSkill, "utf8");
-    const handoffValidation = skill.indexOf(
-      'bash "$PR_REVIEW_MANIFEST_HELPER" validate-handoff || exit 1',
-    );
-    const headValidation = skill.indexOf(
-      'echo "review worktree HEAD changed since handoff; refusing stale review" >&2',
-    );
-    const consumer = skill.indexOf(
-      'bash "$PR_REVIEW_ARTIFACT_HELPER" render-scope-notice || exit 1',
-      headValidation,
-    );
-    const playReview = skill.indexOf("Hand off to `play-review`", consumer);
-
-    expect(handoffValidation).toBeGreaterThan(-1);
-    expect(headValidation).toBeGreaterThan(handoffValidation);
-    expect(consumer).toBeGreaterThan(headValidation);
-    expect(playReview).toBeGreaterThan(consumer);
+  it("places the scope notice before the manifest-backed handoff inputs", () => {
+    const fields = [
+      ...source.matchAll(
+        /^[ \t]*[-+*][ \t]+`(working_directory|full_pr_diff_range)`[ \t]*[:=]/gmu,
+      ),
+    ];
+    for (const field of ["working_directory", "full_pr_diff_range"]) {
+      const location = fields.find((match) => match[1] === field)?.index ?? -1;
+      expect(location, field).toBeGreaterThan(scopeNoticeBlockEnd);
+    }
   });
 
-  it("keeps the scope-notice mechanics out of SKILL.md prose", async () => {
-    const skill = await readFile(sourceSkill, "utf8");
+  it.each(["bad-handoff", "stale-head"] as const)(
+    "stops before the documented scope notice on %s",
+    async (validation) => {
+      const artifact = await writeScopeArtifact({
+        mode: "initial",
+        is_followup_narrow: false,
+        changed_files: ["src/one.ts"],
+      });
+      const { status, stdout } = await runScopeNotice(artifact, validation);
 
-    expect(skill).not.toContain("emit_pr_review_scope_notice");
-    expect(skill).not.toContain("scope.changed_files.length");
-  });
+      expect(status).not.toBe(0);
+      expect(stdout).toBe("");
+    },
+  );
 });

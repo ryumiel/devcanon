@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { readRepoFile } from "../__test-helpers__/skill-contracts.js";
+import {
+  markdownLinkTargets,
+  readRepoFile,
+} from "../__test-helpers__/skill-contracts.js";
 
 describe("subagent-execution review-fix loop composition", () => {
   it("keeps lifecycle policy as the execution skill's canonical reference", async () => {
     const skill = await readRepoFile("skills/play-subagent-execution/SKILL.md");
 
-    expect(skill).toMatch(
-      /\[[^\]]+\]\(references\/lifecycle-status-policy\.md\)/,
+    expect(markdownLinkTargets(skill)).toContain(
+      "references/lifecycle-status-policy.md",
     );
   });
 
@@ -15,8 +18,8 @@ describe("subagent-execution review-fix loop composition", () => {
       "skills/play-subagent-execution/references/lifecycle-status-policy.md",
     );
 
-    expect(lifecycle).toMatch(
-      /\[[^\]]+\]\(\.\.\/\.\.\/play-review-response\/references\/finding-proportionality\.md\)/,
+    expect(markdownLinkTargets(lifecycle)).toContain(
+      "../../play-review-response/references/finding-proportionality.md",
     );
   });
 });

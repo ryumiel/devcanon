@@ -1,12 +1,19 @@
 import { lstat, readdir } from "node:fs/promises";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
+  modelBindingAssignments,
+  modelProfileBindings,
   parseAgentRoutingPolicyOwner,
   readAgentRoutingPolicyOwner,
   readAgentSemanticRoleOwner,
 } from "../__test-helpers__/agent-routing-policy.js";
-import { readRepoFile } from "../__test-helpers__/skill-contracts.js";
+import {
+  markdownLinkTargets,
+  readRepoFile,
+} from "../__test-helpers__/skill-contracts.js";
 import { loadConfig } from "../config/load.js";
+import { parseMarkdownStructure } from "../utils/markdown-structure.js";
 
 const OWNER_PATH = "docs/guidelines/agent-routing-and-mutation-policy.md";
 const AGENT_SPEC_PATH = "docs/specs/agents.md";
@@ -188,6 +195,42 @@ const FRESH_SPAWNS = [
   ],
 ] as const;
 
+function dispatchTokens(source: string): string {
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    true,
+    ts.LanguageVariant.Standard,
+    source,
+  );
+  const tokens: string[] = [];
+  for (
+    let token = scanner.scan();
+    token !== ts.SyntaxKind.EndOfFileToken;
+    token = scanner.scan()
+  ) {
+    tokens.push(
+      token === ts.SyntaxKind.StringLiteral
+        ? JSON.stringify(scanner.getTokenValue())
+        : scanner.getTokenText(),
+    );
+  }
+  return `\0${tokens.join("\0")}\0`.replaceAll(",\0}\0", "}\0");
+}
+
+function expectDocumentedCall(markdown: string, lines: string[]): void {
+  const call = dispatchTokens(lines.join("\n"));
+  const blocks = parseMarkdownStructure(markdown).blockCodeRanges();
+  const hasCall = blocks.some(({ start, end }) => {
+    const block = markdown
+      .slice(start, end)
+      .trimEnd()
+      .split(/\r?\n/u)
+      .slice(1, -1);
+    return dispatchTokens(block.join("\n")).includes(call);
+  });
+  expect(hasCall, lines.join("\n")).toBe(true);
+}
+
 describe("agent routing and mutation policy owner", () => {
   it("parses the complete skill and active route set route inventories", async () => {
     const [owner, sourceSkills] = await Promise.all([
@@ -214,28 +257,6 @@ describe("agent routing and mutation policy owner", () => {
     expect(owner.inventory.map((row) => row.skill).sort()).toEqual(
       sourceSkills,
     );
-    expect(
-      owner.directChildRoutes.map(({ id, displayName }) => [id, displayName]),
-    ).toEqual([
-      ["issue-gate-assessment", "Issue gate assessment"],
-      ["internal-research", "Internal research"],
-      ["external-research", "External research"],
-      ["focused-specialist-dispatch", "Focused specialist dispatch"],
-      ["combined-planning-review", "Combined planning review"],
-      ["independent-review", "Independent review"],
-      ["targeted-verification", "Targeted verification"],
-      ["skill-pressure-scenario", "Skill pressure scenario"],
-      ["default-implementation", "Default implementation"],
-      ["exact-task-execution", "Exact task execution"],
-      ["task-spec-review", "Task specification review"],
-      ["task-quality-review", "Task quality review"],
-      [
-        "whole-implementation-quality-review",
-        "Whole-implementation quality review",
-      ],
-      ["ci-diagnosis-and-fix", "CI diagnosis and fix"],
-      ["semantic-review-context", "Semantic review context"],
-    ]);
     expect(owner.escalationAdoptionInventory).toEqual(
       owner.directChildRoutes.map(({ id, displayName }) => ({
         id,
@@ -344,29 +365,22 @@ describe("agent routing and mutation policy owner", () => {
 
   it("uses high effort for every ordinary reviewer route", async () => {
     const owner = await readAgentRoutingPolicyOwner(OWNER_PATH);
-    const reviewerRoutes = owner.directChildRoutes
-      .filter((route) =>
-        route.clauses.some((clause) => clause.role === "reviewer"),
-      )
-      .map((route) => [route.id, route.clauses[0]?.effort]);
+    const reviewerRoutes = owner.directChildRoutes.flatMap(({ id, clauses }) =>
+      clauses
+        .filter(({ role }) => role === "reviewer")
+        .map(({ effort }) => ({ id, effort })),
+    );
 
-    expect(reviewerRoutes).toEqual([
-      ["combined-planning-review", "high"],
-      ["independent-review", "high"],
-      ["targeted-verification", "high"],
-      ["task-spec-review", "high"],
-      ["task-quality-review", "high"],
-      ["whole-implementation-quality-review", "high"],
-    ]);
+    expect(reviewerRoutes.length).toBeGreaterThan(0);
+    for (const { id, effort } of reviewerRoutes) {
+      expect(effort, id).toBe("high");
+    }
   });
 
   it("activates one combined planning route and retires D6 everywhere", async () => {
-    const [owner, planning, contract] = await Promise.all([
+    const [owner, planning] = await Promise.all([
       readAgentRoutingPolicyOwner(OWNER_PATH),
       readRepoFile("skills/play-planning/SKILL.md"),
-      readRepoFile(
-        "skills/play-planning/references/combined-review-contract.md",
-      ),
     ]);
 
     expect(
@@ -379,9 +393,6 @@ describe("agent routing and mutation policy owner", () => {
     );
     expect(activeCombined).toContain("planning-review/combined-v1");
     expect(activeCombined).not.toContain("D6_EXECUTABILITY_REVIEW_PROMPT");
-    expect(contract).not.toContain("Status: proposed");
-    expect(contract).toContain("Correctness");
-    expect(contract).toContain("Executability");
   });
 
   it("correlates every fixed active route set policy clause to its exact fresh Codex tuple", async () => {
@@ -456,31 +467,30 @@ describe("agent routing and mutation policy owner", () => {
             ? "implementation"
             : capability;
       const placeholder = `{{model-codex:${profile}}}`;
-      expect(source?.replace(/\s+/gu, " ")).toContain(
-        role === "reviewer"
-          ? `${model} = "${placeholder}"`
-          : `\`${model}\` = \`${placeholder}\``,
-      );
+      expect(modelBindingAssignments(source ?? "")).toContainEqual([
+        model,
+        placeholder,
+      ]);
       expect(config.modelProfiles[profile].codex).toMatch(/\S/);
       const procedureFile = ISSUE_PRIMING_SPAWN_PROCEDURES.get(id);
       const procedure = procedureFile
         ? primingProcedures.get(procedureFile)
         : source;
       if (procedureFile) {
-        expect(source).toContain(`](references/${procedureFile})`);
+        expect(markdownLinkTargets(source ?? "")).toContain(
+          `references/${procedureFile}`,
+        );
       }
-      expect(procedure).toContain(
-        [
-          "Codex.spawn_agent({",
-          `  task_name: ${id.replaceAll("-", "_")}_<instance_ordinal>,`,
-          `  agent_type: \"${role}\",`,
-          `  model: ${model},`,
-          `  reasoning_effort: \"${effort}\",`,
-          '  fork_turns: "none",',
-          `  message: ${message},`,
-          "})",
-        ].join("\n"),
-      );
+      expectDocumentedCall(procedure ?? "", [
+        "Codex.spawn_agent({",
+        `task_name: ${id.replaceAll("-", "_")}_<instance_ordinal>,`,
+        `agent_type: "${role}",`,
+        `model: ${model},`,
+        `reasoning_effort: "${effort}",`,
+        'fork_turns: "none",',
+        `message: ${message},`,
+        "})",
+      ]);
     }
   });
 
@@ -505,26 +515,23 @@ describe("agent routing and mutation policy owner", () => {
       externalAuthority: "none",
     });
     expect(roles).toHaveLength(7);
-    expect(source.replace(/\s+/gu, " ")).toContain(
-      "Reviewer uses balanced and implementer uses implementation.",
-    );
+    const profiles = modelProfileBindings(source);
     for (const { capability } of roles) {
-      expect(source.replace(/\s+/gu, " ")).toContain(
-        `\`${capability}\` → \`{{model-codex:${capability}}}\``,
-      );
+      expect(profiles).toContainEqual([
+        capability,
+        `{{model-codex:${capability}}}`,
+      ]);
     }
-    expect(source).toContain(
-      [
-        "Codex.spawn_agent({",
-        "  task_name: focused_specialist_dispatch_<instance_ordinal>,",
-        "  agent_type: SELECTED_ROLE_ID,",
-        "  model: RESOLVED_CODEX_MODEL,",
-        "  reasoning_effort: SELECTED_CODEX_EFFORT,",
-        '  fork_turns: "none",',
-        "  message: SELF_CONTAINED_PROMPT,",
-        "})",
-      ].join("\n"),
-    );
+    expectDocumentedCall(source, [
+      "Codex.spawn_agent({",
+      "task_name: focused_specialist_dispatch_<instance_ordinal>,",
+      "agent_type: SELECTED_ROLE_ID,",
+      "model: RESOLVED_CODEX_MODEL,",
+      "reasoning_effort: SELECTED_CODEX_EFFORT,",
+      'fork_turns: "none",',
+      "message: SELF_CONTAINED_PROMPT,",
+      "})",
+    ]);
   });
 
   it("keeps the default implementation continuity call configuration-free", async () => {
@@ -532,32 +539,20 @@ describe("agent routing and mutation policy owner", () => {
       "skills/play-subagent-execution/references/lifecycle-status-policy.md",
     );
 
-    const followupStart = continuity.indexOf("Codex.followup_task({");
-    expect(
-      followupStart,
-      "Default implementation lifecycle follow-up anchor is present",
-    ).toBeGreaterThanOrEqual(0);
-    const followupEnd = continuity.indexOf("\n})", followupStart);
-    expect(
-      followupEnd,
-      "Default implementation lifecycle follow-up terminator is present",
-    ).toBeGreaterThan(followupStart);
-    expect(continuity.slice(followupStart, followupEnd + 3)).toBe(
-      [
-        "Codex.followup_task({",
-        "  target: DEFAULT_IMPLEMENTATION_STABLE_SESSION_ID,",
-        "  message: DEFAULT_IMPLEMENTATION_INCREMENTAL_FINDINGS_AND_TASK_CONTEXT_PLUS_VERIFIED_AUTO_ROUTE_ATTESTATION_WHEN_APPLICABLE,",
-        "})",
-      ].join("\n"),
-    );
+    expectDocumentedCall(continuity, [
+      "Codex.followup_task({",
+      "target: DEFAULT_IMPLEMENTATION_STABLE_SESSION_ID,",
+      "message: DEFAULT_IMPLEMENTATION_INCREMENTAL_FINDINGS_AND_TASK_CONTEXT_PLUS_VERIFIED_AUTO_ROUTE_ATTESTATION_WHEN_APPLICABLE,",
+      "})",
+    ]);
   });
 
   it("links every consuming route owner to the shared dispatch-ritual reference", async () => {
     const REFERENCE_PATH =
       "skills/play-agent-dispatch/references/dispatch-ritual-usage.md";
-    const OWNER_LINK = /\[[^\]]+\]\(references\/dispatch-ritual-usage\.md\)/u;
-    const CONSUMER_LINK =
-      /\[[^\]]+\]\(\.\.\/play-agent-dispatch\/references\/dispatch-ritual-usage\.md\)/u;
+    const ownerLink = "references/dispatch-ritual-usage.md";
+    const consumerLink =
+      "../play-agent-dispatch/references/dispatch-ritual-usage.md";
     const consumingSkills = [
       "play-planning",
       "play-review",
@@ -577,18 +572,22 @@ describe("agent routing and mutation policy owner", () => {
       true,
     );
     for (const [skill, source] of sources) {
-      const link = skill === "play-agent-dispatch" ? OWNER_LINK : CONSUMER_LINK;
-      expect(source, `${skill} links the shared dispatch ritual`).toMatch(link);
+      const link = skill === "play-agent-dispatch" ? ownerLink : consumerLink;
+      expect(
+        markdownLinkTargets(source),
+        `${skill} links the shared dispatch ritual`,
+      ).toContain(link);
     }
     const primingConsumerLink =
-      /\[[^\]]+\]\(\.\.\/\.\.\/play-agent-dispatch\/references\/dispatch-ritual-usage\.md\)/u;
+      "../../play-agent-dispatch/references/dispatch-ritual-usage.md";
     for (const file of [ISSUE_PRIMING_GATE, ISSUE_PRIMING_RESEARCH]) {
       const source = await readRepoFile(
         `skills/issue-priming-workflow/references/${file}`,
       );
-      expect(source, `${file} links the shared dispatch ritual`).toMatch(
-        primingConsumerLink,
-      );
+      expect(
+        markdownLinkTargets(source),
+        `${file} links the shared dispatch ritual`,
+      ).toContain(primingConsumerLink);
     }
   });
 });

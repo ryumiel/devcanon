@@ -138,6 +138,6 @@ describe("renderClaudeSkill", () => {
     expect(frontmatter).not.toHaveProperty("license");
     expect(frontmatter).not.toHaveProperty("codex_sidecar");
     expect(body).toBe("Use opus for synthesis.\n");
-    expect(out).toMatchSnapshot();
+    expect({ frontmatter, body }).toMatchSnapshot();
   });
 });

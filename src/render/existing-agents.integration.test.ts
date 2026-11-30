@@ -2,7 +2,10 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { readAgentSemanticRoleOwner } from "../__test-helpers__/agent-routing-policy.js";
+import {
+  modelBindingAssignments,
+  readAgentSemanticRoleOwner,
+} from "../__test-helpers__/agent-routing-policy.js";
 import {
   cleanupTempDir,
   createTempDir,
@@ -302,11 +305,14 @@ describe("shipped semantic agents", () => {
           path.join(root, "devcanon-runtime", "config", "runtime-config.json"),
           "utf8",
         );
-        expect(workflow).toContain(
-          'TASK_SPEC_REVIEW_MODEL = "updated-balanced-model"',
-        );
-        expect(workflow).toContain(
-          "`DEFAULT_IMPLEMENTATION_MODEL` = `updated-implementation-model`",
+        expect(modelBindingAssignments(workflow)).toEqual(
+          expect.arrayContaining([
+            ["TASK_SPEC_REVIEW_MODEL", updatedProfiles.balanced.codex],
+            [
+              "DEFAULT_IMPLEMENTATION_MODEL",
+              updatedProfiles.implementation.codex,
+            ],
+          ]),
         );
         expect(JSON.parse(catalog).modelProfiles).toEqual(updatedProfiles);
       }

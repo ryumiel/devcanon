@@ -244,7 +244,7 @@ describe("renderCodexSkill", () => {
       policy: { allow_implicit_invocation: true },
       dependencies: { tools: ["fs", "web"] },
     });
-    expect(out.skillMd).toMatchSnapshot("skillMd");
-    expect(out.sidecar).toMatchSnapshot("sidecar");
+    expect({ frontmatter, body }).toMatchSnapshot("skillMd");
+    expect(sidecar).toMatchSnapshot("sidecar");
   });
 });

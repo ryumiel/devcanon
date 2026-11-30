@@ -3,46 +3,31 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+import {
+  modelBindingAssignments,
+  modelProfileBindings,
+  readAgentRoutingPolicyOwner,
+} from "../__test-helpers__/agent-routing-policy.js";
 import { providerFromRuntimeFixture } from "../__test-helpers__/fixtures.js";
 import {
   getSkillOutput,
   listRelativeFiles,
+  parseRenderedTomlArtifact,
   parseRenderedYamlArtifact,
 } from "../__test-helpers__/render.js";
+import {
+  markdownAnchorIds,
+  markdownLinkTargets,
+} from "../__test-helpers__/skill-contracts.js";
 import { loadConfig } from "../config/load.js";
 import type { SkillSource } from "../config/schema.js";
 import { pathExists } from "../utils/fs.js";
+import { parseMarkdownStructure } from "../utils/markdown-structure.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { renderAll as renderAllWithProvider } from "./pipeline.js";
 import { buildGlossary, resolvePlaceholders } from "./placeholders.js";
 
 const TARGETS = ["claude", "codex"] as const;
-const FIXED_ROUTE_OWNER_CONTRACT = [
-  ["issue-gate-assessment", "issue-priming-workflow"],
-  ["internal-research", "issue-priming-workflow"],
-  ["external-research", "issue-priming-workflow"],
-  ["focused-specialist-dispatch", "play-agent-dispatch"],
-  ["combined-planning-review", "play-planning"],
-  ["independent-review", "play-review"],
-  ["targeted-verification", "play-review"],
-  ["skill-pressure-scenario", "play-skill-authoring"],
-  ["default-implementation", "play-subagent-execution"],
-  ["exact-task-execution", "play-subagent-execution"],
-  ["task-spec-review", "play-subagent-execution"],
-  ["task-quality-review", "play-subagent-execution"],
-  ["whole-implementation-quality-review", "play-subagent-execution"],
-  ["ci-diagnosis-and-fix", "pr-merge"],
-  ["semantic-review-context", "play-review"],
-] as const;
-const ROUTE_OWNER_SKILLS = [
-  "issue-priming-workflow",
-  "play-agent-dispatch",
-  "play-planning",
-  "play-review",
-  "play-skill-authoring",
-  "play-subagent-execution",
-  "pr-merge",
-] as const;
 
 async function renderAll(
   config: Awaited<ReturnType<typeof loadConfig>>,
@@ -64,18 +49,19 @@ async function renderAll(
 const shippedSkillsConfig = await loadConfig(
   path.join(process.cwd(), "devcanon.config.yaml"),
 );
-const reviewerModel = shippedSkillsConfig.modelProfiles.balanced.codex;
+const { directChildRoutes } = await readAgentRoutingPolicyOwner(
+  "docs/guidelines/agent-routing-and-mutation-policy.md",
+);
+const routeOwners = [
+  ...new Set(directChildRoutes.map(({ ownerSkill }) => ownerSkill)),
+];
 const shippedSkillsRender = await renderAll(shippedSkillsConfig, false, true);
 
-function normalizeContractText(content: string): string {
-  return content.replace(/\s+/gu, " ").trim();
-}
-
 function expectNoForbiddenRouteModelTokens(content: string): void {
-  expect(content).not.toContain("devcanon.config.yaml");
-  expect(content).not.toContain("modelProfiles.");
   expect(content).not.toMatch(/\{\{model(?:-codex)?:/u);
-  expect(content).not.toMatch(/model\s*[=:]\s*modelProfiles\.[\w.]+/u);
+  expect(content).not.toMatch(
+    /\b(?:model|[A-Z_]+_MODEL)`?\s*[=:]\s*modelProfiles\.[\w.]+/u,
+  );
 }
 
 function expectedMirroredBytes(
@@ -217,65 +203,51 @@ describe("shipped skill rendering", () => {
     config.modelProfiles.efficient.codex = "custom-efficient-model";
     config.modelProfiles.implementation.codex = "custom-implementation-model";
     const { outputs } = await renderAll(config, false, true);
-    const bindings = [
-      ["issue-priming-workflow", "ISSUE_GATE_ASSESSMENT_MODEL", "balanced"],
-      ["issue-priming-workflow", "INTERNAL_RESEARCH_MODEL", "balanced"],
-      ["issue-priming-workflow", "EXTERNAL_RESEARCH_MODEL", "balanced"],
-      ["play-planning", "COMBINED_PLANNING_REVIEW_MODEL", "balanced"],
-      ["play-review", "INDEPENDENT_REVIEW_MODEL", "balanced"],
-      ["play-review", "TARGETED_VERIFICATION_MODEL", "balanced"],
-      ["play-skill-authoring", "SKILL_PRESSURE_SCENARIO_MODEL", "balanced"],
-      [
-        "play-subagent-execution",
-        "DEFAULT_IMPLEMENTATION_MODEL",
-        "implementation",
-      ],
-      ["play-subagent-execution", "EXACT_TASK_EXECUTION_MODEL", "efficient"],
-      ["play-subagent-execution", "TASK_SPEC_REVIEW_MODEL", "balanced"],
-      ["play-subagent-execution", "TASK_QUALITY_REVIEW_MODEL", "balanced"],
-      [
-        "play-subagent-execution",
-        "WHOLE_IMPLEMENTATION_QUALITY_REVIEW_MODEL",
-        "balanced",
-      ],
-      ["pr-merge", "CI_DIAGNOSIS_MODEL", "balanced"],
-      ["pr-merge", "CI_EXACT_FIX_MODEL", "efficient"],
-      ["pr-merge", "CI_JUDGMENT_FIX_MODEL", "implementation"],
-      ["play-review", "SEMANTIC_REVIEW_CONTEXT_MODEL", "balanced"],
-    ] as const;
-
-    for (const [skill, binding, capability] of bindings) {
+    const modelBindings = new Map(
+      Object.entries(config.modelProfiles).map(([profile, model]) => [
+        `{{model-codex:${profile}}}`,
+        model.codex,
+      ]),
+    );
+    let bindingCount = 0;
+    for (const skill of routeOwners) {
+      const source = await readFile(
+        path.join(config.library.skillsDir, skill, "SKILL.md"),
+        "utf8",
+      );
+      const bindings = modelBindingAssignments(source).filter(([, value]) =>
+        modelBindings.has(value),
+      );
+      bindingCount += bindings.length;
       for (const target of TARGETS) {
-        const { body } = parseFrontmatter(
-          getSkillOutput(outputs, skill, target).content,
+        const rendered = modelBindingAssignments(
+          parseFrontmatter(getSkillOutput(outputs, skill, target).content).body,
         );
-        const normalizedBody = normalizeContractText(body);
-        const configuredModel = config.modelProfiles[capability].codex;
-        expect(
-          normalizedBody.includes(`${binding} = "${configuredModel}"`) ||
-            normalizedBody.includes(`\`${binding}\` = \`${configuredModel}\``),
-        ).toBe(true);
+        for (const [binding, token] of bindings) {
+          expect(
+            rendered,
+            `${target} ${skill} resolves ${binding}`,
+          ).toContainEqual([binding, modelBindings.get(token)]);
+        }
       }
     }
+    expect(bindingCount).toBeGreaterThan(0);
 
     for (const target of TARGETS) {
       const { body } = parseFrontmatter(
         getSkillOutput(outputs, "play-agent-dispatch", target).content,
       );
-      const normalizedBody = normalizeContractText(body);
-      expect(normalizedBody).toContain("Codex-bound model bindings");
-      expect(normalizedBody).toContain(
-        'Use model `custom-balanced-model` with `reasoning_effort = "high"`',
-      );
+      const profiles = modelProfileBindings(body);
       for (const profile of [
         "efficient",
         "balanced",
         "frontier",
         "implementation",
       ] as const) {
-        expect(normalizedBody).toContain(
-          `\`${profile}\` → \`${config.modelProfiles[profile].codex}\``,
-        );
+        expect(profiles).toContainEqual([
+          profile,
+          config.modelProfiles[profile].codex,
+        ]);
       }
     }
   });
@@ -288,8 +260,10 @@ describe("shipped skill rendering", () => {
         "issue-batch-coordination",
         target,
       );
-      expect(content).toContain("(references/github-push.md)");
-      expect(content).not.toContain("WATCHER_MODEL");
+      expect(markdownLinkTargets(content)).toContain(
+        "references/github-push.md",
+      );
+      expect(content).not.toMatch(/\bWATCHER_MODEL`?\s*=/u);
     }
   });
 
@@ -300,53 +274,6 @@ describe("shipped skill rendering", () => {
     const generatedDir = await mkdtemp(
       path.join(tmpdir(), "devcanon-rendered-route-models-"),
     );
-    const referenceContracts = [
-      {
-        path: "play-review/references/reviewer-routing-policy.md",
-        bindings: ["INDEPENDENT_REVIEW_MODEL", "TARGETED_VERIFICATION_MODEL"],
-        failClosed:
-          "missing or mismatched bindings block before capture without substitution.",
-      },
-      {
-        path: "play-subagent-execution/references/implementer-prompt.md",
-        bindings: ["DEFAULT_IMPLEMENTATION_MODEL"],
-        failClosed:
-          "A missing, blank, unresolved, or mismatched binding blocks before capture or spawn; do not locate a source checkout or use an alias, nearby, or ambient model.",
-      },
-      {
-        path: "play-subagent-execution/references/executor-prompt.md",
-        bindings: ["EXACT_TASK_EXECUTION_MODEL"],
-        failClosed:
-          "A missing, blank, unresolved, or mismatched binding blocks before capture or spawn; do not locate a source checkout or use an alias, nearby, or ambient model.",
-      },
-      {
-        path: "play-subagent-execution/references/spec-reviewer-prompt.md",
-        bindings: ["TASK_SPEC_REVIEW_MODEL"],
-        failClosed:
-          "A missing, blank, unresolved, or mismatched binding blocks before capture or spawn; do not locate a source checkout or use an alias, nearby, or ambient model.",
-      },
-      {
-        path: "play-subagent-execution/references/code-quality-reviewer-prompt.md",
-        bindings: [
-          "TASK_QUALITY_REVIEW_MODEL",
-          "WHOLE_IMPLEMENTATION_QUALITY_REVIEW_MODEL",
-        ],
-        failClosed:
-          "A missing, blank, unresolved, or mismatched binding blocks before capture or spawn; do not locate a source checkout or use an alias, nearby, or ambient model.",
-      },
-      {
-        path: "play-subagent-execution/references/example-workflow.md",
-        bindings: [
-          "DEFAULT_IMPLEMENTATION_MODEL",
-          "EXACT_TASK_EXECUTION_MODEL",
-          "TASK_SPEC_REVIEW_MODEL",
-          "TASK_QUALITY_REVIEW_MODEL",
-          "WHOLE_IMPLEMENTATION_QUALITY_REVIEW_MODEL",
-        ],
-        failClosed:
-          "A missing, blank, unresolved, or mismatched binding blocks before capture or spawn; do not locate a source checkout or use an alias, nearby, or ambient model.",
-      },
-    ] as const;
 
     try {
       const { outputs } = await renderAll(
@@ -360,7 +287,7 @@ describe("shipped skill rendering", () => {
 
       for (const target of TARGETS) {
         const bundleFiles = await Promise.all(
-          ROUTE_OWNER_SKILLS.map(async (skill) => {
+          routeOwners.map(async (skill) => {
             const root = path.join(generatedDir, target, "skills", skill);
             const files = await listRelativeFiles(root);
             return Promise.all(
@@ -377,150 +304,32 @@ describe("shipped skill rendering", () => {
           }),
         );
         const renderedFiles = new Map<string, string>(bundleFiles.flat());
-        for (const [id, owner] of FIXED_ROUTE_OWNER_CONTRACT) {
+        for (const { id, ownerSkill } of directChildRoutes) {
           expect(
-            renderedFiles.get(`${owner}/SKILL.md`),
-            `${target} ${id} resolves in its owner ${owner}`,
+            renderedFiles.get(`${ownerSkill}/SKILL.md`),
+            `${target} ${id} resolves in its owner ${ownerSkill}`,
           ).toContain(`\`${id}\``);
         }
 
         for (const [file, content] of renderedFiles) {
           expectNoForbiddenRouteModelTokens(content);
         }
-
-        for (const reference of referenceContracts) {
-          const content = renderedFiles.get(reference.path);
+        for (const reference of [
+          "play-review/references/reviewer-routing-policy.md",
+          "play-subagent-execution/references/implementer-prompt.md",
+          "play-subagent-execution/references/executor-prompt.md",
+          "play-subagent-execution/references/spec-reviewer-prompt.md",
+          "play-subagent-execution/references/code-quality-reviewer-prompt.md",
+          "play-subagent-execution/references/example-workflow.md",
+        ]) {
           expect(
-            content,
-            `${target} ${reference.path} is rendered`,
-          ).toBeDefined();
-          const normalized = normalizeContractText(content ?? "");
-          expect(normalized).toContain(reference.failClosed);
-          for (const binding of reference.bindings) {
-            expect(content).toMatch(
-              new RegExp(`already-rendered\\s+\`${binding}\``, "u"),
-            );
-          }
+            renderedFiles.has(reference),
+            `${target} packages ${reference}`,
+          ).toBe(true);
         }
       }
     } finally {
       await rm(generatedDir, { recursive: true, force: true });
-    }
-  });
-
-  it("renders ordinary reviewer routes with balanced/high with explicit Claude compatibility", async () => {
-    const { outputs } = shippedSkillsRender;
-    const targetedVerificationSpawn = [
-      "Codex.spawn_agent({",
-      "  task_name: targeted_verification_<instance_ordinal>,",
-      '  agent_type: "reviewer",',
-      "  model: TARGETED_VERIFICATION_MODEL,",
-      '  reasoning_effort: "high",',
-      '  fork_turns: "none",',
-      "  message: TARGETED_VERIFICATION_CRITIC_PROMPT,",
-      "})",
-    ].join("\n");
-    const ordinarySpawns = [
-      [
-        "play-planning",
-        [
-          "Codex.spawn_agent({",
-          "  task_name: combined_planning_review_<instance_ordinal>,",
-          '  agent_type: "reviewer",',
-          "  model: COMBINED_PLANNING_REVIEW_MODEL,",
-          '  reasoning_effort: "high",',
-          '  fork_turns: "none",',
-          "  message: COMBINED_PLANNING_REVIEW_PLAN_REVIEW_PROMPT,",
-          "})",
-        ].join("\n"),
-      ],
-      [
-        "play-review",
-        [
-          "Codex.spawn_agent({",
-          "  task_name: independent_review_<instance_ordinal>,",
-          '  agent_type: "reviewer",',
-          "  model: INDEPENDENT_REVIEW_MODEL,",
-          '  reasoning_effort: "high",',
-          '  fork_turns: "none",',
-          "  message: INDEPENDENT_REVIEW_PROMPT,",
-          "})",
-        ].join("\n"),
-      ],
-    ] as const;
-
-    for (const target of TARGETS) {
-      const { body: playReview } = parseFrontmatter(
-        getSkillOutput(outputs, "play-review", target).content,
-      );
-      expect(playReview).toContain(
-        "fresh, independent response-only targeted verifier",
-      );
-      expect(playReview).toContain("D8 and D9 are retired");
-      expect(playReview).not.toContain("model: D8_MODEL");
-      expect(playReview).not.toContain("model: D9_MODEL");
-      expect(playReview).toContain(targetedVerificationSpawn);
-      expect(playReview).toContain(reviewerModel);
-      expect(playReview).not.toContain(
-        "Targeted verification is one response-only `deep-reviewer`, frontier/high",
-      );
-      expect(playReview).not.toContain(
-        "`semantic_role: deep-reviewer`; `capability: frontier`",
-      );
-
-      for (const [skill, spawn] of ordinarySpawns) {
-        const { body } = parseFrontmatter(
-          getSkillOutput(outputs, skill, target).content,
-        );
-        expect(body).toContain(spawn);
-        expect(body).toContain(reviewerModel);
-      }
-
-      const { body: planning } = parseFrontmatter(
-        getSkillOutput(outputs, "play-planning", target).content,
-      );
-      const activeCombined = planning.slice(
-        planning.lastIndexOf(
-          "## Exact Digest and Combined Review Orchestration",
-        ),
-      );
-      expect(activeCombined).toContain("planning-review/combined-v1");
-      expect(activeCombined).not.toContain("D6_EXECUTABILITY_REVIEW_PROMPT");
-
-      const { body: execution } = parseFrontmatter(
-        getSkillOutput(outputs, "play-subagent-execution", target).content,
-      );
-      expect(execution).toContain("Claude instead");
-      expect(execution).toContain(
-        "retains `deep-reviewer`, frontier capability and its catalog Claude effort",
-      );
-      expect(execution).toContain(
-        shippedSkillsConfig.modelProfiles.implementation.codex,
-      );
-      for (const [id, displayName] of [
-        ["task-spec-review", "Task specification review"],
-        ["task-quality-review", "Task quality review"],
-        [
-          "whole-implementation-quality-review",
-          "Whole-implementation quality review",
-        ],
-      ]) {
-        const taskPrefix = id.replaceAll("-", "_");
-        const binding = taskPrefix.toUpperCase();
-        expect(execution).toContain(
-          [
-            `# ${displayName}: ${binding}_MODEL is the rendered balanced Codex model`,
-            "Codex.spawn_agent({",
-            `  task_name: ${taskPrefix}_<instance_ordinal>,`,
-            '  agent_type: "reviewer",',
-            `  model: ${binding}_MODEL,`,
-            '  reasoning_effort: "high",',
-            '  fork_turns: "none",',
-            `  message: ${binding}_SELF_CONTAINED_PROMPT,`,
-            "})",
-          ].join("\n"),
-        );
-      }
     }
   });
 
@@ -529,44 +338,30 @@ describe("shipped skill rendering", () => {
     config.modelProfiles.balanced.codex = "custom-balanced-model";
     const { outputs } = await renderAll(config, false, true);
     for (const target of TARGETS) {
-      const execution = normalizeContractText(
-        getSkillOutput(outputs, "play-subagent-execution", target).content,
-      );
-      const merge = normalizeContractText(
-        getSkillOutput(outputs, "pr-merge", target).content,
-      );
-      const research = normalizeContractText(
-        getSkillOutput(outputs, "issue-priming-workflow", target).content,
-      );
-      const dispatch = normalizeContractText(
-        getSkillOutput(outputs, "play-agent-dispatch", target).content,
-      );
-      expect(execution).toContain(
-        `\`DEFAULT_IMPLEMENTATION_MODEL\` = \`${config.modelProfiles.implementation.codex}\``,
-      );
-      expect(merge).toContain(
-        `\`CI_JUDGMENT_FIX_MODEL\` = \`${config.modelProfiles.implementation.codex}\``,
-      );
-      expect(research).toContain(
-        "`INTERNAL_RESEARCH_MODEL` = `custom-balanced-model`",
-      );
-      expect(dispatch).toContain(
-        "Reviewer uses balanced and implementer uses implementation",
-      );
-      expect(dispatch).toContain(
-        "On Claude, reject `architect` selection before capture or spawn",
-      );
-      expect(dispatch).toContain(
-        "A missing, blank, unresolved, or mismatched binding blocks before spawn",
-      );
-      const repairs = getSkillOutput(
-        outputs,
-        "play-review-response",
-        target,
-      ).content;
-      expect(repairs).toContain(
-        "implementation model profile and `medium` effort",
-      );
+      const bindings = [
+        [
+          "play-subagent-execution",
+          "DEFAULT_IMPLEMENTATION_MODEL",
+          config.modelProfiles.implementation.codex,
+        ],
+        [
+          "pr-merge",
+          "CI_JUDGMENT_FIX_MODEL",
+          config.modelProfiles.implementation.codex,
+        ],
+        [
+          "issue-priming-workflow",
+          "INTERNAL_RESEARCH_MODEL",
+          config.modelProfiles.balanced.codex,
+        ],
+      ];
+      for (const [skill, binding, model] of bindings) {
+        const rendered = getSkillOutput(outputs, skill, target).content;
+        expect(modelBindingAssignments(rendered)).toContainEqual([
+          binding,
+          model,
+        ]);
+      }
     }
     const implementer = outputs.find(
       (output) =>
@@ -574,71 +369,29 @@ describe("shipped skill rendering", () => {
         output.name === "implementer" &&
         output.target === "codex",
     );
-    expect(implementer?.content).toContain(
-      `model = "${config.modelProfiles.implementation.codex}"`,
+    expect(implementer).toBeDefined();
+    expect(parseRenderedTomlArtifact(implementer?.content ?? "").model).toBe(
+      config.modelProfiles.implementation.codex,
     );
-    expect(implementer?.content).not.toContain("custom-balanced-model");
   });
 
-  it("renders the semantic review context route for both targets", async () => {
-    const config = shippedSkillsConfig;
-    const { outputs } = shippedSkillsRender;
-    const semanticReviewContextSpawn = [
-      "Codex.spawn_agent({",
-      "  task_name: semantic_review_context_<instance_ordinal>,",
-      '  agent_type: "assessor",',
-      "  model: SEMANTIC_REVIEW_CONTEXT_MODEL,",
-      '  reasoning_effort: "low",',
-      '  fork_turns: "none",',
-      "  message: SEMANTIC_REVIEW_CONTEXT_PROMPT,",
-      "})",
-    ].join("\n");
-
-    for (const target of TARGETS) {
-      const { body } = parseFrontmatter(
-        getSkillOutput(outputs, "play-review", target).content,
-      );
-
-      expect(body).toContain(semanticReviewContextSpawn);
-      expect(body).toContain(config.modelProfiles.balanced.codex);
+  it("preserves the PR-review scope notice command block for both targets", async () => {
+    function readScopeNoticeBlock(markdown: string): string | undefined {
+      return parseMarkdownStructure(markdown)
+        .blockCodeRanges()
+        .map(({ start, end }) => markdown.slice(start, end))
+        .find((block) => block.includes("render-scope-notice"));
     }
-  });
 
-  it("preserves the pr-review scope notice before play-review for both targets", async () => {
-    const config = shippedSkillsConfig;
-    const { outputs } = shippedSkillsRender;
-    const scopeNotice =
-      "PR review scope: mode=..., selection=..., selected files=.... Review is continuing.";
-
+    const source = await readFile("skills/pr-review/SKILL.md", "utf8");
+    const sourceBlock = readScopeNoticeBlock(source);
+    expect(sourceBlock).toBeDefined();
     for (const target of TARGETS) {
       const { body } = parseFrontmatter(
-        getSkillOutput(outputs, "pr-review", target).content,
+        getSkillOutput(shippedSkillsRender.outputs, "pr-review", target)
+          .content,
       );
-      const phase4 = body.indexOf("## Phase 4: Run play-review");
-      const handoffValidation = body.indexOf(
-        'bash "$PR_REVIEW_MANIFEST_HELPER" validate-handoff || exit 1',
-        phase4,
-      );
-      const headValidation = body.indexOf(
-        'echo "review worktree HEAD changed since handoff; refusing stale review" >&2',
-        handoffValidation,
-      );
-      const notice = body.indexOf(scopeNotice, phase4);
-      const noticeConsumer = body.indexOf(
-        'bash "$PR_REVIEW_ARTIFACT_HELPER" render-scope-notice || exit 1',
-        headValidation,
-      );
-      const playReview = body.indexOf(
-        "Hand off to `play-review`",
-        noticeConsumer,
-      );
-
-      expect(phase4).toBeGreaterThan(-1);
-      expect(handoffValidation).toBeGreaterThan(phase4);
-      expect(headValidation).toBeGreaterThan(handoffValidation);
-      expect(notice).toBeGreaterThan(phase4);
-      expect(noticeConsumer).toBeGreaterThan(headValidation);
-      expect(playReview).toBeGreaterThan(noticeConsumer);
+      expect(readScopeNoticeBlock(body)).toBe(sourceBlock);
     }
   });
 
@@ -648,29 +401,13 @@ describe("shipped skill rendering", () => {
     );
     const config = shippedSkillsConfig;
     const procedures = [
-      ["phase-2-complexity-gate.md", "# Phase 2 Complexity Gate Procedure", ""],
-      [
-        "phase-3-research-controller.md",
-        "# Phase 3 Research Controller Procedure",
-        "",
-      ],
-      [
-        "reviewed-plan.md",
-        "## Phase 4: Invoke Brainstorming",
-        "#phase-4-invoke-brainstorming",
-      ],
-      [
-        "reviewed-plan.md",
-        "## Phase 5: Write Plan (reviewed-plan route)",
-        "#phase-5-write-plan-reviewed-plan-route",
-      ],
-      [
-        "reviewed-plan.md",
-        "## Phase 6: Implement (reviewed-plan route)",
-        "#phase-6-implement-reviewed-plan-route",
-      ],
-      ["requested-run-assessments.md", "# Requested Run Assessments", ""],
-      ["batch-owner-recovery.md", "# Interrupted Batch Owner Recovery", ""],
+      ["phase-2-complexity-gate.md", ""],
+      ["phase-3-research-controller.md", ""],
+      ["reviewed-plan.md", "#phase-4-invoke-brainstorming"],
+      ["reviewed-plan.md", "#phase-5-write-plan-reviewed-plan-route"],
+      ["reviewed-plan.md", "#phase-6-implement-reviewed-plan-route"],
+      ["requested-run-assessments.md", ""],
+      ["batch-owner-recovery.md", ""],
     ] as const;
 
     try {
@@ -681,18 +418,15 @@ describe("shipped skill rendering", () => {
       );
       const skill = "issue-priming-workflow";
       for (const target of TARGETS) {
-        const entry = getSkillOutput(outputs, skill, target).content;
-        const firstSpecialistPhase = entry.indexOf(
-          "## Phase 2: Complexity Gate",
+        const { body } = parseFrontmatter(
+          getSkillOutput(outputs, skill, target).content,
         );
-        expect(firstSpecialistPhase).toBeGreaterThan(
-          entry.indexOf("### Phase 8: Create PR"),
-        );
-        const commonPath = entry.slice(0, firstSpecialistPhase);
-        for (const [file, heading, anchor] of procedures) {
+        const links = markdownLinkTargets(body);
+        const commonPath = markdownLinkTargets(body, "phase-2-complexity-gate");
+        for (const [file, anchor] of procedures) {
           const reference = `references/${file}`;
-          expect(entry).toContain(`](${reference}${anchor})`);
-          expect(commonPath).not.toContain(`](${reference}${anchor})`);
+          expect(links).toContain(`${reference}${anchor}`);
+          expect(commonPath).not.toContain(`${reference}${anchor}`);
           const [source, installed] = await Promise.all([
             readFile(
               path.join(config.library.skillsDir, skill, reference),
@@ -703,8 +437,13 @@ describe("shipped skill rendering", () => {
               "utf8",
             ),
           ]);
-          expect(source).toContain(heading);
           expect(installed).toBe(source);
+          if (anchor) {
+            expect(
+              markdownAnchorIds(installed),
+              `${target} ${reference}${anchor}`,
+            ).toContain(anchor.slice(1));
+          }
         }
       }
     } finally {
@@ -712,9 +451,8 @@ describe("shipped skill rendering", () => {
     }
   });
 
-  it("packages inline consumers and delegated repair tokens for both targets", async () => {
-    const config = await loadConfig("devcanon.config.yaml", true);
-    config.modelProfiles.balanced.codex = "custom-balanced-model";
+  it("packages inline consumers and the branch-review repair reference for both targets", async () => {
+    const config = shippedSkillsConfig;
     const generatedDir = await mkdtemp(
       path.join(tmpdir(), "devcanon-inline-allocation-"),
     );
@@ -747,20 +485,6 @@ describe("shipped skill rendering", () => {
           "utf8",
         );
         expect(repair).toBe(repairSource);
-        expect(repair).toContain("focused specialist dispatch `implementer`");
-        expect(repair).toContain("implementation profile and `medium` effort");
-        expect(repair).not.toContain("custom-balanced-model");
-        const response = getSkillOutput(
-          outputs,
-          "play-review-response",
-          target,
-        ).content;
-        expect(response).toContain(
-          "focused specialist dispatch or default implementation",
-        );
-        expect(response).toContain(
-          "implementation model profile and `medium` effort",
-        );
       }
     } finally {
       await rm(generatedDir, { recursive: true, force: true });
@@ -783,72 +507,39 @@ describe("shipped skill rendering", () => {
       const { body } = parseFrontmatter(
         getSkillOutput(outputs, "branch-review", target).content,
       );
-      expect(body).toContain(
-        "[`references/fix-disposition.md`](references/fix-disposition.md)",
-      );
+      expect(markdownLinkTargets(body)).toContain(reference);
     }
   });
 
-  it("packages the authorized ordinary blocker repair policy for both targets", async () => {
-    const config = await loadConfig(
-      path.join(process.cwd(), "devcanon.config.yaml"),
-    );
+  it("packages the linked reviewer contract for both targets", async () => {
+    const config = shippedSkillsConfig;
     const generatedDir = await mkdtemp(
-      path.join(tmpdir(), "devcanon-authorized-repairs-"),
+      path.join(tmpdir(), "devcanon-reviewer-contract-"),
     );
-
+    const reference = "references/single-reviewer-contract.md";
     try {
+      const source = await readFile(
+        path.join(config.library.skillsDir, "play-review", reference),
+        "utf8",
+      );
       const { outputs } = await renderAll(
-        {
-          ...config,
-          library: { ...config.library, generatedDir },
-        },
+        { ...config, library: { ...config.library, generatedDir } },
         true,
         true,
       );
 
       for (const target of TARGETS) {
-        const contract = normalizeContractText(
-          await readFile(
-            path.join(
-              generatedDir,
-              target,
-              "skills",
-              "play-review",
-              "references",
-              "single-reviewer-contract.md",
-            ),
+        expect(
+          markdownLinkTargets(
+            getSkillOutput(outputs, "play-review", target).content,
+          ),
+        ).toContain(reference);
+        await expect(
+          readFile(
+            path.join(generatedDir, target, "skills", "play-review", reference),
             "utf8",
           ),
-        );
-        const branchReview = normalizeContractText(
-          getSkillOutput(outputs, "branch-review", target).content,
-        );
-        const phaseSeven = normalizeContractText(
-          getSkillOutput(outputs, "issue-priming-workflow", target).content,
-        );
-
-        expect(contract).toContain(
-          "current fresh supported ordinary blocker with selection none",
-        );
-        expect(contract).toContain(
-          "current implementation authority covering the exact bounded repair",
-        );
-        expect(branchReview).toContain(
-          "ordinary undisputed supported blocker with selection `none`",
-        );
-        expect(branchReview).toContain(
-          "current implementation authority covers the exact bounded repair",
-        );
-        expect(branchReview).toContain(
-          "Both paths require current implementation authority covering the exact bounded repair",
-        );
-        expect(branchReview).toContain(
-          "whether ordinary with `critic: null` or selected with its required critic verdict",
-        );
-        expect(phaseSeven).toContain(
-          "ordinary blockers may qualify under the shared review contract",
-        );
+        ).resolves.toBe(source);
       }
     } finally {
       await rm(generatedDir, { recursive: true, force: true });

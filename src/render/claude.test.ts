@@ -84,7 +84,7 @@ const emptySkills = new Map<string, LoadedSkill>();
 describe("renderClaudeAgent", () => {
   it("renders a sample agent to Claude markdown format (snapshot)", () => {
     const result = renderClaudeAgent(agent, emptySkills, config);
-    expect(result.content).toMatchSnapshot();
+    expect(parseRenderedMarkdownArtifact(result.content)).toMatchSnapshot();
   });
 
   it("starts with YAML frontmatter (no managed header)", () => {
@@ -378,19 +378,25 @@ describe("renderClaudeAgent passthrough", () => {
     expect(warnings).toEqual([]);
   });
 
-  it("sorts unknown fields alphabetically after known fields", () => {
-    const result = renderClaudeAgent(
+  it("renders stable output when unknown field input order changes", () => {
+    const first = renderClaudeAgent(
       withClaude(agent, { zeta: 1, alpha: 2, middle: 3 }),
       emptySkills,
       config,
     );
-    const frontmatter = result.content.split("---")[1];
-    const keys = frontmatter
-      .split("\n")
-      .map((l) => l.match(/^(\w[\w-]*):/)?.[1])
-      .filter((k): k is string => Boolean(k));
-    const passthroughStart = keys.indexOf("model") + 1;
-    expect(keys.slice(passthroughStart)).toEqual(["alpha", "middle", "zeta"]);
+    const reordered = renderClaudeAgent(
+      withClaude(agent, { alpha: 2, middle: 3, zeta: 1 }),
+      emptySkills,
+      config,
+    );
+    expect(first.content).toBe(reordered.content);
+    expect(
+      parseRenderedMarkdownArtifact(first.content).frontmatter,
+    ).toMatchObject({
+      zeta: 1,
+      alpha: 2,
+      middle: 3,
+    });
   });
 
   it("skips inline object value with warning", () => {
