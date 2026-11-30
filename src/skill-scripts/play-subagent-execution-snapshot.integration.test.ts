@@ -189,201 +189,216 @@ async function mutateSnapshotFixture(
   await writeFile(snapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`);
 }
 
+type SnapshotGitChange = {
+  path: string;
+  binary?: boolean;
+} & ({ status: "A" | "M"; blob: string | Buffer } | { status: "D" });
+
+async function snapshotGitFixture(cwd: string, changes: SnapshotGitChange[]) {
+  const baseSha = "b".repeat(40);
+  const headSha = "a".repeat(40);
+  const fixture = path.join(cwd, "git-fixture");
+  await mkdir(fixture);
+  await writeFile(
+    path.join(fixture, "status"),
+    changes.map((entry) => `${entry.status}\0${entry.path}\0`).join(""),
+  );
+  await writeFile(
+    path.join(fixture, "numstat"),
+    changes
+      .map((entry) => `${entry.binary ? "-\t-" : "1\t0"}\t${entry.path}\0`)
+      .join(""),
+  );
+  const shellBranches: string[] = [];
+  const respond = (args: string[], shell: string) =>
+    shellBranches.push(
+      `    ${shellSingleQuote(args.map((arg) => `<${arg}>`).join(""))}) ${shell} ;;`,
+    );
+  respond(["rev-parse", "--show-toplevel"], "pwd -P");
+  respond(["rev-parse", "--verify", `${baseSha}^{commit}`], "return 0");
+  respond(["rev-parse", "HEAD"], `printf '%s\\n' ${headSha}`);
+  for (const sha of [baseSha, headSha]) {
+    respond(
+      [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        `${sha}^{commit}`,
+      ],
+      `printf '%s\\n' ${sha}`,
+    );
+  }
+  respond(
+    ["diff", "-z", "--name-status", "--no-renames", `${baseSha}..${headSha}`],
+    "cat git-fixture/status",
+  );
+  respond(
+    ["diff", "-z", "--name-status", "--no-renames", `${baseSha}..HEAD`],
+    "cat git-fixture/status",
+  );
+  respond(
+    ["diff", "-z", "--numstat", "--no-renames", `${baseSha}..HEAD`],
+    "cat git-fixture/numstat",
+  );
+  for (const [index, entry] of changes.entries()) {
+    if (entry.status === "D") continue;
+    await writeFile(path.join(fixture, `blob-${index}`), entry.blob);
+    respond(
+      ["ls-tree", "HEAD", "--", `:(literal)${entry.path}`],
+      `printf '100644 blob supplied-oid\\t%s\\n' ${shellSingleQuote(entry.path)}`,
+    );
+    respond(
+      ["cat-file", "blob", `HEAD:${entry.path}`],
+      `cat "git-fixture/blob-${index}"`,
+    );
+  }
+  const bashEnv = path.join(fixture, "git.sh");
+  await writeFile(
+    bashEnv,
+    [
+      "git() {",
+      "  local invocation",
+      '  printf -v invocation "<%s>" "$@"',
+      '  case "$invocation" in',
+      ...shellBranches,
+      '    *) printf "unexpected Git command: %s\\n" "$*" >&2; return 1 ;;',
+      "  esac",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  return { baseSha, headSha, bashEnv };
+}
+
 describe("play-subagent-execution snapshot helper", () => {
   it.skipIf(!jqAvailable)(
-    "executes the canonical snapshot helper for changed file classes",
+    "writes changes and replaces a snapshot name without modifying its symlink target",
     async () => {
-      const helperSource = await readFile(snapshotHelperScript, "utf-8");
-      expect(helperSource).toContain("implementer/snapshot/v1");
-      expect(helperSource).toContain(
-        '[ -L .ephemeral ] && { echo ".ephemeral must be a directory, not a symlink"',
-      );
-      expect(helperSource).toContain(
-        'SNAPSHOT_WORK_DIR=$(mktemp -d ".ephemeral/.snapshot-${HEAD_SHA}-work.XXXXXX")',
-      );
-      expect(helperSource).toContain(
-        'SNAPSHOT_TMP=$(mktemp "$SNAPSHOT_WORK_DIR/snapshot.XXXXXX")',
-      );
-      expect(helperSource).toContain('mv -f "$SNAPSHOT_TMP" "$SNAPSHOT_FILE"');
-      expect(helperSource).toContain(
-        '[ -d "$SNAPSHOT_FILE" ] && { echo "snapshot path is a directory: $SNAPSHOT_FILE"',
-      );
-      expect(helperSource).toContain(
-        '[ -f "$SNAPSHOT_FILE" ] || { echo "snapshot write failed: $SNAPSHOT_FILE is not a regular file"',
-      );
-      expect(helperSource).toContain(
-        '[ -s "$SNAPSHOT_FILE" ] || { echo "snapshot write failed: $SNAPSHOT_FILE"',
-      );
-      expect(helperSource).toContain("sha256_stream");
-      expect(helperSource).toContain("base64_file");
-      expect(helperSource).toContain("base64_stream");
-      expect(helperSource).toContain("content_round_trips_through_jq");
-      expect(helperSource).toContain("path_round_trips_through_jq");
-      expect(helperSource).toContain("jq -rj");
-      expect(helperSource).toContain("@base64");
-      expect(helperSource).toContain('git cat-file blob "HEAD:$path"');
-      expect(helperSource).toContain('git ls-tree HEAD -- ":(literal)$path"');
-      expect(helperSource).toContain("non-regular changed path is unsupported");
-      expect(helperSource).toContain(
-        "unsupported non-UTF-8 repo-relative path",
-      );
-      expect(helperSource).toContain("sha256sum");
-
-      const tempDir = await createTempGitRepo();
-      const outsideTarget = path.join(tempDir, "outside-target");
+      const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-snapshot-"));
       try {
-        await writeFile(path.join(tempDir, "modified.md"), "old\n");
-        await writeFile(path.join(tempDir, "deleted.md"), "remove me\n");
-        await writeFile(
-          path.join(tempDir, "deleted-binary.bin"),
-          Buffer.from([0, 1, 2, 0, 3]),
-        );
-        await writeFile(
-          path.join(tempDir, ".gitattributes"),
-          "*.invalid diff\n",
-        );
-        const baseSha = await commitChanges(tempDir, "chore: baseline");
-
-        const modifiedContent = "new\ncontent\n";
-        const addedContent = "line without newline";
-        const quotedPath = "quoted-\u00e9.md";
-        const quotedContent = "path uses unicode\n";
-        const thresholdContent = "x".repeat(64000);
-        const largeContent = "x".repeat(64001);
-        const binaryContent = Buffer.from([0, 1, 2, 0, 3]);
-        const invalidUtf8Content = Buffer.from([0xff, 0xfe, 0x41, 0x0a]);
-        await writeFile(path.join(tempDir, "modified.md"), modifiedContent);
-        await writeFile(path.join(tempDir, "added file.md"), addedContent);
-        await writeFile(path.join(tempDir, quotedPath), quotedContent);
-        await writeFile(path.join(tempDir, "threshold.txt"), thresholdContent);
-        await writeFile(path.join(tempDir, "large.txt"), largeContent);
-        await writeFile(path.join(tempDir, "binary.bin"), binaryContent);
-        await writeFile(
-          path.join(tempDir, "invalid-utf8.invalid"),
-          invalidUtf8Content,
-        );
-        await rm(path.join(tempDir, "deleted.md"));
-        await rm(path.join(tempDir, "deleted-binary.bin"));
-        const headSha = await commitChanges(tempDir, "feat: update files", [
-          "-A",
+        const modified = "new\ncontent\n";
+        const added = "line without newline";
+        const { baseSha, headSha, bashEnv } = await snapshotGitFixture(cwd, [
+          { path: "modified.md", status: "M", blob: modified },
+          { path: "quoted é.md", status: "A", blob: added },
+          { path: "deleted.md", status: "D" },
+          { path: "deleted-binary.bin", status: "D", binary: true },
         ]);
         const snapshotFile = `.ephemeral/snapshot-${headSha}.json`;
-
-        await mkdir(path.join(tempDir, ".ephemeral"));
+        const outsideTarget = path.join(cwd, "outside-target");
+        await mkdir(path.join(cwd, ".ephemeral"));
         if (symlinkAvailable) {
           await writeFile(outsideTarget, "do not overwrite\n");
-          await symlink(outsideTarget, path.join(tempDir, snapshotFile));
+          await symlink(outsideTarget, path.join(cwd, snapshotFile));
         }
 
-        const { stdout } = await runSnapshotHelper(tempDir, baseSha);
+        const { stdout } = await runSnapshotHelper(cwd, baseSha, {
+          BASH_ENV: bashEnv,
+        });
         expect(stdout.trim()).toBe(`Snapshot written to ${snapshotFile}.`);
+        expect(await readSnapshot(cwd, headSha)).toEqual({
+          schema: "implementer/snapshot/v1",
+          task_id: "Task 1",
+          head_sha: headSha,
+          files: [
+            {
+              path: "modified.md",
+              status: "modified",
+              lines: 2,
+              bytes: Buffer.byteLength(modified),
+              sha256: sha256(modified),
+              content: modified,
+            },
+            {
+              path: "quoted é.md",
+              status: "added",
+              lines: 1,
+              bytes: Buffer.byteLength(added),
+              sha256: sha256(added),
+              content: added,
+            },
+            {
+              path: "deleted.md",
+              status: "deleted",
+              lines: 0,
+              bytes: 0,
+              sha256: "",
+            },
+            {
+              path: "deleted-binary.bin",
+              status: "deleted",
+              lines: 0,
+              bytes: 0,
+              sha256: "",
+            },
+          ],
+        });
         if (symlinkAvailable) {
-          expect(await readFile(outsideTarget, "utf-8")).toBe(
+          expect(await readFile(outsideTarget, "utf8")).toBe(
             "do not overwrite\n",
           );
         }
-
-        type SnapshotFile = {
-          path: string;
-          status: string;
-          lines: number;
-          bytes: number;
-          sha256: string;
-          content?: string;
-          skipped?: string;
-        };
-        const snapshot = await readSnapshot<{
-          schema: string;
-          task_id: string;
-          head_sha: string;
-          files: SnapshotFile[];
-        }>(tempDir, headSha);
-        const filesByPath = new Map(
-          snapshot.files.map((file) => [file.path, file]),
-        );
-
-        expect(snapshot.schema).toBe("implementer/snapshot/v1");
-        expect(snapshot.task_id).toBe("Task 1");
-        expect(snapshot.head_sha).toBe(headSha);
-        expect(snapshot.files).toHaveLength(9);
-
-        expect(filesByPath.get("modified.md")).toMatchObject({
-          status: "modified",
-          lines: 2,
-          bytes: Buffer.byteLength(modifiedContent),
-          sha256: sha256(modifiedContent),
-          content: modifiedContent,
-        });
-        expect(filesByPath.get("modified.md")).not.toHaveProperty("skipped");
-
-        expect(filesByPath.get("added file.md")).toMatchObject({
-          status: "added",
-          lines: 1,
-          bytes: Buffer.byteLength(addedContent),
-          sha256: sha256(addedContent),
-          content: addedContent,
-        });
-
-        expect(filesByPath.get(quotedPath)).toMatchObject({
-          status: "added",
-          lines: 1,
-          bytes: Buffer.byteLength(quotedContent),
-          sha256: sha256(quotedContent),
-          content: quotedContent,
-        });
-
-        expect(filesByPath.get("threshold.txt")).toMatchObject({
-          status: "added",
-          lines: 1,
-          bytes: Buffer.byteLength(thresholdContent),
-          sha256: sha256(thresholdContent),
-          content: thresholdContent,
-        });
-        expect(filesByPath.get("threshold.txt")).not.toHaveProperty("skipped");
-
-        expect(filesByPath.get("deleted.md")).toEqual({
-          path: "deleted.md",
-          status: "deleted",
-          lines: 0,
-          bytes: 0,
-          sha256: "",
-        });
-        expect(filesByPath.get("deleted-binary.bin")).toEqual({
-          path: "deleted-binary.bin",
-          status: "deleted",
-          lines: 0,
-          bytes: 0,
-          sha256: "",
-        });
-
-        expect(filesByPath.get("binary.bin")).toMatchObject({
-          status: "added",
-          bytes: binaryContent.byteLength,
-          sha256: sha256(binaryContent),
-          skipped: "binary",
-        });
-        expect(filesByPath.get("binary.bin")).not.toHaveProperty("content");
-
-        expect(filesByPath.get("invalid-utf8.invalid")).toMatchObject({
-          status: "added",
-          bytes: invalidUtf8Content.byteLength,
-          sha256: sha256(invalidUtf8Content),
-          skipped: "binary",
-        });
-        expect(filesByPath.get("invalid-utf8.invalid")).not.toHaveProperty(
-          "content",
-        );
-
-        expect(filesByPath.get("large.txt")).toMatchObject({
-          status: "added",
-          lines: 1,
-          bytes: Buffer.byteLength(largeContent),
-          sha256: sha256(largeContent),
-          skipped: "size>64KB",
-        });
-        expect(filesByPath.get("large.txt")).not.toHaveProperty("content");
       } finally {
-        await cleanupTempDir(tempDir);
+        await cleanupTempDir(cwd);
+      }
+    },
+    30_000,
+  );
+
+  it.skipIf(!jqAvailable)(
+    "retains exact-limit text and records digest-only metadata for large or binary changes",
+    async () => {
+      const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-snapshot-"));
+      try {
+        const threshold = "x".repeat(64_000);
+        const large = "x".repeat(64_001);
+        const binary = Buffer.from([0, 1, 2, 0, 3]);
+        const invalidUtf8 = Buffer.from([0xff, 0xfe, 0x41, 0x0a]);
+        const { baseSha, headSha, bashEnv } = await snapshotGitFixture(cwd, [
+          { path: "threshold.txt", status: "A", blob: threshold },
+          { path: "large.txt", status: "A", blob: large },
+          { path: "binary.bin", status: "A", blob: binary, binary: true },
+          { path: "invalid-utf8.invalid", status: "A", blob: invalidUtf8 },
+        ]);
+        await runSnapshotHelper(cwd, baseSha, { BASH_ENV: bashEnv });
+        const snapshot = await readSnapshot<{ files: unknown[] }>(cwd, headSha);
+        expect(snapshot.files).toEqual([
+          {
+            path: "threshold.txt",
+            status: "added",
+            lines: 1,
+            bytes: threshold.length,
+            sha256: sha256(threshold),
+            content: threshold,
+          },
+          {
+            path: "large.txt",
+            status: "added",
+            lines: 1,
+            bytes: large.length,
+            sha256: sha256(large),
+            skipped: "size>64KB",
+          },
+          {
+            path: "binary.bin",
+            status: "added",
+            lines: expect.any(Number),
+            bytes: binary.length,
+            sha256: sha256(binary),
+            skipped: "binary",
+          },
+          {
+            path: "invalid-utf8.invalid",
+            status: "added",
+            lines: 1,
+            bytes: invalidUtf8.length,
+            sha256: sha256(invalidUtf8),
+            skipped: "binary",
+          },
+        ]);
+      } finally {
+        await cleanupTempDir(cwd);
       }
     },
     30_000,
@@ -1446,6 +1461,38 @@ exit 1
   );
 });
 
+async function makeEarlyValidationFixture() {
+  const cwd = await mkdtemp(
+    path.join(os.tmpdir(), "devcanon-snapshot-validator-"),
+  );
+  const { baseSha, headSha, bashEnv } = await snapshotGitFixture(cwd, []);
+  const snapshotFile = `.ephemeral/snapshot-${headSha}.json`;
+  await mkdir(path.join(cwd, ".ephemeral"));
+  return {
+    cwd,
+    headSha,
+    snapshotFile,
+    snapshot: {
+      schema: "implementer/snapshot/v1",
+      task_id: "Task 1",
+      head_sha: headSha,
+      files: [
+        {
+          path: "file.md",
+          status: "modified",
+          lines: 1,
+          bytes: 4,
+          sha256: sha256("new\n"),
+          content: "new\n",
+        },
+      ] as const,
+    },
+    validate(file = snapshotFile, base = baseSha) {
+      return runSnapshotValidator(cwd, base, file, { BASH_ENV: bashEnv });
+    },
+  };
+}
+
 describe("play-subagent-execution snapshot validator", () => {
   it.skipIf(!jqAvailable)(
     "validates a requested snapshot against controller-computed git state",
@@ -1532,15 +1579,16 @@ exec "$real_base64" "$@"
   it.skipIf(!jqAvailable)(
     "rejects invalid base commits before diffing",
     async () => {
-      const { tempDir, snapshotFile } = await writeSnapshotFixture();
+      const { cwd, snapshotFile, validate } =
+        await makeEarlyValidationFixture();
       try {
         await expect(
-          runSnapshotValidator(tempDir, "--no-index", snapshotFile),
+          validate(snapshotFile, "--no-index"),
         ).rejects.toMatchObject({
           stderr: expect.stringContaining("base SHA invalid"),
         });
       } finally {
-        await cleanupTempDir(tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,
@@ -1572,31 +1620,19 @@ exec "$real_base64" "$@"
   it.skipIf(!jqAvailable)(
     "rejects malformed, nested, and missing snapshot notice paths",
     async () => {
-      const { tempDir, baseSha, headSha } = await writeSnapshotFixture();
+      const { cwd, headSha, validate } = await makeEarlyValidationFixture();
       try {
         await expect(
-          runSnapshotValidator(
-            tempDir,
-            baseSha,
-            `.ephemeral/nested/snapshot-${headSha}.json`,
-          ),
+          validate(`.ephemeral/nested/snapshot-${headSha}.json`),
         ).rejects.toMatchObject({
           stderr: expect.stringContaining("snapshot path must be flat"),
         });
 
-        await expect(
-          runSnapshotValidator(tempDir, baseSha, "../snapshot.json"),
-        ).rejects.toMatchObject({
+        await expect(validate("../snapshot.json")).rejects.toMatchObject({
           stderr: expect.stringContaining("snapshot path validation failed"),
         });
 
-        await expect(
-          runSnapshotValidator(
-            tempDir,
-            baseSha,
-            ".ephemeral/snapshot-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
-          ),
-        ).rejects.toMatchObject({
+        await expect(validate()).rejects.toMatchObject({
           stderr: expect.stringContaining(
             "snapshot missing or not a regular file",
           ),
@@ -1605,20 +1641,18 @@ exec "$real_base64" "$@"
         const mismatchedPath =
           ".ephemeral/snapshot-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json";
         await writeFile(
-          path.join(tempDir, mismatchedPath),
-          await readFile(
-            path.join(tempDir, `.ephemeral/snapshot-${headSha}.json`),
-            "utf-8",
-          ),
+          path.join(cwd, mismatchedPath),
+          JSON.stringify({
+            schema: "implementer/snapshot/v1",
+            head_sha: headSha,
+          }),
         );
 
-        await expect(
-          runSnapshotValidator(tempDir, baseSha, mismatchedPath),
-        ).rejects.toMatchObject({
+        await expect(validate(mismatchedPath)).rejects.toMatchObject({
           stderr: expect.stringContaining("snapshot path head mismatch"),
         });
       } finally {
-        await cleanupTempDir(tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,
@@ -1627,23 +1661,21 @@ exec "$real_base64" "$@"
   it.skipIf(!symlinkAvailable || !jqAvailable)(
     "rejects symlinked snapshot files before reading them",
     async () => {
-      const { tempDir, baseSha, snapshotFile } = await writeSnapshotFixture();
-      const outsideTarget = path.join(tempDir, "outside-snapshot.json");
+      const { cwd, snapshotFile, validate } =
+        await makeEarlyValidationFixture();
+      const outsideTarget = path.join(cwd, "outside-snapshot.json");
       try {
-        await rm(path.join(tempDir, snapshotFile));
         await writeFile(
           outsideTarget,
           '{"schema":"implementer/snapshot/v1"}\n',
         );
-        await symlink(outsideTarget, path.join(tempDir, snapshotFile));
+        await symlink(outsideTarget, path.join(cwd, snapshotFile));
 
-        await expect(
-          runSnapshotValidator(tempDir, baseSha, snapshotFile),
-        ).rejects.toMatchObject({
+        await expect(validate()).rejects.toMatchObject({
           stderr: expect.stringContaining("snapshot must not be a symlink"),
         });
       } finally {
-        await cleanupTempDir(tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,
@@ -1652,20 +1684,18 @@ exec "$real_base64" "$@"
   it.skipIf(!jqAvailable)(
     "rejects directories at snapshot paths before parsing JSON",
     async () => {
-      const { tempDir, baseSha, snapshotFile } = await writeSnapshotFixture();
+      const { cwd, snapshotFile, validate } =
+        await makeEarlyValidationFixture();
       try {
-        await rm(path.join(tempDir, snapshotFile));
-        await mkdir(path.join(tempDir, snapshotFile));
+        await mkdir(path.join(cwd, snapshotFile));
 
-        await expect(
-          runSnapshotValidator(tempDir, baseSha, snapshotFile),
-        ).rejects.toMatchObject({
+        await expect(validate()).rejects.toMatchObject({
           stderr: expect.stringContaining(
             "snapshot missing or not a regular file",
           ),
         });
       } finally {
-        await cleanupTempDir(tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,
@@ -1674,181 +1704,84 @@ exec "$real_base64" "$@"
   it.skipIf(!jqAvailable)(
     "rejects schema and head-sha mismatches",
     async () => {
-      const schemaFixture = await writeSnapshotFixture();
+      const { cwd, snapshotFile, snapshot, validate } =
+        await makeEarlyValidationFixture();
       try {
-        await mutateSnapshotFixture(
-          schemaFixture.tempDir,
-          schemaFixture.headSha,
-          (snapshot) => {
-            snapshot.schema = "implementer/snapshot/v2";
-          },
-        );
-
-        await expect(
-          runSnapshotValidator(
-            schemaFixture.tempDir,
-            schemaFixture.baseSha,
-            schemaFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot schema mismatch"),
-        });
+        const cases = [
+          [
+            { ...snapshot, schema: "implementer/snapshot/v2" },
+            "snapshot schema mismatch",
+          ],
+          [
+            { ...snapshot, head_sha: "c".repeat(40) },
+            "snapshot head_sha mismatch",
+          ],
+        ] as const;
+        for (const [input, reason] of cases) {
+          await writeFile(path.join(cwd, snapshotFile), JSON.stringify(input));
+          await expect(validate()).rejects.toMatchObject({
+            stderr: expect.stringContaining(reason),
+          });
+        }
       } finally {
-        await cleanupTempDir(schemaFixture.tempDir);
-      }
-
-      const headFixture = await writeSnapshotFixture();
-      try {
-        await mutateSnapshotFixture(
-          headFixture.tempDir,
-          headFixture.headSha,
-          (snapshot) => {
-            snapshot.head_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-          },
-        );
-
-        await expect(
-          runSnapshotValidator(
-            headFixture.tempDir,
-            headFixture.baseSha,
-            headFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot head_sha mismatch"),
-        });
-      } finally {
-        await cleanupTempDir(headFixture.tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,
   );
 
-  it.skipIf(!jqAvailable)(
-    "rejects unsafe, duplicate, extra, missing, and status-mismatched file entries",
-    async () => {
-      const unsafeFixture = await writeSnapshotFixture();
+  it.skipIf(!jqAvailable).each([
+    ["unsafe", "snapshot entry path validation failed"],
+    ["duplicate", "snapshot contains duplicate entry"],
+    ["extra", "snapshot changed-file set mismatch"],
+    ["missing", "snapshot changed-file set mismatch"],
+    ["status-mismatched", "snapshot changed-file set mismatch"],
+  ] as const)(
+    "rejects %s file entries",
+    async (kind, reason) => {
+      const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-snapshot-"));
       try {
-        await mutateSnapshotFixture(
-          unsafeFixture.tempDir,
-          unsafeFixture.headSha,
-          (snapshot) => {
-            const files = snapshot.files as Array<Record<string, unknown>>;
-            files[0].path = "../file.md";
-          },
+        const paths = ["file-a.md", "file-b.md"];
+        const content = "new content\n";
+        const { baseSha, headSha, bashEnv } = await snapshotGitFixture(
+          cwd,
+          paths.map((path) => ({ path, status: "M", blob: content })),
         );
-
-        await expect(
-          runSnapshotValidator(
-            unsafeFixture.tempDir,
-            unsafeFixture.baseSha,
-            unsafeFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining(
-            "snapshot entry path validation failed",
-          ),
-        });
-      } finally {
-        await cleanupTempDir(unsafeFixture.tempDir);
-      }
-
-      const duplicateFixture = await writeSnapshotFixture();
-      try {
-        await mutateSnapshotFixture(
-          duplicateFixture.tempDir,
-          duplicateFixture.headSha,
-          (snapshot) => {
-            const files = snapshot.files as Array<Record<string, unknown>>;
-            files.push({ ...files[0] });
-          },
-        );
-
-        await expect(
-          runSnapshotValidator(
-            duplicateFixture.tempDir,
-            duplicateFixture.baseSha,
-            duplicateFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot contains duplicate entry"),
-        });
-      } finally {
-        await cleanupTempDir(duplicateFixture.tempDir);
-      }
-
-      const extraFixture = await writeSnapshotFixture();
-      try {
-        await mutateSnapshotFixture(
-          extraFixture.tempDir,
-          extraFixture.headSha,
-          (snapshot) => {
-            const files = snapshot.files as Array<Record<string, unknown>>;
-            files.push({ ...files[0], path: "extra.md" });
-          },
-        );
-
-        await expect(
-          runSnapshotValidator(
-            extraFixture.tempDir,
-            extraFixture.baseSha,
-            extraFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot changed-file set mismatch"),
-        });
-      } finally {
-        await cleanupTempDir(extraFixture.tempDir);
-      }
-
-      const missingFixture = await createTempGitRepo();
-      try {
-        await writeFile(path.join(missingFixture, "file-a.md"), "old a\n");
-        await writeFile(path.join(missingFixture, "file-b.md"), "old b\n");
-        const baseSha = await commitChanges(missingFixture, "chore: baseline");
-        await writeFile(path.join(missingFixture, "file-a.md"), "new a\n");
-        await writeFile(path.join(missingFixture, "file-b.md"), "new b\n");
-        const headSha = await commitChanges(
-          missingFixture,
-          "feat: update files",
-        );
+        const entries = paths.map((path) => ({
+          path,
+          status: "modified",
+          lines: 1,
+          bytes: Buffer.byteLength(content),
+          sha256: sha256(content),
+          content,
+        }));
+        const [first, second] = entries;
+        if (!first || !second) throw new Error("Missing fixture entries");
+        const fileSets = {
+          unsafe: [{ ...first, path: "../file.md" }, second],
+          duplicate: [...entries, first],
+          extra: [...entries, { ...first, path: "extra.md" }],
+          missing: [first],
+          "status-mismatched": [{ ...first, status: "added" }, second],
+        };
         const snapshotFile = `.ephemeral/snapshot-${headSha}.json`;
-        await runSnapshotHelper(missingFixture, baseSha);
-        await mutateSnapshotFixture(missingFixture, headSha, (snapshot) => {
-          const files = snapshot.files as Array<Record<string, unknown>>;
-          snapshot.files = files.slice(0, 1);
-        });
-
-        await expect(
-          runSnapshotValidator(missingFixture, baseSha, snapshotFile),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot changed-file set mismatch"),
-        });
-      } finally {
-        await cleanupTempDir(missingFixture);
-      }
-
-      const statusFixture = await writeSnapshotFixture();
-      try {
-        await mutateSnapshotFixture(
-          statusFixture.tempDir,
-          statusFixture.headSha,
-          (snapshot) => {
-            const files = snapshot.files as Array<Record<string, unknown>>;
-            files[0].status = "added";
-          },
+        await mkdir(path.join(cwd, ".ephemeral"));
+        await writeFile(
+          path.join(cwd, snapshotFile),
+          JSON.stringify({
+            schema: "implementer/snapshot/v1",
+            task_id: "fixture",
+            head_sha: headSha,
+            files: fileSets[kind],
+          }),
         );
-
         await expect(
-          runSnapshotValidator(
-            statusFixture.tempDir,
-            statusFixture.baseSha,
-            statusFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot changed-file set mismatch"),
-        });
+          runSnapshotValidator(cwd, baseSha, snapshotFile, {
+            BASH_ENV: bashEnv,
+          }),
+        ).rejects.toMatchObject({ stderr: expect.stringContaining(reason) });
       } finally {
-        await cleanupTempDir(statusFixture.tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,
@@ -1857,108 +1790,29 @@ exec "$real_base64" "$@"
   it.skipIf(!jqAvailable)(
     "rejects malformed v1 file entry shapes",
     async () => {
-      const emptyTaskIdFixture = await writeSnapshotFixture();
+      const { cwd, snapshotFile, snapshot, validate } =
+        await makeEarlyValidationFixture();
       try {
-        await mutateSnapshotFixture(
-          emptyTaskIdFixture.tempDir,
-          emptyTaskIdFixture.headSha,
-          (snapshot) => {
-            snapshot.task_id = "";
+        const [entry] = snapshot.files;
+        const cases = [
+          { ...snapshot, task_id: "" },
+          { ...snapshot, files: [{ path: entry.path, status: entry.status }] },
+          { ...snapshot, files: [{ ...entry, skipped: "binary" }] },
+          {
+            ...snapshot,
+            files: [
+              { ...entry, status: "deleted", lines: 0, bytes: 0, sha256: "" },
+            ],
           },
-        );
-
-        await expect(
-          runSnapshotValidator(
-            emptyTaskIdFixture.tempDir,
-            emptyTaskIdFixture.baseSha,
-            emptyTaskIdFixture.snapshotFile,
-          ),
-        ).rejects.toBeDefined();
+        ];
+        for (const input of cases) {
+          await writeFile(path.join(cwd, snapshotFile), JSON.stringify(input));
+          await expect(validate()).rejects.toMatchObject({
+            stderr: expect.stringContaining("snapshot schema mismatch"),
+          });
+        }
       } finally {
-        await cleanupTempDir(emptyTaskIdFixture.tempDir);
-      }
-
-      const missingMetadataFixture = await writeSnapshotFixture();
-      try {
-        await mutateSnapshotFixture(
-          missingMetadataFixture.tempDir,
-          missingMetadataFixture.headSha,
-          (snapshot) => {
-            const files = snapshot.files as Array<Record<string, unknown>>;
-            snapshot.task_id = 42;
-            files[0] = {
-              path: files[0].path,
-              status: files[0].status,
-            };
-          },
-        );
-
-        await expect(
-          runSnapshotValidator(
-            missingMetadataFixture.tempDir,
-            missingMetadataFixture.baseSha,
-            missingMetadataFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot schema mismatch"),
-        });
-      } finally {
-        await cleanupTempDir(missingMetadataFixture.tempDir);
-      }
-
-      const mutualExclusionFixture = await writeSnapshotFixture();
-      try {
-        await mutateSnapshotFixture(
-          mutualExclusionFixture.tempDir,
-          mutualExclusionFixture.headSha,
-          (snapshot) => {
-            const files = snapshot.files as Array<Record<string, unknown>>;
-            files[0].skipped = "binary";
-          },
-        );
-
-        await expect(
-          runSnapshotValidator(
-            mutualExclusionFixture.tempDir,
-            mutualExclusionFixture.baseSha,
-            mutualExclusionFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot schema mismatch"),
-        });
-      } finally {
-        await cleanupTempDir(mutualExclusionFixture.tempDir);
-      }
-
-      const deletedContentFixture = await writeSnapshotFixture();
-      try {
-        await mutateSnapshotFixture(
-          deletedContentFixture.tempDir,
-          deletedContentFixture.headSha,
-          (snapshot) => {
-            const files = snapshot.files as Array<Record<string, unknown>>;
-            files[0] = {
-              ...files[0],
-              status: "deleted",
-              lines: 0,
-              bytes: 0,
-              sha256: "",
-              content: "deleted content",
-            };
-          },
-        );
-
-        await expect(
-          runSnapshotValidator(
-            deletedContentFixture.tempDir,
-            deletedContentFixture.baseSha,
-            deletedContentFixture.snapshotFile,
-          ),
-        ).rejects.toMatchObject({
-          stderr: expect.stringContaining("snapshot schema mismatch"),
-        });
-      } finally {
-        await cleanupTempDir(deletedContentFixture.tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,

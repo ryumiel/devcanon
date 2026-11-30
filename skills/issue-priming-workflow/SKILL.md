@@ -29,7 +29,7 @@ Continue a normalized handoff from `linear-issue-priming` or
 2. Apply [Preparation Selection](#preparation-selection). Settled work uses
    one [Execution Note](#execution-note-guarded-local-context). Apply
    [Delivery Endpoint](#delivery-endpoint) after validated preparation.
-3. For PR delivery, before acceptance, full checks, or independent review, enter
+3. For PR delivery, before acceptance, required checks, or independent review, enter
    [Candidate Closure and Source Freeze](#candidate-closure-and-source-freeze).
    A source fix returns here on the new head.
 4. Pass [independent Phase 7 branch review](#phase-7-branch-review) before
@@ -405,7 +405,7 @@ question leaves the work prepared and grants no authority.
   commands, results, and gaps for the local state checked. Stop before push
   or PR creation.
 - **PR:** Revalidate preparation, implement, and continue through Candidate
-  Closure and Source Freeze, applicable acceptance, full validation,
+  Closure and Source Freeze, applicable acceptance, required validation,
   independent Phase 7 review, and the Phase 8 publication gate.
 
 A selected endpoint does not change `payload.mode`, grant merge authority, or
@@ -466,7 +466,7 @@ PR-delivery gates.
 
 **`--auto` preserves assurance and authority gates.** Preparation Selection
 determines useful initial preparation, never apparent simplicity or green CI.
-Both executable routes retain candidate closure, full checks, independent
+Both executable routes retain candidate closure, required checks, independent
 Phase 7 review and exact publication authority. A durable owner referral from
 brainstorming still takes the Phase 1 "don't implement" cleanup path and stops.
 
@@ -476,7 +476,7 @@ The shared workflow owns one proportional **Candidate Closure and Source
 Freeze** checkpoint between completed implementation (inline note or Phase 6) and
 downstream evidence. It is the only
 PR-delivery route from completed implementation, or any later source mutation,
-to acceptance, full validation, or Phase 7. Local-only checks do not establish
+to acceptance, required validation, or Phase 7. Local-only checks do not establish
 a frozen candidate or publication readiness. It records no artifact, schema,
 registry, cache, helper result, or persistent lifecycle state: the controller
 retains only the exact frozen candidate `HEAD` and readiness disposition.
@@ -497,13 +497,17 @@ missing/changing head fails closed before downstream evidence.
 Only the frozen candidate may enter downstream evidence. Run an
 issue- or repository-required acceptance scenario only when its authority
 requires it; absence of that authority skips the scenario. Then run the
-target repository's full validation command or required command set, resolved
+target repository's required validation command set, resolved
 from applicable repository instructions and corroborated by its build scripts
 and CI. Account for every required command; do not infer a package-manager or
 language default. Missing, unavailable, ambiguous or contradictory guidance
 remains an explicit validation gap: route it to the repository owner before
-dependent review or publication claims. DevCanon's declared full suite remains
-`pnpm run check`. Apply only repository-supported setup and resource options
+dependent review or publication claims. In DevCanon, follow the checkout's
+`docs/guidelines/pr-guideline.md` section **Local Validation Before Publication**.
+The focused documentation path requires confirmed prose or guidance scope,
+affected Markdown and render checks, and verification of changed command
+examples. Use `pnpm run check` for full or ambiguous candidates.
+Apply only repository-supported setup and resource options
 that preserve required check coverage; do not invent concurrency defaults or
 weaken checks to obtain a pass.
 
@@ -549,7 +553,7 @@ semantic notes into downstream reviewer context.
 If the run creates any branch-review-owned fix commit, treat the earlier frozen
 candidate and all downstream evidence as stale. Regenerate risk signals for the
 new `HEAD`, return through Candidate Closure and Source Freeze, rerun applicable
-acceptance and full validation for the new frozen candidate, then use the paired
+acceptance and required validation for the new frozen candidate, then use the paired
 post-fix Branch Review route that the loaded reference defines. Preserve the
 same selected base; invoke it through `--last-reviewed`/`--prior-findings` with
 only the prior run's validated immutable review head and findings artifact as

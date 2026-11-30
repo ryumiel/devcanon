@@ -12,7 +12,7 @@ route executes inline in the issue owner and emits no auto-handoff or planning
 approval. It cannot use executor fallback, direct FULL, mechanical or reduced
 routes. Missing planned provenance stops planned execution rather than becoming
 note eligibility. Both routes share Candidate Closure and Source Freeze,
-full checks and the Phase 7 Final-Review Guarantee below.
+required checks and the Phase 7 Final-Review Guarantee below.
 
 ## Artifact Schema
 
@@ -77,7 +77,7 @@ replaces Phase 7 review.
 ## Phase 7 Final-Review Guarantee
 
 Successful execution returns here for Candidate Closure and Source Freeze, then
-applicable acceptance, full validation, Phase 7, and Phase 8 unless blocked.
+applicable acceptance, required validation, Phase 7, and Phase 8 unless blocked.
 Phase 7 runs `branch-review --fix` on the full branch diff. A
 branch-review-owned fix commit invalidates downstream evidence and returns
 through candidate closure before the paired follow-up review. Phase 8 starts

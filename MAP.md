@@ -67,6 +67,8 @@ Quick navigation index for the DevCanon repository.
 - Where is the CLI command spec? -> [`docs/specs/cli-commands.md`](docs/specs/cli-commands.md)
 - Where is the error handling spec? -> [`docs/specs/error-handling.md`](docs/specs/error-handling.md)
 - Where is the platform/security spec? -> [`docs/specs/platform.md`](docs/specs/platform.md)
+- Where is the contributor testing and validation guide? ->
+  [Testing and Validation Guide](docs/guidelines/testing-and-validation.md)
 - Where is the testing requirements spec? -> [`docs/specs/testing.md`](docs/specs/testing.md)
 
 ---

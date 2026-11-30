@@ -302,7 +302,7 @@ misleading.
 
 Before opening a PR, the author should verify:
 
-- [ ] `pnpm run check` passes locally
+- [ ] The required [local publication checks](pr-guideline.md#local-validation-before-publication) pass
 - [ ] No `Blocking` findings remain in changed files
 - [ ] Architecture, docs, and contract changes stay aligned where the diff
       touches them

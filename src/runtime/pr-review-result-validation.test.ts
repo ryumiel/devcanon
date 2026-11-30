@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
+  appendFile,
   chmod,
   cp,
   mkdir,
@@ -12,8 +13,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { currentReviewEnvelope } from "../__test-helpers__/review-evidence.js";
 import {
   createPrReviewResultValidationContext,
@@ -25,15 +25,145 @@ import {
   validatePrReviewResultCommandAuthorityForReviewBodyRecovery,
 } from "./pr-review-result-validation.js";
 
-const execFileAsync = promisify(execFile);
 const originalCwd = process.cwd();
-const realPriorThreadAdapter = path.join(
-  originalCwd,
-  "skills/pr-review/scripts/prior-thread-artifacts.sh",
-);
+const headSha = "2".repeat(40);
+const baseSha = "b".repeat(40);
+const alternateBaseSha = "c".repeat(40);
 
-afterEach(async () => {
+interface RepositoryFixture {
+  branch: "topic" | "HEAD";
+  helpers?: Pick<Workspace, "prReviewDir" | "playReviewHelper" | "countFile">;
+}
+
+const repositories = new Map<string, RepositoryFixture>();
+const scopeCalls: NodeJS.ProcessEnv[] = [];
+const unexpectedCommands: string[] = [];
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const { promisify } = await import("node:util");
+  return {
+    ...actual,
+    execFile: Object.assign(
+      () => unexpectedCommand("unhandled execFile callback"),
+      {
+        [promisify.custom]: executeFixtureCommand,
+      },
+    ),
+    spawn: streamDirtyDiff,
+  };
+});
+
+function unexpectedCommand(command: unknown): never {
+  const detail = JSON.stringify(command);
+  unexpectedCommands.push(detail);
+  throw new Error(`Unexpected validation fixture command: ${detail}`);
+}
+
+async function executeFixtureCommand(
+  command: string,
+  args: string[],
+  options?: { cwd?: string; env?: NodeJS.ProcessEnv },
+) {
+  const cwd = options?.cwd ?? process.cwd();
+  let stdout = "";
+  if (command === "git") {
+    const [flag, target, ...rest] = args;
+    const root = await realpath(flag === "-C" && target ? target : cwd);
+    const repository = repositories.get(root);
+    if (!repository) unexpectedCommand([command, args]);
+    const operands = flag === "-C" ? rest : args;
+    switch (operands.join(" ")) {
+      case "rev-parse --show-toplevel":
+        stdout = `${root}\n`;
+        break;
+      case "rev-parse HEAD":
+        stdout = `${headSha}\n`;
+        break;
+      case "rev-parse --abbrev-ref HEAD":
+        stdout = `${repository.branch}\n`;
+        break;
+      case `cat-file -e ${headSha}^{commit}`:
+        break;
+      default:
+        unexpectedCommand([command, args]);
+    }
+  } else if (command === "bash") {
+    const fixture = repositories.get(await realpath(cwd))?.helpers;
+    const env = options?.env ?? {};
+    if (!fixture || args.length !== 2) unexpectedCommand([command, args]);
+    const [helper, operation] = args;
+    if (
+      helper === fixture.playReviewHelper &&
+      operation === "validate-findings"
+    ) {
+      expect(env.HEAD_SHA).toBe(headSha);
+      expect(env.FINDINGS_FILE).toMatch(/-findings\.json$/u);
+    } else if (
+      helper ===
+      path.join(fixture.prReviewDir, "scripts", "prior-thread-artifacts.sh")
+    ) {
+      expect(env.HEAD_SHA).toBe(headSha);
+      expect(env.COUNT_FILE).toBe(fixture.countFile);
+      if (operation === "validate-scope-decision") {
+        scopeCalls.push(env);
+        if (env.EXPECT_PRIOR_SCOPE === "1") {
+          expect(env.PRIOR_THREADS_FILE).toBe(env.EXPECTED_PRIOR_THREADS_FILE);
+        }
+        if (env.FAIL_SCOPE === "1") throw new Error("fixture rejected scope");
+        if (env.DRIFT_DURING_SCOPE_FILE) {
+          await writeFile(env.DRIFT_DURING_SCOPE_FILE, "drift\n");
+        }
+        await appendFile(fixture.countFile, "scope\n");
+      } else if (operation === "validate-prior-threads") {
+        expect(env.PRIOR_THREADS_FILE).toMatch(/-prior-threads\.json$/u);
+        await appendFile(fixture.countFile, "prior\n");
+      } else unexpectedCommand([command, args]);
+    } else unexpectedCommand([command, args]);
+  } else unexpectedCommand([command, args]);
+  return { stdout, stderr: "" };
+}
+
+function streamDirtyDiff(
+  command: string,
+  args: string[],
+  options: { cwd: string },
+) {
+  if (
+    command !== "git" ||
+    args.join(" ") !== "diff --no-ext-diff --no-textconv --binary HEAD --"
+  ) {
+    unexpectedCommand([command, args]);
+  }
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    kill: vi.fn(),
+  });
+  void (async () => {
+    const root = await realpath(options.cwd);
+    if (!repositories.has(root)) unexpectedCommand([command, args]);
+    for (const [file, baseline] of [
+      ["README.md", "baseline\n"],
+      [".gitattributes", "*.ts text\n"],
+    ] as const) {
+      const dirty = await readFile(path.join(root, file), "utf8");
+      if (dirty === baseline) continue;
+      const bytes = Buffer.from(dirty);
+      for (let start = 0; start < bytes.length; start += 65536) {
+        child.stdout.emit("data", bytes.subarray(start, start + 65536));
+      }
+    }
+    child.emit("close", 0);
+  })().catch((error: unknown) => child.emit("error", error));
+  return child;
+}
+
+afterEach(() => {
   process.chdir(originalCwd);
+  repositories.clear();
+  scopeCalls.length = 0;
+  expect(unexpectedCommands.splice(0)).toEqual([]);
 });
 
 describe("historical result findings owner", () => {
@@ -180,25 +310,24 @@ describe("PR-review shared handoff validation", () => {
 });
 
 describe("PR-review result validation context", () => {
-  it("accepts a canonical scope/provider fixture through the real adapter", async () => {
+  it("forwards the result-bound inputs to scope authority", async () => {
     const workspace = await makeWorkspace();
     try {
-      await expect(
-        execFileAsync(
-          "bash",
-          [realPriorThreadAdapter, "validate-scope-decision"],
-          {
-            cwd: workspace.root,
-            env: {
-              ...process.env,
-              HEAD_SHA: workspace.headSha,
-              BASE_REF: workspace.baseSha,
-              SCOPE_DECISION_FILE: workspace.scopeFile,
-              PROVIDER_SCOPE_EVIDENCE_FILE: workspace.evidenceFile,
-            },
-          },
-        ),
-      ).resolves.toMatchObject({ stdout: "" });
+      const context = await createPrReviewResultValidationContext({
+        worktreeRoot: workspace.root,
+      });
+      await validatePrReviewResultCommandAuthority(
+        authorityInput(workspace, context),
+      );
+      expect(scopeCalls).toEqual([
+        {
+          COUNT_FILE: workspace.countFile,
+          HEAD_SHA: workspace.headSha,
+          BASE_REF: workspace.baseSha,
+          SCOPE_DECISION_FILE: workspace.scopeFile,
+          PROVIDER_SCOPE_EVIDENCE_FILE: workspace.evidenceFile,
+        },
+      ]);
     } finally {
       await rm(workspace.root, { recursive: true, force: true });
     }
@@ -407,9 +536,9 @@ describe("PR-review result validation context", () => {
   it("uses the detached branch slug when canonical prior state appears", async () => {
     const workspace = await makeWorkspace();
     try {
-      await execFileAsync("git", ["checkout", "--detach", workspace.headSha], {
-        cwd: workspace.root,
-      });
+      const fixture = repositories.get(workspace.root);
+      if (!fixture) throw new Error("missing workspace fixture");
+      fixture.branch = "HEAD";
       const detachedFindings = `.ephemeral/detached-${workspace.headSha}-findings.json`;
       await cp(
         path.join(workspace.root, workspace.findingsFile),
@@ -473,37 +602,6 @@ describe("PR-review result validation context", () => {
     try {
       await configurePriorFollowup(workspace);
       const priorThreadsFile = `.ephemeral/topic-${workspace.headSha}-prior-threads.json`;
-      await expect(
-        execFileAsync(
-          "bash",
-          [realPriorThreadAdapter, "validate-scope-decision"],
-          {
-            cwd: workspace.root,
-            env: {
-              ...process.env,
-              HEAD_SHA: workspace.headSha,
-              BASE_REF: workspace.baseSha,
-              SCOPE_DECISION_FILE: workspace.scopeFile,
-              PROVIDER_SCOPE_EVIDENCE_FILE: workspace.evidenceFile,
-              PRIOR_THREADS_FILE: priorThreadsFile,
-            },
-          },
-        ),
-      ).resolves.toMatchObject({ stdout: "" });
-      await expect(
-        execFileAsync(
-          "bash",
-          [realPriorThreadAdapter, "validate-prior-threads"],
-          {
-            cwd: workspace.root,
-            env: {
-              ...process.env,
-              HEAD_SHA: workspace.headSha,
-              PRIOR_THREADS_FILE: priorThreadsFile,
-            },
-          },
-        ),
-      ).resolves.toMatchObject({ stdout: "" });
       const validationContext = await createPrReviewResultValidationContext({
         worktreeRoot: workspace.root,
       });
@@ -606,8 +704,10 @@ describe("PR-review result validation context", () => {
         "scope\nscope\n",
       );
 
-      await execFileAsync("git", ["clone", workspace.root, cloneRoot]);
-      await execFileAsync("git", ["switch", "topic"], { cwd: cloneRoot });
+      repositories.set(await realpath(cloneRoot), {
+        branch: "topic",
+        helpers: repositories.get(workspace.root)?.helpers,
+      });
       await mkdir(path.join(cloneRoot, ".ephemeral"));
       for (const file of [
         workspace.findingsFile,
@@ -652,35 +752,11 @@ interface Workspace {
 async function makeWorkspace(
   options: { withPriorThreads?: boolean } = {},
 ): Promise<Workspace> {
-  const root = await mkdtemp(
-    path.join(os.tmpdir(), "devcanon-validation-context-"),
+  const root = await realpath(
+    await mkdtemp(path.join(os.tmpdir(), "devcanon-validation-context-")),
   );
-  await execFileAsync("git", ["init", "--initial-branch=main"], { cwd: root });
-  await execFileAsync("git", ["config", "user.name", "Test User"], {
-    cwd: root,
-  });
-  await execFileAsync("git", ["config", "user.email", "test@example.com"], {
-    cwd: root,
-  });
   await writeFile(path.join(root, "README.md"), "baseline\n");
   await writeFile(path.join(root, ".gitattributes"), "*.ts text\n");
-  await execFileAsync("git", ["add", "."], { cwd: root });
-  await execFileAsync("git", ["commit", "-m", "baseline"], { cwd: root });
-  const alternateBaseSha = await git(root, "rev-parse", "HEAD");
-  await execFileAsync("git", ["commit", "--allow-empty", "-m", "base marker"], {
-    cwd: root,
-  });
-  const baseSha = await git(root, "rev-parse", "HEAD");
-  await execFileAsync("git", ["switch", "-c", "topic"], { cwd: root });
-  await writeFile(
-    path.join(root, "reviewed.ts"),
-    "export const reviewed = true;\n",
-  );
-  await execFileAsync("git", ["add", "."], { cwd: root });
-  await execFileAsync("git", ["commit", "-m", "reviewed change"], {
-    cwd: root,
-  });
-  const headSha = await git(root, "rev-parse", "HEAD");
   await mkdir(path.join(root, ".ephemeral"));
 
   const findingsFile = `.ephemeral/topic-${headSha}-findings.json`;
@@ -698,7 +774,7 @@ async function makeWorkspace(
   await writeJson(
     root,
     evidenceFile,
-    await canonicalProviderScopeEvidence(root, baseSha, headSha),
+    canonicalProviderScopeEvidence(baseSha, headSha),
   );
   const evidenceDigest = await sha256File(path.join(root, evidenceFile));
   await writeJson(root, findingsFile, {
@@ -815,31 +891,16 @@ async function makeWorkspace(
   await mkdir(path.join(prReviewDir, "scripts"), { recursive: true });
   await writeExecutable(
     path.join(prReviewDir, "scripts", "prior-thread-artifacts.sh"),
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      'case "$1" in',
-      "  validate-scope-decision)",
-      '    [ "${EXPECT_PRIOR_SCOPE:-}" != "1" ] || [ "${PRIOR_THREADS_FILE:-}" = "${EXPECTED_PRIOR_THREADS_FILE:-}" ]',
-      '    [ "${FAIL_SCOPE:-}" != "1" ] || exit 1',
-      '    [ -z "${DRIFT_DURING_SCOPE_FILE:-}" ] || printf "drift\\n" > "$DRIFT_DURING_SCOPE_FILE"',
-      '    printf "scope\\n" >> "$COUNT_FILE"',
-      "    ;;",
-      '  validate-prior-threads) printf "prior\\n" >> "$COUNT_FILE" ;;',
-      "  *) exit 1 ;;",
-      "esac",
-      "",
-    ].join("\n"),
+    "scope authority fixture\n",
   );
   const playReviewHelper = await writeExecutable(
     path.join(helpers, "play-review.sh"),
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      'test "$1" = validate-findings',
-      "",
-    ].join("\n"),
+    "findings authority fixture\n",
   );
+  repositories.set(root, {
+    branch: "topic",
+    helpers: { prReviewDir, playReviewHelper, countFile },
+  });
   return {
     root,
     baseSha,
@@ -857,19 +918,14 @@ async function makeWorkspace(
   };
 }
 
-async function git(root: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", args, { cwd: root });
-  return stdout.trim();
-}
-
-async function canonicalProviderScopeEvidence(
-  root: string,
+function canonicalProviderScopeEvidence(
   baseSha: string,
   headSha: string,
-): Promise<JsonObject> {
+): JsonObject {
   const range = `${baseSha}..${headSha}`;
-  const patch = await canonicalGitDiff(root, range, ["reviewed.ts"]);
-  const fullDiff = await canonicalGitDiff(root, range);
+  const diffDigest = createHash("sha256")
+    .update("reviewed source diff fixture")
+    .digest("hex");
   const entry = {
     path: "reviewed.ts",
     status: "added",
@@ -877,10 +933,9 @@ async function canonicalProviderScopeEvidence(
     additions: 1,
     deletions: 0,
     changes: 1,
-    patch_sha256: createHash("sha256").update(patch).digest("hex"),
+    patch_sha256: diffDigest,
     patch_available: true,
   };
-  const fullDigest = createHash("sha256").update(fullDiff).digest("hex");
   return {
     schema: "pr-review/provider-scope-evidence/v2",
     provider: "github",
@@ -901,69 +956,9 @@ async function canonicalProviderScopeEvidence(
     },
     provider_files: [entry],
     local_files: [entry],
-    provider_diff_sha256: fullDigest,
-    local_diff_sha256: fullDigest,
+    provider_diff_sha256: diffDigest,
+    local_diff_sha256: diffDigest,
   };
-}
-
-async function canonicalGitDiff(
-  root: string,
-  range: string,
-  pathspecs: readonly string[] = [],
-): Promise<string> {
-  const { stdout } = await execFileAsync(
-    "git",
-    [
-      "-c",
-      "diff.noprefix=false",
-      "-c",
-      "diff.mnemonicPrefix=false",
-      "-c",
-      "diff.srcPrefix=a/",
-      "-c",
-      "diff.dstPrefix=b/",
-      "-c",
-      "diff.relative=false",
-      "-c",
-      "core.abbrev=40",
-      "-c",
-      "diff.abbrev=40",
-      "-c",
-      "diff.context=3",
-      "-c",
-      "diff.interHunkContext=0",
-      "-c",
-      "diff.algorithm=myers",
-      "-c",
-      "diff.renames=true",
-      "-c",
-      "diff.renameLimit=0",
-      "-c",
-      "diff.color=false",
-      "-c",
-      "color.ui=false",
-      "-c",
-      "core.quotePath=true",
-      "-c",
-      "diff.suppressBlankEmpty=false",
-      "-c",
-      "diff.indentHeuristic=false",
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-color",
-      "--src-prefix=a/",
-      "--dst-prefix=b/",
-      "--find-renames",
-      "--diff-algorithm=myers",
-      "--unified=3",
-      "--inter-hunk-context=0",
-      range,
-      ...(pathspecs.length === 0 ? [] : ["--", ...pathspecs]),
-    ],
-    { cwd: root },
-  );
-  return stdout;
 }
 
 function authorityInput(
@@ -1032,11 +1027,7 @@ async function rewriteProviderEvidenceCanonical(
   await writeJson(
     workspace.root,
     workspace.evidenceFile,
-    await canonicalProviderScopeEvidence(
-      workspace.root,
-      baseSha,
-      workspace.headSha,
-    ),
+    canonicalProviderScopeEvidence(baseSha, workspace.headSha),
   );
   const scope = await readJson(workspace.root, workspace.scopeFile);
   const artifacts = scope.artifacts as JsonObject;

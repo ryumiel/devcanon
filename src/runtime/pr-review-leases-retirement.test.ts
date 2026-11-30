@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fsPromises from "node:fs/promises";
 import {
   lstat,
@@ -10,7 +11,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createPrReviewLeaseFixtures,
   relativeLeaseFile,
@@ -21,30 +22,296 @@ import {
   runPrReviewProviderScopeEvidenceCommand,
 } from "./review-artifacts.js";
 
-const { gitInspection } = vi.hoisted(() => ({
-  gitInspection: vi.fn<(args: readonly string[]) => string | undefined>(),
-}));
+const repositories = new Map<string, GitCheckout>();
+const removedWorktrees = new Set<string>();
+const unexpectedGit: string[][] = [];
+const worktreeRemovals: Array<{ primary: string; args: string[] }> = [];
+const originalHead = "1".repeat(40);
+const correctiveHead = "2".repeat(40);
+
+interface GitCheckout {
+  primary: string;
+  worktree: string;
+  head: string;
+  branch: string;
+  registered: boolean;
+  tracked: Set<string>;
+}
+
+async function registerRepository(primary: string) {
+  await mkdir(path.join(primary, ".git", "info"), { recursive: true });
+  repositories.set(primary, {
+    primary,
+    worktree: primary,
+    head: originalHead,
+    branch: "main",
+    registered: true,
+    tracked: new Set(),
+  });
+}
+
+async function registerWorktree(
+  primary: string,
+  worktree: string,
+  head: string,
+  branch: string,
+) {
+  await mkdir(worktree, { recursive: true });
+  await mkdir(
+    path.join(primary, ".git", "worktrees", path.basename(worktree)),
+    {
+      recursive: true,
+    },
+  );
+  removedWorktrees.delete(worktree);
+  repositories.set(worktree, {
+    primary,
+    worktree,
+    registered: true,
+    head,
+    branch,
+    tracked: new Set(),
+  });
+}
+
+async function removeFixtureWorktree(worktree: string) {
+  const checkout = repositories.get(worktree);
+  if (!checkout || checkout.primary === checkout.worktree)
+    throw new Error(`Missing registered worktree fixture: ${worktree}`);
+  await fsPromises.rm(checkout.worktree, { recursive: true });
+  await fsPromises.rm(
+    path.join(
+      checkout.primary,
+      ".git",
+      "worktrees",
+      path.basename(checkout.worktree),
+    ),
+    { recursive: true },
+  );
+  repositories.delete(checkout.worktree);
+  removedWorktrees.add(checkout.worktree);
+}
+
+function unexpectedCommand(args: readonly string[]): never {
+  unexpectedGit.push([...args]);
+  throw new Error(`Unexpected Git fixture command: ${JSON.stringify(args)}`);
+}
+
+async function executeGit(
+  args: readonly string[],
+  cwd = process.cwd(),
+): Promise<string> {
+  if (args[0] === "--no-optional-locks") return executeGit(args.slice(1), cwd);
+  if (args[0] === "-C" && args[1]) return executeGit(args.slice(2), args[1]);
+  const directory = path.normalize(cwd);
+  const checkout = repositories.get(directory);
+  if (
+    !checkout &&
+    removedWorktrees.has(directory) &&
+    args.join(" ") === "rev-parse HEAD"
+  ) {
+    throw Object.assign(new Error("fixture worktree is absent"), { code: 128 });
+  }
+  if (!checkout) return unexpectedCommand(args);
+  const [command, ...operands] = args;
+  const request = operands.join(" ");
+  const commonDir = path.join(checkout.primary, ".git");
+  const gitDir =
+    checkout.worktree === checkout.primary
+      ? commonDir
+      : path.join(commonDir, "worktrees", path.basename(checkout.worktree));
+  switch (command) {
+    case "rev-parse":
+      switch (request) {
+        case "--show-toplevel":
+        case "--path-format=absolute --show-toplevel":
+          return `${checkout.worktree}\n`;
+        case "--path-format=absolute --git-common-dir":
+          return `${commonDir}\n`;
+        case "--path-format=absolute --git-dir":
+          return `${gitDir}\n`;
+        case "--abbrev-ref HEAD":
+          return `${checkout.branch}\n`;
+        case "HEAD":
+          return `${checkout.head}\n`;
+      }
+      break;
+    case "cat-file":
+      if (
+        (operands[0] === "-t" || operands[0] === "-e") &&
+        (operands[1]?.replace(/\^\{commit\}$/u, "") === originalHead ||
+          operands[1]?.replace(/\^\{commit\}$/u, "") === correctiveHead)
+      ) {
+        return operands[0] === "-t" ? "commit\n" : "";
+      }
+      break;
+    case "status":
+      if (request === "--porcelain" || request === "--porcelain --ignored")
+        return "";
+      break;
+    case "symbolic-ref":
+      if (request === "-q HEAD" && checkout.branch === "HEAD") {
+        throw Object.assign(new Error("fixture detached HEAD"), { code: 1 });
+      }
+      break;
+    case "add":
+      if (request === "next.txt") return "";
+      if (operands[0] === "-f" && operands[1]?.startsWith(".ephemeral/")) {
+        checkout.tracked.add(operands[1]);
+        return "";
+      }
+      break;
+    case "commit":
+      if (
+        [
+          "-m next head",
+          "-m corrective commit",
+          "-m fixture tracks scratch",
+        ].includes(request)
+      ) {
+        checkout.head = correctiveHead;
+        return "";
+      }
+      break;
+    case "ls-files": {
+      const target = operands.at(-1) ?? "";
+      const tracked = [...checkout.tracked].some(
+        (entry) => target === entry || target.startsWith(`${entry}/`),
+      );
+      if (operands[0] === "-z" && operands[1] === "--" && operands.length === 3)
+        return tracked ? `${target}\0` : "";
+      if (
+        operands[0] === "--error-unmatch" &&
+        operands[1] === "--" &&
+        operands.length === 3
+      ) {
+        if (tracked) return `${target}\n`;
+        throw Object.assign(new Error("fixture untracked file"), { code: 1 });
+      }
+      break;
+    }
+    case "checkout": {
+      const next = operands.at(-1);
+      if (
+        next === correctiveHead &&
+        (request === `--detach ${next}` ||
+          request === `--no-overwrite-ignore --detach ${next}`)
+      ) {
+        checkout.head = next;
+        checkout.branch = "HEAD";
+        return "";
+      }
+      break;
+    }
+    case "worktree":
+      if (request === "list --porcelain" || request === "list --porcelain -z") {
+        const sep = request.endsWith(" -z") ? "\0" : "\n";
+        return [...repositories.values()]
+          .filter(
+            (entry) => entry.primary === checkout.primary && entry.registered,
+          )
+          .map(
+            (entry) =>
+              `worktree ${entry.worktree}${sep}HEAD ${entry.head}${sep}${entry.branch === "HEAD" ? "detached" : `branch refs/heads/${entry.branch}`}${sep}${sep}`,
+          )
+          .join("");
+      }
+      if (operands[0] === "add") {
+        const [mode, branch, target, ref] = operands.slice(1);
+        const detached = mode === "--detach" && ref === undefined;
+        const worktree = detached ? branch : target;
+        const head = detached ? target : ref;
+        if (
+          worktree &&
+          ((detached && [originalHead, correctiveHead].includes(head ?? "")) ||
+            (mode === "-b" && branch === "review-topic" && head === "HEAD"))
+        ) {
+          await registerWorktree(
+            checkout.primary,
+            worktree,
+            head === "HEAD" ? checkout.head : (head ?? originalHead),
+            detached ? "HEAD" : "review-topic",
+          );
+          return "";
+        }
+      }
+      if (
+        operands[0] === "remove" &&
+        operands[1] === "-f" &&
+        operands.length === 3
+      ) {
+        const target = repositories.get(operands[2] ?? "");
+        if (
+          target?.primary === checkout.worktree &&
+          target.worktree !== checkout.primary
+        ) {
+          worktreeRemovals.push({
+            primary: checkout.primary,
+            args: [...operands],
+          });
+          await removeFixtureWorktree(target.worktree);
+          return "";
+        }
+      }
+      if (
+        operands[0] === "move" &&
+        operands[1] &&
+        operands[2] &&
+        operands.length === 3
+      ) {
+        const moved = repositories.get(operands[1]);
+        if (moved?.primary === checkout.primary) {
+          await fsPromises.rename(operands[1], operands[2]);
+          await fsPromises.rename(
+            path.join(commonDir, "worktrees", path.basename(operands[1])),
+            path.join(commonDir, "worktrees", path.basename(operands[2])),
+          );
+          repositories.delete(operands[1]);
+          moved.worktree = operands[2];
+          repositories.set(operands[2], moved);
+          return "";
+        }
+      }
+      break;
+  }
+  return unexpectedCommand(args);
+}
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  const execFileAsync = promisify(actual.execFile);
-  const execFile = Object.assign(
-    (...invocation: unknown[]) =>
-      Reflect.apply(actual.execFile, undefined, invocation),
-    {
-      [promisify.custom]: (...invocation: unknown[]) => {
-        const [file, args] = invocation;
-        if (file === "git" && Array.isArray(args)) {
-          const stdout = gitInspection(args);
-          if (stdout !== undefined)
-            return Promise.resolve({ stdout, stderr: "" });
-        }
-        return Reflect.apply(execFileAsync, undefined, invocation);
-      },
+  const execFile = Object.assign(actual.execFile.bind(null), {
+    [promisify.custom]: async (
+      file: string,
+      args: string[],
+      options?: { cwd?: string },
+    ) => {
+      if (file === "git")
+        return { stdout: await executeGit(args, options?.cwd), stderr: "" };
+      return promisify(actual.execFile)(file, args, options);
     },
-  );
-  return { ...actual, execFile };
+  });
+  return {
+    ...actual,
+    execFile,
+    spawn: (...invocation: Parameters<typeof actual.spawn>) => {
+      if (invocation[0] === "git")
+        return unexpectedCommand(invocation[1] as string[]);
+      return actual.spawn(...invocation);
+    },
+  };
 });
+
+vi.mock("./git.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./git.js")>()),
+  async runGitStdoutSha256(args: readonly string[]) {
+    if (args.join(" ") !== "diff --no-ext-diff --no-textconv --binary HEAD --")
+      return unexpectedCommand(args);
+    return {
+      stdoutSha256: createHash("sha256").update("").digest("hex"),
+      stderr: "",
+    };
+  },
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -61,10 +328,22 @@ const {
   execFileAsync,
   rm,
   runPrReviewLeasesCommand,
+  discoverPrReviewSession,
+  setLeaseCommandEnv,
+  abortedCommandLease,
+  postedCommandLease,
+  writeApprovedReviewArtifact,
+  writeValidatedPayloadArtifact,
   readLease,
   sha256File,
   makeGatedStatusWorkspace,
   setReadStatusEnv,
+  makeResultAuthorityWorkspace,
+  setHelperAuthorityEnv,
+  writeLeaseCommandState,
+  writeResultArtifact,
+  setAuditFailureEnv,
+  unsetEnv,
   makeTerminalAdvanceRefusalFixture,
   setTerminalAdvanceEnv,
   expectTerminalAdvanceUnchanged,
@@ -74,38 +353,18 @@ const {
   makeIncompleteContinuationFixture,
   makeGuardedScratchCleanupFixture,
   originalCwd,
-} = createPrReviewLeaseFixtures();
-
-afterEach(() => {
-  gitInspection.mockReset();
+} = createPrReviewLeaseFixtures({
+  controlledGit: { register: registerRepository, run: executeGit },
 });
 
-async function controlRetirementGit(
-  primary: string,
-  worktree: string,
-  head: string,
-): Promise<void> {
-  const commonDir = path.join(primary, ".git");
-  const marker = (await readFile(path.join(worktree, ".git"), "utf8")).trim();
-  expect(marker).toMatch(/^gitdir: /u);
-  const gitDir = path.resolve(worktree, marker.slice("gitdir: ".length));
-  const registrations = `worktree ${primary}\0\0worktree ${worktree}\0\0`;
-  const primaryInspections = new Map([
-    ["worktree list --porcelain -z", registrations],
-    ["rev-parse --path-format=absolute --show-toplevel", `${primary}\n`],
-    ["rev-parse --path-format=absolute --git-common-dir", `${commonDir}\n`],
-  ]);
-  const worktreeInspections = new Map([
-    ["rev-parse HEAD", `${head}\n`],
-    ["rev-parse --path-format=absolute --git-common-dir", `${commonDir}\n`],
-    ["rev-parse --path-format=absolute --git-dir", `${gitDir}\n`],
-  ]);
-  gitInspection.mockImplementation(([flag, cwd, ...command]) => {
-    if (flag !== "-C") return undefined;
-    if (cwd === primary) return primaryInspections.get(command.join(" "));
-    if (cwd === worktree) return worktreeInspections.get(command.join(" "));
+beforeEach(() => {
+  onTestFinished(() => {
+    repositories.clear();
+    removedWorktrees.clear();
+    worktreeRemovals.length = 0;
+    expect(unexpectedGit.splice(0)).toEqual([]);
   });
-}
+});
 
 describe("pr-review lease command validation", () => {
   it("retains enrolled preparation failure history through verified successful posting", async () => {
@@ -116,11 +375,6 @@ describe("pr-review lease command validation", () => {
       github: { github_post_attempted: true, github_post_result: "succeeded" },
       preparation_failures: [{ directory: fixture.resource }],
     });
-    await controlRetirementGit(
-      fixture.physicalPrimary,
-      fixture.worktree,
-      fixture.reviewHead,
-    );
     const heldByHistory = await runPrReviewLeasesCommand(["inspect-worktree"]);
     expect(heldByHistory.stdout).toContain(
       "REFUSAL_REASON=preparation-failure-history",
@@ -129,11 +383,6 @@ describe("pr-review lease command validation", () => {
 
   it("retires original-proven enrolled failures after verified successful posting without erasing accepted authority", async () => {
     const fixture = await makeEnrolledRetirementFixture("posted");
-    await controlRetirementGit(
-      fixture.physicalPrimary,
-      fixture.worktree,
-      fixture.reviewHead,
-    );
     const before = await readLease(fixture.physicalPrimary, fixture.leaseFile);
     const acceptedFiles = [
       before.artifacts.handoff_file,
@@ -288,11 +537,6 @@ describe("pr-review lease command validation", () => {
 
   it("retains posted diagnostic history when accepted posting evidence changes", async () => {
     const fixture = await makeEnrolledRetirementFixture("posted");
-    await controlRetirementGit(
-      fixture.physicalPrimary,
-      fixture.worktree,
-      fixture.reviewHead,
-    );
     const leasePath = path.join(fixture.physicalPrimary, fixture.leaseFile);
     const before = await readFile(leasePath, "utf8");
     const approvedFile = JSON.parse(before).artifacts.approved_review_file;
@@ -317,11 +561,6 @@ describe("pr-review lease command validation", () => {
 
   it("reports released current custody and valid lease after interrupted enrolled deletion", async () => {
     const fixture = await makeEnrolledRetirementFixture("aborted");
-    await controlRetirementGit(
-      fixture.physicalPrimary,
-      fixture.worktree,
-      fixture.reviewHead,
-    );
     const leasePath = path.join(fixture.physicalPrimary, fixture.leaseFile);
     const originalBytes = await readFile(leasePath, "utf8");
     const actualRemove = (
@@ -410,13 +649,6 @@ describe("pr-review lease command validation", () => {
           "--detach",
           fixture.newHead,
         ]);
-      await execFileAsync("git", [
-        "-C",
-        fixture.worktree,
-        "ls-files",
-        "--error-unmatch",
-        "README.md",
-      ]);
       await writeFile(
         path.join(fixture.worktree, "README.md"),
         "leave unchanged\n",
@@ -647,17 +879,9 @@ describe("pr-review lease command validation", () => {
         request.publication = { status: "pending", references: [] };
 
       if (dimension === "unregistered") {
-        const parked = `${fixture.worktree}.parked-unregistered`;
-        await fsPromises.rename(fixture.worktree, parked);
-        await execFileAsync("git", [
-          "-C",
-          fixture.primary,
-          "worktree",
-          "prune",
-          "--expire",
-          "now",
-        ]);
-        await fsPromises.rename(parked, fixture.worktree);
+        const checkout = repositories.get(fixture.worktree);
+        if (!checkout) throw new Error("Missing fixture checkout");
+        checkout.registered = false;
       }
       await writeFile(fixture.requestFile, JSON.stringify(request));
       const beforeLease = await readFile(fixture.leasePath);
@@ -1178,11 +1402,6 @@ describe("pr-review lease command validation", () => {
 
   it("retries interrupted retirement using present targets and current custody", async () => {
     const fixture = await makeAttemptRetirementFixture();
-    await controlRetirementGit(
-      fixture.repository.physicalRepository,
-      fixture.worktree,
-      fixture.oldHead,
-    );
     const realRemove = (
       await vi.importActual<typeof fsPromises>("node:fs/promises")
     ).rm;
@@ -1540,4 +1759,643 @@ describe("pr-review lease command validation", () => {
       }
     },
   );
+});
+
+describe("pr-review lease terminal archival", () => {
+  function configureFreshLease(
+    workspace: Awaited<ReturnType<typeof makeGatedStatusWorkspace>>,
+  ) {
+    process.chdir(workspace.physicalPrimary);
+    setLeaseCommandEnv(workspace.physicalPrimary, workspace.physicalWorktree);
+    Object.assign(process.env, {
+      LEASE_FILE: workspace.leaseFile,
+      STATE: "created",
+      BASE_REF: "main",
+      HEAD_REF: "topic",
+      CREATED_AT: "2026-06-11T00:04:00Z",
+      UPDATED_AT: "2026-06-11T00:04:00Z",
+    });
+  }
+
+  it("rejects invalid cleanup chronology before discovery reentry or terminal archive writes", async () => {
+    for (const state of ["posted", "aborted"] as const) {
+      const workspace = await makeGatedStatusWorkspace(
+        `pr-review-${state}-archive-cleanup-chronology-`,
+        true,
+      );
+
+      try {
+        const terminal =
+          state === "posted"
+            ? postedCommandLease({
+                leaseFile: workspace.leaseFile,
+                worktreePath: workspace.physicalWorktree,
+                worktreeDigest: workspace.worktreeDigest,
+                resultFile: workspace.resultFile,
+                resultSha256: workspace.resultSha256,
+                approvedReviewFile: `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`,
+                validatedPayloadFile: `.ephemeral/pr-432-${workspace.reviewHead}-validated-review-payload.json`,
+              })
+            : abortedCommandLease(
+                workspace.leaseFile,
+                workspace.physicalWorktree,
+                workspace.worktreeDigest,
+              );
+        const finishedAt = terminal.terminal.finished_at ?? "";
+        terminal.cleanup = {
+          last_outcome: "removed",
+          last_checked_at: "2026-06-11T00:00:00Z",
+          removed_at: finishedAt,
+        };
+        const terminalBytes = `${JSON.stringify(terminal, null, 2)}\n`;
+        await writeFile(
+          path.join(workspace.primary, workspace.leaseFile),
+          terminalBytes,
+        );
+        const archiveFile = `.ephemeral/pr-432-${workspace.worktreeDigest}-${finishedAt.replace(/[-:Z]/gu, "")}-${state}-archived-lease.json`;
+        const archivePath = path.join(workspace.primary, archiveFile);
+        await writeFile(archivePath, terminalBytes);
+        await removeFixtureWorktree(workspace.physicalWorktree);
+
+        process.chdir(workspace.physicalPrimary);
+        setLeaseCommandEnv(
+          workspace.physicalPrimary,
+          workspace.physicalWorktree,
+        );
+        expect(await discoverPrReviewSession()).toMatchObject({
+          disposition: "invalid",
+          active: [
+            {
+              lease_file: workspace.leaseFile,
+              classification: "invalid",
+            },
+          ],
+        });
+        await expect(
+          readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+        ).resolves.toBe(terminalBytes);
+        await expect(readFile(archivePath, "utf8")).resolves.toBe(
+          terminalBytes,
+        );
+
+        await registerWorktree(
+          workspace.physicalPrimary,
+          workspace.physicalWorktree,
+          workspace.reviewHead,
+          "review-topic",
+        );
+        configureFreshLease(workspace);
+        const write = await runPrReviewLeasesCommand(["write"]);
+        expect(write.exitCode, state).toBe(1);
+        expect(write.stderr, state).toContain(
+          "cleanup.last_checked_at cannot precede terminal.finished_at",
+        );
+        await expect(
+          readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+        ).resolves.toBe(terminalBytes);
+        await expect(readFile(archivePath, "utf8")).resolves.toBe(
+          terminalBytes,
+        );
+      } finally {
+        process.chdir(originalCwd);
+        await rm(workspace.tempRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("retries helper-recorded terminal archival after fresh creation is interrupted", async () => {
+    for (const state of ["posted", "aborted"] as const) {
+      const workspace = await makeGatedStatusWorkspace(
+        `pr-review-${state}-archive-after-cleanup-`,
+        true,
+      );
+
+      try {
+        const prior =
+          state === "posted"
+            ? postedCommandLease({
+                leaseFile: workspace.leaseFile,
+                worktreePath: workspace.physicalWorktree,
+                worktreeDigest: workspace.worktreeDigest,
+                resultFile: workspace.resultFile,
+                resultSha256: workspace.resultSha256,
+                approvedReviewFile: `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`,
+                validatedPayloadFile: `.ephemeral/pr-432-${workspace.reviewHead}-validated-review-payload.json`,
+              })
+            : {
+                ...(await readLease(workspace.primary, workspace.leaseFile)),
+                state: "aborted" as const,
+                updated_at: "2026-06-11T00:03:00Z",
+                terminal: {
+                  finished_at: "2026-06-11T00:03:00Z",
+                  reason: "user-aborted",
+                },
+              };
+        if (state === "posted") {
+          await writeApprovedReviewArtifact(
+            workspace.worktree,
+            prior.artifacts.approved_review_file ?? "",
+            workspace.reviewHead,
+          );
+          await writeValidatedPayloadArtifact(
+            workspace.worktree,
+            workspace.reviewHead,
+          );
+        }
+        await writeFile(
+          path.join(workspace.primary, workspace.leaseFile),
+          `${JSON.stringify(prior, null, 2)}\n`,
+        );
+        const diagnosticsDirectory = path.join(
+          workspace.physicalPrimary,
+          ".ephemeral",
+          `pr-432-controller-diagnostics-${state}-cleanup-run`,
+        );
+        await mkdir(diagnosticsDirectory);
+        const diagnosticsFile = path.join(
+          diagnosticsDirectory,
+          "terminal-report.txt",
+        );
+        const diagnosticBytes = `terminal report before ${state} cleanup\n`;
+        await writeFile(diagnosticsFile, diagnosticBytes);
+        process.chdir(workspace.physicalPrimary);
+        setReadStatusEnv(workspace);
+        const removalCount = worktreeRemovals.length;
+        const cleanup = await runPrReviewLeasesCommand(["cleanup-worktree"]);
+        expect(cleanup.exitCode, cleanup.stderr).toBe(0);
+        expect(cleanup.stdout, state).toContain("OUTCOME=removed");
+        expect(worktreeRemovals.slice(removalCount)).toEqual([
+          {
+            primary: workspace.physicalPrimary,
+            args: ["remove", "-f", workspace.physicalWorktree],
+          },
+        ]);
+        await expect(readFile(diagnosticsFile, "utf8")).resolves.toBe(
+          diagnosticBytes,
+        );
+        const removedLease = await readLease(
+          workspace.primary,
+          workspace.leaseFile,
+        );
+        expect(removedLease.cleanup).toMatchObject({ last_outcome: "removed" });
+        expect(removedLease.cleanup?.removed_at).toMatch(
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u,
+        );
+        const removedAt = removedLease.cleanup?.removed_at;
+        const retry = await runPrReviewLeasesCommand(["cleanup-worktree"]);
+        expect(retry.exitCode, state).toBe(0);
+        expect(retry.stdout, state).toContain("OUTCOME=skipped");
+        expect(worktreeRemovals).toHaveLength(removalCount + 1);
+        const retriedLease = await readLease(
+          workspace.primary,
+          workspace.leaseFile,
+        );
+        expect(retriedLease.cleanup).toMatchObject({
+          last_outcome: "skipped",
+          removed_at: removedAt,
+        });
+        await registerWorktree(
+          workspace.physicalPrimary,
+          workspace.physicalWorktree,
+          workspace.reviewHead,
+          "review-topic",
+        );
+        configureFreshLease(workspace);
+
+        const before = await readFile(
+          path.join(workspace.primary, workspace.leaseFile),
+          "utf8",
+        );
+        const writeSpy = vi
+          .spyOn(artifacts, "writeTextAtomically")
+          .mockRejectedValueOnce(new Error("interrupted fresh lease write"));
+        const interrupted = await runPrReviewLeasesCommand(["write"]).finally(
+          () => writeSpy.mockRestore(),
+        );
+        expect(interrupted.exitCode).toBe(1);
+        expect(interrupted.stderr).toContain("interrupted fresh lease write");
+        await expect(
+          readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+        ).resolves.toBe(before);
+        const interruptedEntries = await readdir(
+          path.join(workspace.primary, ".ephemeral"),
+        );
+        const interruptedArchive = interruptedEntries.find((entry) =>
+          entry.includes(`-${state}-archived-lease.json`),
+        );
+        expect(interruptedArchive).toBeDefined();
+        await expect(
+          readFile(
+            path.join(
+              workspace.primary,
+              ".ephemeral",
+              interruptedArchive ?? "",
+            ),
+            "utf8",
+          ),
+        ).resolves.toBe(before);
+        expect(await discoverPrReviewSession()).toMatchObject({
+          disposition: "create",
+          canonical_worktree_present: true,
+          active: [
+            {
+              lease_file: workspace.leaseFile,
+              state,
+              classification: "reentry",
+              worktree_dirty: false,
+              unmanaged_ephemeral_artifacts: false,
+            },
+          ],
+          resume: null,
+        });
+
+        const archivePath = path.join(
+          workspace.primary,
+          ".ephemeral",
+          interruptedArchive ?? "",
+        );
+        await writeFile(archivePath, '{"collision":true}\n');
+        const collision = await runPrReviewLeasesCommand(["write"]);
+        expect(collision.exitCode, state).toBe(1);
+        expect(collision.stderr, state).toContain("archived lease collision");
+        await expect(
+          readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+        ).resolves.toBe(before);
+        await expect(readFile(archivePath, "utf8")).resolves.toBe(
+          '{"collision":true}\n',
+        );
+        await writeFile(archivePath, before);
+
+        const result = await runPrReviewLeasesCommand(["write"]);
+        expect(result.exitCode, state).toBe(0);
+        const fresh = await readLease(workspace.primary, workspace.leaseFile);
+        expect(fresh).toMatchObject({
+          state: "created",
+          artifacts: {
+            handoff_file: null,
+            result_file: null,
+            approved_review_file: null,
+            validated_payload_file: null,
+          },
+        });
+        expect("cleanup" in fresh).toBe(false);
+        await expect(readFile(archivePath, "utf8")).resolves.toBe(before);
+        await expect(readFile(diagnosticsFile, "utf8")).resolves.toBe(
+          diagnosticBytes,
+        );
+      } finally {
+        process.chdir(originalCwd);
+        await rm(workspace.tempRoot, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("keeps noncanonical helper-recorded removed terminal leases under strict archive validation", async () => {
+    const workspace = await makeGatedStatusWorkspace(
+      "pr-review-noncanonical-archive-after-cleanup-",
+    );
+
+    try {
+      const prior = postedCommandLease({
+        leaseFile: workspace.leaseFile,
+        worktreePath: workspace.physicalWorktree,
+        worktreeDigest: workspace.worktreeDigest,
+        resultFile: workspace.resultFile,
+        resultSha256: workspace.resultSha256,
+        approvedReviewFile: `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`,
+        validatedPayloadFile: `.ephemeral/pr-432-${workspace.reviewHead}-validated-review-payload.json`,
+      });
+      prior.cleanup = {
+        last_outcome: "removed",
+        last_checked_at: "2026-06-11T00:03:00Z",
+        removed_at: "2026-06-11T00:03:00Z",
+      };
+      const leasePath = path.join(workspace.primary, workspace.leaseFile);
+      const priorBytes = `${JSON.stringify(prior, null, 2)}\n`;
+      await writeFile(leasePath, priorBytes);
+      await fsPromises.unlink(
+        path.join(workspace.worktree, workspace.resultFile),
+      );
+      configureFreshLease(workspace);
+
+      const result = await runPrReviewLeasesCommand(["write"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        "result file missing or not a regular file",
+      );
+      await expect(readFile(leasePath, "utf8")).resolves.toBe(priorBytes);
+      expect(
+        await readdir(path.join(workspace.primary, ".ephemeral")),
+      ).not.toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("-posted-archived-lease.json"),
+        ]),
+      );
+    } finally {
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps legacy removed cleanup observations under strict archive validation", async () => {
+    const workspace = await makeGatedStatusWorkspace(
+      "pr-review-legacy-cleanup-authority-",
+    );
+
+    try {
+      const lease = await readLease(workspace.primary, workspace.leaseFile);
+      const legacy = {
+        ...lease,
+        state: "aborted" as const,
+        updated_at: "2026-06-11T00:03:00Z",
+        terminal: {
+          finished_at: "2026-06-11T00:03:00Z",
+          reason: "user-aborted",
+        },
+        cleanup: {
+          last_outcome: "removed" as const,
+          last_checked_at: "2026-06-11T00:03:00Z",
+        },
+      };
+      await writeFile(
+        path.join(workspace.primary, workspace.leaseFile),
+        `${JSON.stringify(legacy, null, 2)}\n`,
+      );
+      const before = await readFile(
+        path.join(workspace.primary, workspace.leaseFile),
+        "utf8",
+      );
+      process.chdir(workspace.physicalPrimary);
+      setReadStatusEnv(workspace);
+      const validation = await runPrReviewLeasesCommand(["validate"]);
+      expect(validation.exitCode, validation.stderr).toBe(0);
+      await expect(
+        readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+      ).resolves.toBe(before);
+      expect(
+        (await readLease(workspace.primary, workspace.leaseFile)).cleanup,
+      ).toEqual(legacy.cleanup);
+      await fsPromises.unlink(
+        path.join(workspace.worktree, workspace.resultFile),
+      );
+      configureFreshLease(workspace);
+
+      const result = await runPrReviewLeasesCommand(["write"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("result file missing");
+      await expect(
+        readFile(path.join(workspace.primary, workspace.leaseFile), "utf8"),
+      ).resolves.toBe(before);
+      const entries = await readdir(path.join(workspace.primary, ".ephemeral"));
+      expect(
+        entries.some((entry) => entry.includes("-archived-lease.json")),
+      ).toBe(false);
+    } finally {
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("pr-review lease status and failure evidence", () => {
+  it("emits the exact status envelope without cleanup fields or lease mutation", async () => {
+    const workspace = await makeGatedStatusWorkspace("pr-review-status-");
+
+    try {
+      process.chdir(workspace.physicalPrimary);
+      setReadStatusEnv(workspace);
+      const before = await readFile(
+        path.join(workspace.primary, workspace.leaseFile),
+        "utf8",
+      );
+      const result = await runPrReviewLeasesCommand(["read-status"]);
+      const after = await readFile(
+        path.join(workspace.primary, workspace.leaseFile),
+        "utf8",
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(after).toBe(before);
+      const status = JSON.parse(result.stdout) as Record<string, unknown>;
+      expect(Object.keys(status)).toEqual([
+        "lease_state",
+        "worktree_path",
+        "worktree_digest",
+        "worktree_exists",
+        "worktree_registered",
+        "worktree_dirty",
+        "identity_match",
+        "result_file",
+        "result_sha256",
+        "result_validated_at",
+        "lease_updated_at",
+        "presentation_status",
+        "presented_at",
+      ]);
+      expect(status).toMatchObject({
+        lease_state: "gated",
+        worktree_path: workspace.physicalWorktree,
+        worktree_digest: workspace.worktreeDigest,
+        worktree_exists: true,
+        worktree_registered: true,
+        identity_match: true,
+        result_file: workspace.resultFile,
+        result_sha256: workspace.resultSha256,
+        result_validated_at: "2026-06-11T00:02:00Z",
+        lease_updated_at: "2026-06-11T00:02:00Z",
+        presentation_status: "preview-current",
+        presented_at: "2026-06-11T00:02:00Z",
+      });
+      expect(typeof status.worktree_dirty).toBe("boolean");
+      for (const forbidden of [
+        "can_remove",
+        "force_remove_allowed",
+        "refusal_reason",
+        "requires_confirmation",
+        "metadata_outcome",
+      ]) {
+        expect(status).not.toHaveProperty(forbidden);
+      }
+    } finally {
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("records post-gated preview-render failure without invalid recovery artifacts", async () => {
+    const {
+      tempRoot,
+      primary,
+      worktree,
+      physicalPrimary,
+      physicalWorktree,
+      reviewHead,
+      prReviewDir,
+      prReviewManifestHelperScript,
+      prReviewLeaseHelperScript,
+      playReviewHelper,
+    } = await makeResultAuthorityWorkspace("pr-review-preview-failure-");
+    const resultFile = `.ephemeral/pr-432-${reviewHead}-result.json`;
+
+    try {
+      process.chdir(physicalPrimary);
+      setLeaseCommandEnv(physicalPrimary, physicalWorktree);
+      setHelperAuthorityEnv({
+        prReviewDir,
+        prReviewManifestHelperScript,
+        prReviewLeaseHelperScript,
+        playReviewHelper,
+      });
+      const pathResult = await runPrReviewLeasesCommand(["derive-path"]);
+      expect(pathResult.exitCode).toBe(0);
+      const leaseFile = pathResult.stdout.trim();
+      process.env.LEASE_FILE = leaseFile;
+      await writeLeaseCommandState({
+        state: "created",
+        updatedAt: "2026-06-11T00:00:00Z",
+      });
+      await writeResultArtifact(
+        worktree,
+        physicalWorktree,
+        resultFile,
+        reviewHead,
+        "preview-current",
+      );
+      process.env.RESULT_FILE = resultFile;
+      await writeLeaseCommandState({
+        state: "reviewed",
+        updatedAt: "2026-06-11T00:01:00Z",
+      });
+      process.env.PRESENTED_AT = "2026-06-11T00:02:00Z";
+      process.env.PRESENTATION_STATUS = "preview-current";
+      await writeLeaseCommandState({
+        state: "gated",
+        updatedAt: "2026-06-11T00:02:00Z",
+      });
+      await rm(path.join(worktree, resultFile), { force: true });
+
+      unsetEnv("RESULT_FILE");
+      unsetEnv("PRESENTED_AT");
+      unsetEnv("PRESENTATION_STATUS");
+      process.env.EXPECTED_STATE = "gated";
+      process.env.FINISHED_AT = "2026-06-11T00:03:00Z";
+      process.env.FAILURE_PHASE = "preview-render";
+      process.env.FAILURE_REASON = "audit summary render failed";
+      process.env.FAILURE_RECOVERABILITY = "recoverable";
+      await writeLeaseCommandState({
+        state: "failed",
+        updatedAt: "2026-06-11T00:03:00Z",
+      });
+
+      const failed = await readLease(primary, leaseFile);
+      expect(failed).toMatchObject({
+        state: "failed",
+        artifacts: {
+          handoff_file: null,
+          result_file: null,
+          approved_review_file: null,
+          validated_payload_file: null,
+        },
+        validation: {
+          result_manifest: { status: null, validated_at: null, sha256: null },
+        },
+        presentation: { presented_at: null, status: null },
+        failure: {
+          phase: "preview-render",
+          reason: "audit summary render failed",
+          recoverability: "recoverable",
+        },
+      });
+      const validateResult = await runPrReviewLeasesCommand(["validate"]);
+      expect(validateResult.exitCode, validateResult.stderr).toBe(0);
+    } finally {
+      process.chdir(originalCwd);
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves valid failed recovery evidence without requiring failure timestamp freshness", async () => {
+    const workspace = await makeGatedStatusWorkspace(
+      "pr-review-repeated-failure-preserve-",
+    );
+    const approvedReviewFile = `.ephemeral/topic-${workspace.reviewHead}-approved-review.json`;
+
+    try {
+      process.chdir(workspace.physicalPrimary);
+      setAuditFailureEnv(workspace, "2026-06-11T00:03:00Z");
+      process.env.FAILURE_PHASE = "github-post";
+      process.env.FAILURE_REASON = "GitHub API rejected review";
+      process.env.GITHUB_POST_ATTEMPTED = "true";
+      process.env.GITHUB_POST_RESULT = "failed";
+      process.env.APPROVED_REVIEW_FILE = approvedReviewFile;
+      await writeApprovedReviewArtifact(
+        workspace.worktree,
+        approvedReviewFile,
+        workspace.reviewHead,
+      );
+
+      let result = await runPrReviewLeasesCommand(["write"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      let failed = await readLease(workspace.primary, workspace.leaseFile);
+      expect(failed.updated_at).toBe("2026-06-11T00:03:00Z");
+      expect(failed.validation.result_manifest.validated_at).toBe(
+        "2026-06-11T00:02:00Z",
+      );
+      expect(failed.artifacts).toMatchObject({
+        result_file: workspace.resultFile,
+        approved_review_file: approvedReviewFile,
+      });
+
+      setLeaseCommandEnv(workspace.physicalPrimary, workspace.physicalWorktree);
+      setHelperAuthorityEnv({
+        prReviewDir: workspace.prReviewDir,
+        prReviewManifestHelperScript: workspace.prReviewManifestHelperScript,
+        prReviewLeaseHelperScript: workspace.prReviewLeaseHelperScript,
+        playReviewHelper: workspace.playReviewHelper,
+      });
+      process.env.LEASE_FILE = workspace.leaseFile;
+      process.env.STATE = "failed";
+      process.env.EXPECTED_STATE = "failed";
+      process.env.BASE_REF = "main";
+      process.env.HEAD_REF = "topic";
+      process.env.UPDATED_AT = "2026-06-11T00:04:00Z";
+      process.env.FINISHED_AT = "2026-06-11T00:04:00Z";
+      process.env.FAILURE_PHASE = "github-post";
+      process.env.FAILURE_REASON = "GitHub API rejected retry";
+      process.env.FAILURE_RECOVERABILITY = "recoverable";
+      process.env.GITHUB_POST_ATTEMPTED = "true";
+      process.env.GITHUB_POST_RESULT = "failed";
+
+      result = await runPrReviewLeasesCommand(["write"]);
+      expect(result.exitCode, result.stderr).toBe(0);
+      failed = await readLease(workspace.primary, workspace.leaseFile);
+      expect(failed).toMatchObject({
+        state: "failed",
+        updated_at: "2026-06-11T00:04:00Z",
+        artifacts: {
+          result_file: workspace.resultFile,
+          approved_review_file: approvedReviewFile,
+        },
+        validation: {
+          result_manifest: {
+            status: "valid",
+            validated_at: "2026-06-11T00:02:00Z",
+            sha256: workspace.resultSha256,
+          },
+        },
+        presentation: {
+          presented_at: "2026-06-11T00:02:00Z",
+          status: "preview-current",
+        },
+        failure: {
+          phase: "github-post",
+          reason: "GitHub API rejected retry",
+          recoverability: "recoverable",
+        },
+      });
+    } finally {
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
 });

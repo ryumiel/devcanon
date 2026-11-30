@@ -59,6 +59,46 @@ Draft status does not waive publication prerequisites. Follow the reusable
 and the creation owner's
 [Option 2 procedure](../../skills/play-branch-finish/SKILL.md#option-2-push-and-create-pr).
 
+### Local Validation Before Publication
+
+Classify the clean, frozen candidate against its verified base. Inspect the
+full path list and diff, including removed or renamed material. Use focused
+documentation validation only when the candidate changes Markdown prose or
+guidance and the diff establishes that every executable contract is preserved.
+Treat ambiguous changes and changes to runtime behavior, configuration, tests,
+or verification policy as full validation. Run `pnpm run check` for those
+candidates and include issue-specific acceptance checks where required.
+
+For a focused documentation candidate, record the classified paths and
+complete these checks.
+
+1. `pnpm run format:markdown:check -- <paths>` and
+   `pnpm run lint:markdown -- <paths>` for the affected Markdown files.
+2. `node scripts/check-doc-links.mjs <paths>` for affected repository-relative
+   links and heading fragments. The checker uses exact path spelling in the
+   committed candidate. Include inbound links when removing, renaming, or
+   moving a target or heading. Verify changed external links against the
+   resources they cite.
+3. Verify the affected rendered Markdown. For installed skill prose,
+   run `pnpm run build:runtime` and `node dist/cli/source.js render`, then compare
+   the affected target output. Use a local preview for repository-only prose.
+4. Check each changed command example against its option, input, output, and
+   exit-status contract using help, a dry run, or a controlled fixture.
+   Record which examples were checked and the results.
+
+For example, Windows relay usage guidance can use this path when the
+examples use existing supported inputs and the relay, runtime, configuration
+and tests are untouched. A skill that changes the commands agents execute, a
+test fixture change, or an edit to these validation rules requires full local
+validation. Aim for about one minute of focused checks with dependencies
+installed. Bind results and elapsed time to the frozen candidate. Independent
+prepublication review is required for both paths.
+
+[Hosted CI](../specs/testing.md#required-validation-budget) classifies paths
+conservatively and can require the runtime matrix for a candidate that qualified
+for focused local checks. See the [Testing and Validation Guide](testing-and-validation.md)
+for command examples and evidence to retain.
+
 ### Reviewer / Assignee Expectations
 
 - Assign yourself when you are actively responsible for carrying the PR through

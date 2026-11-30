@@ -52,10 +52,11 @@ corrected-source rule, static, and relevant existing behavioral proof after the
 edit. For a documentation correction, check truthful source consistency and
 applicable documentation rules without inventing a runtime failure. For a
 selected control-flow or executable necessary-completion correction,
-the pass-after proof must succeed before full validation and commit. Run
-`pnpm run check` for TypeScript repositories (or the repository-defined
-equivalent elsewhere), and commit it. A failed required proof or validation
-halts without a commit. After a commit, validate and independently review the
+the pass-after proof must succeed before the required validation and commit.
+Run the target repository's required validation for the changed candidate. In
+DevCanon, follow **Local Validation Before Publication** in the checkout's
+`docs/guidelines/pr-guideline.md`. Commit after the required proof and
+validation pass. After a commit, validate and independently review the
 changed candidate before selecting another fix unit. Resolution requires new
 review evidence; do not subtract claims from the old-head artifact to approve
 new source. Apply the owning workflow’s same-defect-family reassessment bound.

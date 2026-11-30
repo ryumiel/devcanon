@@ -207,7 +207,8 @@ the complete allocation and admissibility rule. During review or gardening:
   exists).
 - Requirement references added: prefer stable requirement IDs, scenario IDs,
   headings, or named anchors over line-number references.
-- Validation needed: run `pnpm run check` (format + lint + test).
+- Validation needed: follow the [local publication checks](pr-guideline.md#local-validation-before-publication)
+  for the candidate.
 
 ## Gardening Review Checklist
 

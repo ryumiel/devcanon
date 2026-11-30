@@ -1,5 +1,5 @@
-import { ChildProcess } from "node:child_process";
-import { once } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import { realpath as realpathCallback } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import {
@@ -15,14 +15,76 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const lifecyclePreflight = vi.hoisted(() => ({
   controllerCwd: "",
   elapsed: false,
 }));
+
+type ClosedChild = (
+  args: readonly string[],
+  env?: NodeJS.ProcessEnv,
+) => readonly string[];
+let closedChild: ClosedChild | undefined;
+let createChild: (() => ReturnType<typeof makeChild>) | undefined;
+let observeRealChild: ((child: ChildProcess) => void) | undefined;
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn: (...invocation: Parameters<typeof actual.spawn>) => {
+      if (createChild) {
+        const fixture = createChild();
+        fixture.start();
+        return fixture.child;
+      }
+      if (!closedChild) {
+        const child = actual.spawn(...invocation);
+        observeRealChild?.(child);
+        return child;
+      }
+      const [, args, options] = invocation;
+      if (!Array.isArray(args))
+        throw new Error("expected explicit child arguments");
+      const fixture = makeChild(closedChild(args, options?.env));
+      fixture.start();
+      return fixture.child;
+    },
+  };
+});
+
+function makeChild(chunks: readonly string[] = [], closeOnStart = true) {
+  const stdout = new EventEmitter();
+  const stderr = new EventEmitter();
+  const control = Object.assign(new EventEmitter(), {
+    writable: true,
+    write: vi.fn(() => true),
+  });
+  const child = Object.assign(new EventEmitter(), {
+    stdout,
+    stderr,
+    stdio: [null, stdout, stderr, control],
+    kill: vi.fn<() => boolean>(),
+  });
+  function close() {
+    child.emit("exit", 0, null);
+    stdout.emit("end");
+    stderr.emit("end");
+    control.emit("end");
+    child.emit("close", 0, null);
+  }
+  function start() {
+    queueMicrotask(() => {
+      child.emit("spawn");
+      for (const chunk of chunks) stdout.emit("data", Buffer.from(chunk));
+      if (closeOnStart) close();
+    });
+  }
+  return { child, close, control, start };
+}
 
 const realpathNative = promisify(realpathCallback.native);
 
@@ -76,10 +138,46 @@ async function lifecycle(
   });
 }
 
-function errorCode(error: unknown): unknown {
-  return typeof error === "object" && error !== null && "code" in error
-    ? error.code
-    : undefined;
+async function withClosedChild<T>(
+  child: ClosedChild,
+  operation: () => Promise<T>,
+) {
+  closedChild = child;
+  try {
+    return await operation();
+  } finally {
+    closedChild = undefined;
+  }
+}
+
+function completedLifecycle(
+  root: PrReviewProcessGeneratedRoot,
+  chunks: readonly string[] = [],
+  options?: Parameters<typeof lifecycle>[2],
+) {
+  return withClosedChild(
+    () => chunks,
+    () => lifecycle(root, "process.exit(0);", options),
+  );
+}
+
+async function withRunningChild<T>(
+  operation: (
+    root: PrReviewProcessGeneratedRoot,
+    fixture: ReturnType<typeof makeChild>,
+    setTime: (time: number) => void,
+  ) => Promise<T>,
+) {
+  const root = await generatedRoot();
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
+  const fixture = makeChild([], false);
+  createChild = () => fixture;
+  try {
+    return await operation(root, fixture, (time) => now.mockReturnValue(time));
+  } finally {
+    createChild = undefined;
+    now.mockRestore();
+  }
 }
 
 afterEach(async () => {
@@ -119,7 +217,6 @@ describe("pr-review process lifecycle", () => {
 
   it("records cooperative cancellation acknowledgement", async () => {
     const root = await generatedRoot();
-    const ready = path.join(root.path, "cooperative-ready");
     const source = [
       'const fs = require("node:fs");',
       "const read = fs.createReadStream(null, { fd: 3 });",
@@ -128,79 +225,87 @@ describe("pr-review process lifecycle", () => {
       "  const frame = Buffer.alloc(body.length + 4); frame.writeUInt32BE(body.length); body.copy(frame, 4);",
       "  fs.writeSync(3, frame); process.exit(0);",
       "});",
-      `fs.writeFileSync(${JSON.stringify(ready)}, "ready");`,
+      'process.stdout.write("ready");',
       "setInterval(() => {}, 1000);",
     ].join("\n");
-    // Observe listener readiness: process startup is not part of the cancellation assertion.
-    const processLifecycle = await lifecycle(root, source, {
-      deadlineMs: 4000,
-    });
-    let readyObserved = false;
-    let result: Awaited<ReturnType<typeof processLifecycle.finish>>;
-    try {
-      const readyDeadline = performance.now() + 2000;
-      while (performance.now() < readyDeadline) {
-        try {
-          await access(ready);
-          readyObserved = true;
-          break;
-        } catch (err) {
-          if (errorCode(err) !== "ENOENT") throw err;
-        }
-        await delay(10);
+    let ready: Promise<unknown[]> | undefined;
+    let closed: Promise<unknown[]> | undefined;
+    let actualChild: ChildProcess | undefined;
+    observeRealChild = (child) => {
+      actualChild = child;
+      if (child.stdout) {
+        ready = once(child.stdout, "data", {
+          signal: AbortSignal.timeout(2000),
+        });
+        void ready.catch(() => {});
       }
-    } finally {
-      result = await processLifecycle.finish({
+      closed = once(child, "close");
+      void closed.catch(() => {});
+    };
+
+    try {
+      const processLifecycle = await lifecycle(root, source, {
+        deadlineMs: 4000,
+      });
+      const [readyMessage] = (await ready) ?? [];
+      expect(String(readyMessage)).toBe("ready");
+      const result = await processLifecycle.finish({
         cancel: true,
         cooperativeGraceMs: 1000,
       });
+      expect(result.cooperative.descendantsAcknowledged).toBe(true);
+      expect(result.cleanup.forceTermination).toBe("not-needed");
+    } finally {
+      observeRealChild = undefined;
+      if (actualChild?.exitCode === null && actualChild.signalCode === null) {
+        actualChild.kill();
+      }
+      await closed;
     }
-    expect(readyObserved).toBe(true);
-
-    expect(result.cooperative.descendantsAcknowledged).toBe(true);
-    expect(result.cleanup.forceTermination).toBe("not-needed");
   });
 
   it("attempts root termination after the shared deadline phase", async () => {
-    const root = await generatedRoot();
-    const processLifecycle = await lifecycle(
-      root,
-      "setInterval(() => {}, 1000);",
-      { deadlineMs: 100 },
-    );
-
-    const result = await processLifecycle.finish({
-      cancel: true,
-      cooperativeGraceMs: 1,
+    await withRunningChild(async (root, fixture) => {
+      fixture.child.kill.mockImplementation(() => {
+        fixture.close();
+        return true;
+      });
+      const processLifecycle = await lifecycle(root, "fixture", {
+        deadlineMs: 100,
+      });
+      const pending = processLifecycle.finish({
+        cancel: true,
+        cooperativeGraceMs: 0,
+      });
+      expect(fixture.control.write).toHaveBeenCalledOnce();
+      expect(fixture.child.kill).not.toHaveBeenCalled();
+      const result = await pending;
+      expect(fixture.child.kill).toHaveBeenCalledOnce();
+      expect(result.cleanup.forceTermination).toBe("attempted");
+      expect(result.rootProcess.closeObserved).toBe(true);
     });
-
-    expect(result.cleanup.forceTermination).toBe("attempted");
-    expect(result.rootProcess.closeObserved).toBe(true);
   });
 
   it("reports an incomplete root observation without claiming descendant absence", async () => {
-    const root = await generatedRoot();
-    const source = [
-      'process.chdir(require("node:os").tmpdir());',
-      'process.on("SIGTERM", () => {});',
-      "setTimeout(() => process.exit(0), 150);",
-    ].join("\n");
-    const processLifecycle = await lifecycle(root, source, { deadlineMs: 40 });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await withRunningChild(async (root, fixture, setTime) => {
+      const processLifecycle = await lifecycle(root, "fixture", {
+        deadlineMs: 40,
+      });
+      setTime(41);
+      const result = await processLifecycle.finish({
+        cancel: true,
+        cooperativeGraceMs: 1,
+      });
+      const frozenReceipt = JSON.stringify(result);
 
-    const result = await processLifecycle.finish({
-      cancel: true,
-      cooperativeGraceMs: 1,
+      expect(fixture.control.write).not.toHaveBeenCalled();
+      expect(fixture.child.kill).not.toHaveBeenCalled();
+      expect(result.rootProcess.closeObserved).toBe(false);
+      expect(result.cooperative.descendantsAcknowledged).toBe("unknown");
+      expect(result).not.toHaveProperty("descendantsAbsent");
+      fixture.close();
+      expect(JSON.stringify(result)).toBe(frozenReceipt);
     });
-    const frozenReceipt = JSON.stringify(result);
-
-    expect(result.rootProcess.closeObserved).toBe(false);
-    expect(result.cooperative.descendantsAcknowledged).toBe("unknown");
-    expect(result).not.toHaveProperty("descendantsAbsent");
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    expect(JSON.stringify(result)).toBe(frozenReceipt);
-    expect(result.rootProcess.closeObserved).toBe(false);
-    expect(result.cooperative.descendantsAcknowledged).toBe("unknown");
     const observationGate = new PrReviewProcessObservationGate();
     let observation = "deadline-phase";
     observationGate.observe(() => {
@@ -216,19 +321,20 @@ describe("pr-review process lifecycle", () => {
 
   it("caps and redacts incremental output overflow evidence", async () => {
     const exactRoot = await generatedRoot();
-    const exactLifecycle = await lifecycle(
+    const exactLifecycle = await completedLifecycle(
       exactRoot,
-      'process.stdout.write("x".repeat(32));',
-      { outputLimitBytes: 32 },
+      ["x".repeat(32)],
+      {
+        outputLimitBytes: 32,
+      },
     );
-    const exact = await exactLifecycle.finish();
     const root = await generatedRoot();
-    const processLifecycle = await lifecycle(
+    const processLifecycle = await completedLifecycle(
       root,
-      'process.stdout.write("TOP_SECRET" + "x".repeat(300));',
+      ["TOP_SECRET", "x".repeat(300)],
       { outputLimitBytes: 32, redact: ["TOP_SECRET"] },
     );
-
+    const exact = await exactLifecycle.finish();
     const result = await processLifecycle.finish();
 
     expect(result.output.stdout).toMatchObject({
@@ -245,10 +351,13 @@ describe("pr-review process lifecycle", () => {
 
   it("redacts across chunks before the retained-byte boundary", async () => {
     const root = await generatedRoot();
-    const processLifecycle = await lifecycle(
+    const processLifecycle = await completedLifecycle(
       root,
-      'process.stdout.write("TOP_"); setTimeout(() => process.stdout.write("SECRET"), 1);',
-      { outputLimitBytes: 4, redact: ["TOP_SECRET"] },
+      ["TOP_", "SECRET"],
+      {
+        outputLimitBytes: 4,
+        redact: ["TOP_SECRET"],
+      },
     );
 
     const result = await processLifecycle.finish();
@@ -259,16 +368,20 @@ describe("pr-review process lifecycle", () => {
       Buffer.byteLength(result.output.stdout.text, "utf8"),
     ).toBeLessThanOrEqual(4);
     const completeRoot = await generatedRoot();
-    const completeLifecycle = await lifecycle(
+    const completeLifecycle = await completedLifecycle(
       completeRoot,
-      'process.stdout.write("TOKEN"); setTimeout(() => process.stdout.write("-LONG"), 1);',
-      { redact: ["TOKEN", "TOKEN-LONG"] },
+      ["TOKEN", "-LONG"],
+      {
+        redact: ["TOKEN", "TOKEN-LONG"],
+      },
     );
     const incompleteRoot = await generatedRoot();
-    const incompleteLifecycle = await lifecycle(
+    const incompleteLifecycle = await completedLifecycle(
       incompleteRoot,
-      'process.stdout.write("TOKEN-");',
-      { redact: ["TOKEN-LONG"] },
+      ["TOKEN-"],
+      {
+        redact: ["TOKEN-LONG"],
+      },
     );
 
     const complete = await completeLifecycle.finish();
@@ -280,21 +393,32 @@ describe("pr-review process lifecycle", () => {
 
   it("uses a synchronous request snapshot after launch begins", async () => {
     const root = await generatedRoot();
-    const args = ["-e", 'process.stdout.write("original");'];
+    const args = ["inspect", "original"];
     const redact = ["original"];
-    const launched = launchPrReviewProcessLifecycle({
-      executable: process.execPath,
-      args,
-      cwd: root.path,
-      generatedRoot: root,
-      deadlineMs: 250,
-      outputLimitBytes: 128,
-      environment: { SNAPSHOT_VALUE: "original" },
-      redact,
-    });
-    args[1] = 'process.stdout.write("mutated");';
-
-    const result = await (await launched).finish();
+    const environment = { SNAPSHOT_VALUE: "original" };
+    const result = await withClosedChild(
+      (actualArgs, actualEnv) => {
+        expect(actualArgs).toEqual(["inspect", "original"]);
+        expect(actualEnv?.SNAPSHOT_VALUE).toBe("original");
+        return ["original"];
+      },
+      async () => {
+        const launched = launchPrReviewProcessLifecycle({
+          executable: process.execPath,
+          args,
+          cwd: root.path,
+          generatedRoot: root,
+          deadlineMs: 250,
+          outputLimitBytes: 128,
+          environment,
+          redact,
+        });
+        args[1] = "mutated";
+        redact[0] = "mutated";
+        environment.SNAPSHOT_VALUE = "mutated";
+        return (await launched).finish();
+      },
+    );
 
     expect(result.output.stdout.text).toBe("[REDACTED]");
   });
@@ -353,58 +477,40 @@ describe("pr-review process lifecycle", () => {
   });
 
   it("records protocol failure and a false root kill without overstating cleanup", async () => {
-    const root = await generatedRoot();
-    // Simulate the control event at the false-kill seam, independent of child startup.
-    const originalKill = ChildProcess.prototype.kill;
-    let child: ChildProcess | undefined;
-    let closed: Promise<unknown> | undefined;
-    const now = vi.spyOn(performance, "now").mockReturnValue(0);
-    const falseKill = vi
-      .spyOn(ChildProcess.prototype, "kill")
-      .mockImplementation(function (this: ChildProcess) {
-        child = this;
-        closed = once(this, "close", { signal: AbortSignal.timeout(1_000) });
-        this.stdio[3]?.emit("data", Buffer.from([0, 0, 0, 1, 0xff]));
+    await withRunningChild(async (root, fixture) => {
+      fixture.child.kill.mockImplementation(() => {
+        fixture.control.emit("data", Buffer.from([0, 0, 0, 1, 0xff]));
+        fixture.close();
         return false;
       });
-    try {
-      const processLifecycle = await lifecycle(root, "process.exit(0);", {
+      const processLifecycle = await lifecycle(root, "fixture", {
         deadlineMs: 200,
       });
       const result = await processLifecycle.finish({
         cancel: true,
         cooperativeGraceMs: 0,
       });
-      expect(falseKill).toHaveBeenCalledOnce();
+      expect(fixture.child.kill).toHaveBeenCalledOnce();
       expect(result.cleanup.forceTermination).toBe("failed");
       expect(result.evidence).toContain("kill:false");
       expect(
         result.evidence.some((entry) => entry.startsWith("protocol:")),
       ).toBe(true);
-    } finally {
-      falseKill.mockRestore();
-      now.mockRestore();
-      if (child && child.exitCode === null && child.signalCode === null)
-        originalKill.call(child, "SIGKILL");
-      await closed;
-    }
-    const failureRoot = await generatedRoot();
+    });
+
     const secret = "PRIVATE_FAILURE";
     const errorName = `${secret}${"é".repeat(100)}`;
-    const kill = vi
-      .spyOn(ChildProcess.prototype, "kill")
-      .mockImplementation(() => {
+    await withRunningChild(async (root, fixture) => {
+      fixture.child.kill.mockImplementation(() => {
         const error = new Error("bounded failure");
         error.name = errorName;
+        fixture.close();
         throw error;
       });
-    try {
-      const processLifecycle = await lifecycle(
-        failureRoot,
-        'process.chdir(require("node:os").tmpdir()); setTimeout(() => process.exit(0), 150);',
-        { deadlineMs: 100, redact: [secret] },
-      );
-
+      const processLifecycle = await lifecycle(root, "fixture", {
+        deadlineMs: 100,
+        redact: [secret],
+      });
       const result = await processLifecycle.finish({
         cancel: true,
         cooperativeGraceMs: 0,
@@ -413,24 +519,23 @@ describe("pr-review process lifecycle", () => {
         entry.startsWith("kill:"),
       );
 
+      expect(result.cleanup.forceTermination).toBe("failed");
       expect(failure).toBeDefined();
       expect(failure).not.toContain(secret);
       expect(Buffer.byteLength(failure ?? "", "utf8")).toBeLessThanOrEqual(
         PR_REVIEW_PROCESS_LIFECYCLE_LIMITS.maxFailureEvidenceBytes,
       );
       expect(Buffer.from(failure ?? "", "utf8").toString("utf8")).toBe(failure);
-    } finally {
-      kill.mockRestore();
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    });
   });
 
   it("restores controller cwd before generated-root disposition", async () => {
     const root = await generatedRoot();
     const beforeCwd = process.cwd();
-    const processLifecycle = await lifecycle(root, "process.exit(0);", {
-      deadlineMs: 5_000,
-    });
+    const processLifecycle = await withClosedChild(
+      () => [],
+      () => lifecycle(root, "fixture"),
+    );
     process.chdir(root.path);
 
     const result = await processLifecycle.finish();
@@ -440,9 +545,10 @@ describe("pr-review process lifecycle", () => {
     expect(result.generatedRoot, JSON.stringify(result)).toBe("removed");
     const failedRoot = await generatedRoot();
     const originalCwd = process.cwd();
-    const failedLifecycle = await lifecycle(failedRoot, "process.exit(0);", {
-      deadlineMs: 5_000,
-    });
+    const failedLifecycle = await withClosedChild(
+      () => [],
+      () => lifecycle(failedRoot, "fixture"),
+    );
     process.chdir(failedRoot.path);
     const chdir = vi.spyOn(process, "chdir").mockImplementation(() => {
       throw new Error("injected restoration failure");
@@ -460,7 +566,13 @@ describe("pr-review process lifecycle", () => {
   });
 
   it("enforces every finite request boundary with exact and plus-one cases", async () => {
-    const source = "process.exit(0);";
+    const launch = (
+      request: Parameters<typeof launchPrReviewProcessLifecycle>[0],
+    ) =>
+      withClosedChild(
+        () => [],
+        () => launchPrReviewProcessLifecycle(request),
+      );
     const boundaryCases = [
       {
         name: "deadline",
@@ -544,7 +656,7 @@ describe("pr-review process lifecycle", () => {
       const exactRoot = await generatedRoot();
       const exact: Record<string, unknown> = {
         executable: process.execPath,
-        args: ["-e", source],
+        args: ["fixture"],
         cwd: exactRoot.path,
         generatedRoot: exactRoot,
         deadlineMs: 250,
@@ -553,7 +665,7 @@ describe("pr-review process lifecycle", () => {
       };
       boundaryCase.assign(exact, boundaryCase.exact);
       await expect(
-        launchPrReviewProcessLifecycle(
+        launch(
           exact as unknown as Parameters<
             typeof launchPrReviewProcessLifecycle
           >[0],
@@ -569,7 +681,7 @@ describe("pr-review process lifecycle", () => {
       };
       boundaryCase.assign(plusOne, boundaryCase.plusOne);
       await expect(
-        launchPrReviewProcessLifecycle(
+        launch(
           plusOne as unknown as Parameters<
             typeof launchPrReviewProcessLifecycle
           >[0],
@@ -590,7 +702,7 @@ describe("pr-review process lifecycle", () => {
         | Awaited<ReturnType<typeof launchPrReviewProcessLifecycle>>
         | undefined;
       try {
-        exactLifecycle = await launchPrReviewProcessLifecycle({
+        exactLifecycle = await launch({
           executable: process.execPath,
           args: ["-e", "process.exit(0);"],
           cwd: exactRoot.path,
@@ -605,7 +717,7 @@ describe("pr-review process lifecycle", () => {
       expect(exactLifecycle, `accepts minimum ${name}`).toBeDefined();
       const belowRoot = await generatedRoot();
       await expect(
-        launchPrReviewProcessLifecycle({
+        launch({
           executable: process.execPath,
           args: ["-e", "process.exit(0);"],
           cwd: belowRoot.path,
@@ -624,19 +736,28 @@ describe("pr-review process lifecycle", () => {
       .mockReturnValueOnce(251);
     try {
       await expect(
-        lifecycle(expiredBeforeSpawnRoot, "process.exit(0);"),
+        withClosedChild(
+          () => [],
+          () => lifecycle(expiredBeforeSpawnRoot, "fixture"),
+        ),
       ).rejects.toThrow("deadline expired before spawn");
     } finally {
       beforeSpawnClock.mockRestore();
     }
 
     const zeroRoot = await generatedRoot();
-    const zero = await lifecycle(zeroRoot, "process.exit(0);");
+    const zero = await withClosedChild(
+      () => [],
+      () => lifecycle(zeroRoot, "fixture"),
+    );
     await expect(
       zero.finish({ cancel: true, cooperativeGraceMs: 0 }),
     ).resolves.toBeDefined();
     const upperRoot = await generatedRoot();
-    const upper = await lifecycle(upperRoot, "process.exit(0);");
+    const upper = await withClosedChild(
+      () => [],
+      () => lifecycle(upperRoot, "fixture"),
+    );
     await expect(
       upper.finish({
         cancel: true,
@@ -644,7 +765,10 @@ describe("pr-review process lifecycle", () => {
       }),
     ).resolves.toBeDefined();
     const plusOneRoot = await generatedRoot();
-    const plusOne = await lifecycle(plusOneRoot, "process.exit(0);");
+    const plusOne = await withClosedChild(
+      () => [],
+      () => lifecycle(plusOneRoot, "fixture"),
+    );
     expect(() =>
       plusOne.finish({
         cooperativeGraceMs:
@@ -652,18 +776,17 @@ describe("pr-review process lifecycle", () => {
       }),
     ).toThrow("cooperative grace");
     const retainedExactRoot = await generatedRoot();
-    const retainedExactLifecycle = await lifecycle(
+    const retainedExactLifecycle = await completedLifecycle(
       retainedExactRoot,
-      'process.stdout.write("x".repeat(32));',
+      ["x".repeat(32)],
       { outputLimitBytes: 32 },
     );
     const retainedPlusOneRoot = await generatedRoot();
-    const retainedPlusOneLifecycle = await lifecycle(
+    const retainedPlusOneLifecycle = await completedLifecycle(
       retainedPlusOneRoot,
-      'process.stdout.write("x".repeat(33));',
+      ["x".repeat(33)],
       { outputLimitBytes: 32 },
     );
-
     const retainedExact = await retainedExactLifecycle.finish();
     const retainedPlusOne = await retainedPlusOneLifecycle.finish();
 
@@ -717,23 +840,20 @@ describe("pr-review process lifecycle", () => {
         "x".repeat(PR_REVIEW_PROCESS_LIFECYCLE_LIMITS.maxFinalReceiptBytes + 1),
       ),
     ).toThrow("final receipt exceeded");
-    const receiptRoot = await generatedRoot();
-    const receiptSource = [
-      "let completedWrites = 0;",
-      "const acknowledge = (error) => {",
-      "  if (error) { process.exitCode = 1; return; }",
-      "  completedWrites += 1;",
-      "  if (completedWrites === 2) process.exit(0);",
-      "};",
-      `process.stdout.write(Buffer.alloc(${PR_REVIEW_PROCESS_LIFECYCLE_LIMITS.maxOutputLimitBytes + 1}), acknowledge);`,
-      `process.stderr.write(Buffer.alloc(${PR_REVIEW_PROCESS_LIFECYCLE_LIMITS.maxOutputLimitBytes + 1}), acknowledge);`,
-    ].join("\n");
-    const receiptLifecycle = await lifecycle(receiptRoot, receiptSource, {
-      deadlineMs: 1_000,
-      outputLimitBytes: PR_REVIEW_PROCESS_LIFECYCLE_LIMITS.maxOutputLimitBytes,
+    const receipt = await withRunningChild(async (root, fixture) => {
+      const receiptLifecycle = await lifecycle(root, "fixture", {
+        deadlineMs: 1_000,
+        outputLimitBytes:
+          PR_REVIEW_PROCESS_LIFECYCLE_LIMITS.maxOutputLimitBytes,
+      });
+      const output = Buffer.alloc(
+        PR_REVIEW_PROCESS_LIFECYCLE_LIMITS.maxOutputLimitBytes + 1,
+      );
+      fixture.child.stdout.emit("data", output);
+      fixture.child.stderr.emit("data", output);
+      fixture.close();
+      return receiptLifecycle.finish();
     });
-
-    const receipt = await receiptLifecycle.finish();
 
     expect(receipt.output.stdout).toMatchObject({
       bytes: PR_REVIEW_PROCESS_LIFECYCLE_LIMITS.maxOutputLimitBytes + 1,
@@ -759,8 +879,7 @@ describe("pr-review process lifecycle", () => {
     const root = await generatedRoot();
     const beforeCwd = process.cwd();
     const beforeEnvironment = process.env.PR_REVIEW_PROCESS_LIFECYCLE_TEST;
-    const processLifecycle = await lifecycle(root, "process.exit(0);");
-
+    const processLifecycle = await completedLifecycle(root);
     const result = await processLifecycle.finish();
 
     expect(result.restoration).toBe("restored");
@@ -771,13 +890,18 @@ describe("pr-review process lifecycle", () => {
   });
 
   it("removes a safe helper-created generated root after root close", async () => {
+    // The policy starts with a successfully closed root. Real process exit
+    // and pipe behavior have their own tests above.
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    onTestFinished(() => now.mockRestore());
     const root = await generatedRoot();
-    const processLifecycle = await lifecycle(root, "process.exit(0);");
+    const processLifecycle = await completedLifecycle(root);
     const remove = vi.mocked(fsPromises.rm);
     remove.mockClear();
 
     const result = await processLifecycle.finish();
 
+    expect(result.rootProcess.closeObserved).toBe(true);
     expect(result.generatedRoot).toBe("removed");
     expect(remove).toHaveBeenCalledWith(root.path, {
       force: false,
@@ -835,7 +959,7 @@ describe("pr-review process lifecycle", () => {
       try {
         const bigintRoot = await generatedRoot();
         const bigintResult = await (
-          await lifecycle(bigintRoot, "process.exit(0);")
+          await completedLifecycle(bigintRoot)
         ).finish();
 
         expect(bigintResult.generatedRoot).toBe("removed");
@@ -848,7 +972,7 @@ describe("pr-review process lifecycle", () => {
 
     {
       const ctimeRoot = await generatedRoot();
-      const ctimeLifecycle = await lifecycle(ctimeRoot, "process.exit(0);");
+      const ctimeLifecycle = await completedLifecycle(ctimeRoot);
       const lstat = vi.mocked(fsPromises.lstat);
       const stat = vi.mocked(fsPromises.stat);
       const originalLstat = lstat.getMockImplementation();
@@ -893,7 +1017,7 @@ describe("pr-review process lifecycle", () => {
     }
 
     const retryRoot = await generatedRoot();
-    const retryLifecycle = await lifecycle(retryRoot, "process.exit(0);");
+    const retryLifecycle = await completedLifecycle(retryRoot);
     remove.mockClear();
     remove.mockRejectedValueOnce(
       Object.assign(new Error("transient removal failure"), { code: "EBUSY" }),
@@ -907,10 +1031,8 @@ describe("pr-review process lifecycle", () => {
 
     {
       const unavailableRetryRoot = await generatedRoot();
-      const unavailableRetryLifecycle = await lifecycle(
-        unavailableRetryRoot,
-        "process.exit(0);",
-      );
+      const unavailableRetryLifecycle =
+        await completedLifecycle(unavailableRetryRoot);
       const lstat = vi.mocked(fsPromises.lstat);
       const stat = vi.mocked(fsPromises.stat);
       const originalLstat = lstat.getMockImplementation();
@@ -967,10 +1089,8 @@ describe("pr-review process lifecycle", () => {
     }
 
     const partiallyRemovedRoot = await generatedRoot();
-    const partiallyRemovedLifecycle = await lifecycle(
-      partiallyRemovedRoot,
-      "process.exit(0);",
-    );
+    const partiallyRemovedLifecycle =
+      await completedLifecycle(partiallyRemovedRoot);
     remove.mockClear();
     remove.mockImplementationOnce(async () => {
       await unlink(
@@ -991,10 +1111,7 @@ describe("pr-review process lifecycle", () => {
     await expect(access(partiallyRemovedRoot.path)).rejects.toThrow();
 
     const identityLostRoot = await generatedRoot();
-    const identityLostLifecycle = await lifecycle(
-      identityLostRoot,
-      "process.exit(0);",
-    );
+    const identityLostLifecycle = await completedLifecycle(identityLostRoot);
     remove.mockClear();
     remove.mockImplementationOnce(async () => {
       await unlink(
@@ -1015,7 +1132,7 @@ describe("pr-review process lifecycle", () => {
     await expect(access(identityLostRoot.path)).resolves.toBeUndefined();
 
     const failedRoot = await generatedRoot();
-    const failedLifecycle = await lifecycle(failedRoot, "process.exit(0);");
+    const failedLifecycle = await completedLifecycle(failedRoot);
     remove.mockClear();
     remove.mockRejectedValueOnce(new Error("injected removal failure"));
 
@@ -1026,7 +1143,7 @@ describe("pr-review process lifecycle", () => {
     await expect(access(failedRoot.path)).resolves.toBeUndefined();
 
     const replacedRoot = await generatedRoot();
-    const replacedLifecycle = await lifecycle(replacedRoot, "process.exit(0);");
+    const replacedLifecycle = await completedLifecycle(replacedRoot);
     remove.mockClear();
     remove.mockImplementationOnce(async () => {
       await writeFile(
@@ -1046,10 +1163,7 @@ describe("pr-review process lifecycle", () => {
     await expect(access(replacedRoot.path)).resolves.toBeUndefined();
 
     const revalidationRoot = await generatedRoot();
-    const revalidationLifecycle = await lifecycle(
-      revalidationRoot,
-      "process.exit(0);",
-    );
+    const revalidationLifecycle = await completedLifecycle(revalidationRoot);
     const realpath = vi.mocked(fsPromises.realpath);
     const originalRealpath = realpath.getMockImplementation();
     if (!originalRealpath)
@@ -1082,7 +1196,7 @@ describe("pr-review process lifecycle", () => {
     }
     {
       const root = await generatedRoot();
-      const processLifecycle = await lifecycle(root, "process.exit(0);");
+      const processLifecycle = await completedLifecycle(root);
       const remove = vi.mocked(fsPromises.rm);
       const lstat = vi.mocked(fsPromises.lstat);
       const stat = vi.mocked(fsPromises.stat);
@@ -1188,7 +1302,7 @@ describe("pr-review process lifecycle", () => {
           },
         );
       });
-      const processLifecycle = await lifecycle(root, "process.exit(0);");
+      const processLifecycle = await completedLifecycle(root);
       const remove = vi.mocked(fsPromises.rm);
       remove.mockClear();
       remove.mockImplementationOnce(async () => {
@@ -1218,20 +1332,14 @@ describe("pr-review process lifecycle", () => {
 
   it("preserves a changed, aliased, or unsafe generated root", async () => {
     const root = await generatedRoot();
-    const source = [
-      'const fs = require("node:fs");',
-      'fs.writeFileSync(".devcanon-pr-review-generated-root", "changed\\n");',
-    ].join("\n");
-    const processLifecycle = await launchPrReviewProcessLifecycle({
-      executable: process.execPath,
-      args: ["-e", source],
-      cwd: root.path,
-      generatedRoot: root,
-      deadlineMs: 250,
-      outputLimitBytes: 128,
-      environment: {},
-    });
-
+    const processLifecycle = await withClosedChild(
+      () => [],
+      () => lifecycle(root, "fixture"),
+    );
+    await writeFile(
+      path.join(root.path, ".devcanon-pr-review-generated-root"),
+      "changed\n",
+    );
     const result = await processLifecycle.finish();
 
     expect(result.rootProcess).toMatchObject({

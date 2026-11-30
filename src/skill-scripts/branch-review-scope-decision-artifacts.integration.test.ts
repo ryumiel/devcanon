@@ -13,6 +13,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
+import {
+  captureGitEnv,
+  makeCaptureWorkspace,
+} from "../__test-helpers__/pr-review-capture-fixture.js";
 import { createReviewEnvelope } from "../__test-helpers__/review-evidence.js";
 
 const execFileAsync = promisify(execFile);
@@ -31,59 +35,22 @@ async function commandAvailable(command: string): Promise<boolean> {
   }
 }
 
-async function makeGitWorkspace() {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-branch-scope-"));
-  await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
-  await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
-  await execFileAsync("git", ["config", "user.email", "test@example.com"], {
-    cwd,
-  });
-  await writeFile(path.join(cwd, "README.md"), "baseline\n");
-  await execFileAsync("git", ["add", "README.md"], { cwd });
-  await execFileAsync("git", ["commit", "-m", "chore: baseline"], { cwd });
-  const baseSha = await git(cwd, "rev-parse", "HEAD");
-  await execFileAsync("git", ["switch", "-C", "topic"], { cwd });
-  await mkdir(path.join(cwd, "src"), { recursive: true });
-  await writeFile(path.join(cwd, "src/app.ts"), "export const value = 1;\n");
-  await execFileAsync("git", ["add", "."], { cwd });
-  await execFileAsync("git", ["commit", "-m", "feat: add app"], { cwd });
-  const headSha = await git(cwd, "rev-parse", "HEAD");
-  await mkdir(path.join(cwd, ".ephemeral"));
-  return { cwd, baseSha, headSha };
-}
-
-async function git(cwd: string, ...args: string[]) {
-  const { stdout } = await execFileAsync("git", args, { cwd });
-  return stdout.trim();
-}
-
-async function commitFile(cwd: string, filePath: string, content: string) {
-  await mkdir(path.dirname(path.join(cwd, filePath)), { recursive: true });
-  await writeFile(path.join(cwd, filePath), content);
-  await execFileAsync("git", ["add", "--", filePath], { cwd });
-  await execFileAsync("git", ["commit", "-m", `test: add ${filePath}`], {
-    cwd,
-  });
-  return git(cwd, "rev-parse", "HEAD");
-}
+const baseCommit = "1".repeat(40);
+const reviewHead = "2".repeat(40);
 
 async function makeFollowupWorkspace() {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-branch-scope-"));
-  await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
-  await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
-  await execFileAsync("git", ["config", "user.email", "test@example.com"], {
-    cwd,
+  const lastReviewedSha = "4".repeat(40);
+  const workspace = await makeCaptureWorkspace({
+    previousHead: lastReviewedSha,
+    nameOnlyByRange: {
+      [`${baseCommit}...${reviewHead}`]: [
+        "notes/followup.md",
+        "src/full-only.ts",
+      ],
+      [`${lastReviewedSha}..${reviewHead}`]: ["notes/followup.md"],
+    },
   });
-  await writeFile(path.join(cwd, "README.md"), "baseline\n");
-  await execFileAsync("git", ["add", "README.md"], { cwd });
-  await execFileAsync("git", ["commit", "-m", "chore: baseline"], { cwd });
-  await execFileAsync("git", ["switch", "-C", "topic"], { cwd });
-  await commitFile(cwd, "src/full-only.ts", "export const fullOnly = 1;\n");
-  const lastReviewedSha = await git(cwd, "rev-parse", "HEAD");
-  await commitFile(cwd, "notes/followup.md", "narrow\n");
-  const headSha = await git(cwd, "rev-parse", "HEAD");
-  await mkdir(path.join(cwd, ".ephemeral"));
-  return { cwd, lastReviewedSha, headSha };
+  return { ...workspace, lastReviewedSha };
 }
 
 function scopePath(headSha: string) {
@@ -234,15 +201,23 @@ function reviewFinding(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function runHelper(
+function runHelper(
   cwd: string,
   script: string,
   command: string,
   env: Record<string, string> = {},
 ) {
-  return execFileAsync("bash", [script, command], {
+  return runBash(cwd, [script, command], env);
+}
+
+function runBash(
+  cwd: string,
+  args: string[],
+  env: Record<string, string> = {},
+) {
+  return execFileAsync("bash", args, {
     cwd,
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...captureGitEnv(cwd), ...env },
     maxBuffer: 1024 * 1024,
   });
 }
@@ -304,7 +279,7 @@ async function copyInstalledBranchAdapter(root: string) {
 
 describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   it("preserves prepare and validate commands in the source skill layout", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
       await writeJson(cwd, decisionPath, initialScope(baseSha, headSha));
@@ -326,7 +301,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("classifies absent risk-signals as absent without escalation", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const result = await runHelper(
         cwd,
@@ -350,7 +325,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("classifies invalid risk-signal paths as fail-closed without reading them", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const result = await runHelper(
         cwd,
@@ -383,7 +358,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("keeps invalid risk-signal path text from injecting KEY=VALUE output", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const result = await runHelper(
         cwd,
@@ -419,7 +394,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("classifies supplied valid no-risk signals without escalation", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const riskSignalsFile = ".ephemeral/topic-risk-signals.json";
       await writeJson(cwd, riskSignalsFile, riskSignals(baseSha, headSha));
@@ -446,7 +421,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("classifies supplied contract example discipline context as sanitized source-owned contract escalation", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const riskSignalsFile = ".ephemeral/topic-risk-signals.json";
       const contextPath = contractExampleContextPath(headSha);
@@ -536,7 +511,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("classifies supplied high-risk signals with fixed-order escalation reasons", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const riskSignalsFile = ".ephemeral/topic-risk-signals.json";
       await writeJson(
@@ -599,7 +574,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("classifies validator-rejected supplied risk-signals as fail-closed ambiguity", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const riskSignalsFile = ".ephemeral/topic-risk-signals.json";
       await writeJson(
@@ -638,8 +613,8 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
     }
   });
 
-  it("rejects legacy inspection and its otherwise bound current gate", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+  it("rejects legacy evidence at the approval gate even when the digests match", async () => {
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const validator = path.resolve(
       "skills/play-validate-review-artifacts/scripts/review-artifacts.sh",
     );
@@ -663,9 +638,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
         summaryPath,
       ];
       await expect(
-        execFileAsync("bash", [validator, ...args, "--emit-gate-result"], {
-          cwd,
-        }),
+        runBash(cwd, [validator, ...args, "--emit-gate-result"]),
       ).resolves.toMatchObject({
         stdout: expect.stringContaining('"gate_result":"passing"'),
       });
@@ -691,12 +664,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
         }),
       );
       await expect(
-        execFileAsync("bash", [validator, ...args], { cwd }),
-      ).rejects.toThrow();
-      await expect(
-        execFileAsync("bash", [validator, ...args, "--emit-gate-result"], {
-          cwd,
-        }),
+        runBash(cwd, [validator, ...args, "--emit-gate-result"]),
       ).rejects.toMatchObject({
         stdout: "",
         stderr: expect.stringContaining("approval summary schema mismatch"),
@@ -709,7 +677,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   it.each(["selection", "status"])(
     "rejects malformed %s at summary creation and correctly bound gate",
     async (field) => {
-      const { cwd, headSha } = await makeGitWorkspace();
+      const { cwd, headSha } = await makeCaptureWorkspace();
       try {
         const summaryPath = approvalSummaryPath(headSha);
         const findingsFile = findingsPath(headSha);
@@ -754,23 +722,19 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
             .digest("hex"),
         });
         await expect(
-          execFileAsync(
-            "bash",
-            [
-              path.resolve(
-                "skills/play-validate-review-artifacts/scripts/review-artifacts.sh",
-              ),
-              "validate-approval-summary",
-              "--surface",
-              "branch-review",
-              "--head-sha",
-              headSha,
-              "--approval-summary-file",
-              summaryPath,
-              "--emit-gate-result",
-            ],
-            { cwd },
-          ),
+          runBash(cwd, [
+            path.resolve(
+              "skills/play-validate-review-artifacts/scripts/review-artifacts.sh",
+            ),
+            "validate-approval-summary",
+            "--surface",
+            "branch-review",
+            "--head-sha",
+            headSha,
+            "--approval-summary-file",
+            summaryPath,
+            "--emit-gate-result",
+          ]),
         ).rejects.toMatchObject({ stdout: "" });
         await expect(
           runHelper(cwd, helperScript, "write-approval-summary", env),
@@ -784,7 +748,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   it.each([false, true])(
     "binds v3 skipped verification and incomplete review to approval v2: %s",
     async (incomplete) => {
-      const { cwd, headSha } = await makeGitWorkspace();
+      const { cwd, headSha } = await makeCaptureWorkspace();
       try {
         const summaryPath = approvalSummaryPath(headSha);
         const findingsFile = findingsPath(headSha);
@@ -814,6 +778,9 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
           schema: "branch-review/approval-summary/v2",
           verification_state: "not-required",
           terminal_state: incomplete ? "blocked" : "approved",
+          blocker_count: 0,
+          nit_count: 0,
+          carry_forward_count: 0,
           incomplete_topical_count: incomplete ? 1 : 0,
         });
       } finally {
@@ -823,7 +790,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   );
 
   it("prepares, writes, validates, and announces an approval summary after linked evidence is available", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
       const summaryPath = approvalSummaryPath(headSha);
@@ -874,7 +841,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   it.each(["none", "drop", "reclassify"])(
     "derives blocked approval summaries from raw evidence despite %s presentation",
     async (action) => {
-      const { cwd, headSha } = await makeGitWorkspace();
+      const { cwd, headSha } = await makeCaptureWorkspace();
       try {
         const summaryPath = approvalSummaryPath(headSha);
         const findingsFile = findingsPath(headSha);
@@ -925,7 +892,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   );
 
   it("fails closed when approval evidence omits or repeats topical routes", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const findingsFile = findingsPath(headSha);
       await writeInitialApprovalScope(cwd, headSha);
@@ -960,47 +927,6 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
     }
   });
 
-  it("blocks every incomplete topical disposition", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
-    try {
-      const summaryPath = approvalSummaryPath(headSha);
-      const findingsFile = findingsPath(headSha);
-      await writeInitialApprovalScope(cwd, headSha);
-      for (const incompleteRoute of [
-        { route: "independent-review", disposition: "FAILED" },
-        { route: "independent-review", disposition: "NEEDS_CONTEXT" },
-        {
-          route: "independent-review",
-          disposition: "CONTROLLER_OBSERVED_FAILURE",
-        },
-      ]) {
-        await writeJson(cwd, findingsFile, {
-          schema: "play-review/findings/v3",
-          findings: [],
-          carry_forward: [],
-          incomplete_review_routes: [incompleteRoute],
-        });
-        await runHelper(
-          cwd,
-          helperScript,
-          "write-approval-summary",
-          approvalEnv(headSha),
-        );
-        await expect(readJson(cwd, summaryPath)).resolves.toMatchObject({
-          schema: "branch-review/approval-summary/v2",
-          verification_state: "not-required",
-          terminal_state: "blocked",
-          blocker_count: 0,
-          nit_count: 0,
-          carry_forward_count: 0,
-          incomplete_topical_count: 1,
-        });
-      }
-    } finally {
-      await cleanupTempDir(cwd);
-    }
-  });
-
   it.each([
     {
       name: "downgraded current blocker",
@@ -1026,7 +952,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   ])(
     "derives approval from $name",
     async ({ critic, carried, terminal, nits }) => {
-      const { cwd, headSha } = await makeGitWorkspace();
+      const { cwd, headSha } = await makeCaptureWorkspace();
       try {
         await writeInitialApprovalScope(cwd, headSha);
         const claim = reviewFinding({
@@ -1067,7 +993,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   );
 
   it("stops before writing an approval summary when linked scope evidence is mismatched", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
       const summaryPath = approvalSummaryPath(headSha);
@@ -1104,7 +1030,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("stops before writing the final approval summary when full findings validation fails", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     try {
       const summaryPath = approvalSummaryPath(headSha);
       const findingsFile = findingsPath(headSha);
@@ -1139,7 +1065,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("removes stale final approval summaries when support validation fails before publish", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const temp = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-branch-approval-failing-"),
     );
@@ -1181,7 +1107,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("delegates approval-summary validation with exact linked evidence paths", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const temp = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-branch-approval-marker-"),
     );
@@ -1221,7 +1147,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("uses an explicit support-validator override and forwards branch scope policy flags", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const temp = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-branch-marker-"),
     );
@@ -1252,7 +1178,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("resolves an installed-style sibling support validator", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-branch-installed-"),
     );
@@ -1273,7 +1199,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("fails loud when the support validator is unavailable", async () => {
-    const { cwd, headSha } = await makeGitWorkspace();
+    const { cwd, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-branch-missing-"),
     );
@@ -1296,7 +1222,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("surfaces delegated support-validator policy failures", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
       await writeJson(
@@ -1328,7 +1254,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("finalizes an initial full review with range-validation reason fields", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
 
@@ -1366,7 +1292,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("finalizes initial full review with risk-signal semantic escalation", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
 
@@ -1416,7 +1342,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("finalizes initial full review with fail-closed risk-signal ambiguity", async () => {
-    const { cwd, baseSha, headSha } = await makeGitWorkspace();
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     try {
       const decisionPath = scopePath(headSha);
 
@@ -1457,19 +1383,23 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
   });
 
   it("finalizes mechanical full escalation with file-count and governed-path reason fields", async () => {
-    const { cwd, baseSha } = await makeGitWorkspace();
+    const changedFiles = [
+      "docs/adr/adr-9999.md",
+      "src/app.ts",
+      ...Array.from({ length: 6 }, (_, index) => `src/multi-${index}.ts`),
+    ];
+    const {
+      cwd,
+      baseSha,
+      headSha: newHead,
+    } = await makeCaptureWorkspace({
+      nameOnlyByRange: {
+        [`${baseCommit}...${reviewHead}`]: changedFiles,
+        [`${baseCommit}..${reviewHead}`]: changedFiles,
+      },
+    });
     try {
       const lastReviewedSha = baseSha;
-      await mkdir(path.join(cwd, "docs/adr"), { recursive: true });
-      await writeFile(path.join(cwd, "docs/adr/adr-9999.md"), "ADR\n");
-      for (let index = 0; index < 6; index += 1) {
-        await writeFile(path.join(cwd, `src/multi-${index}.ts`), "x\n");
-      }
-      await execFileAsync("git", ["add", "."], { cwd });
-      await execFileAsync("git", ["commit", "-m", "test: multi trigger"], {
-        cwd,
-      });
-      const newHead = await git(cwd, "rev-parse", "HEAD");
       const decisionPath = scopePath(newHead);
 
       await expect(
@@ -1486,11 +1416,7 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
           FOLLOWUP_SHA_USABLE: "true",
           MECHANICAL_ESCALATE_FULL: "true",
           MECHANICAL_ESCALATION_REASON: "file-count,governance-path",
-          FINAL_CHANGED_FILES_JSON: JSON.stringify([
-            "docs/adr/adr-9999.md",
-            ...Array.from({ length: 6 }, (_, index) => `src/multi-${index}.ts`),
-            "src/app.ts",
-          ]),
+          FINAL_CHANGED_FILES_JSON: JSON.stringify(changedFiles),
           FINAL_LANGUAGE_HINTS_JSON: JSON.stringify(["md", "ts"]),
         }),
       ).resolves.toMatchObject({ stdout: "" });

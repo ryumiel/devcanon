@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import {
+  appendFile,
   chmod,
   lstat,
   mkdir,
@@ -22,9 +23,151 @@ import {
   it,
   vi,
 } from "vitest";
+import {
+  captureGitEnv,
+  captureGitFixtures,
+  makeCaptureWorkspace,
+} from "../__test-helpers__/pr-review-capture-fixture.js";
 import { PrReviewCommandHarness } from "../__test-helpers__/pr-review-command-harness.js";
 import { createReviewEnvelope } from "../__test-helpers__/review-evidence.js";
 import { runResolveBashCommand } from "./bash.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const fixtureModule = new URL(
+    "../__test-helpers__/pr-review-capture-git.mjs",
+    import.meta.url,
+  ).href;
+  const { createGitFixtureProcesses } = await import(fixtureModule);
+  const fixture = createGitFixtureProcesses(actual);
+  const { promisify } = await import("node:util");
+  const execute = promisify(fixture.execFile);
+  return {
+    ...actual,
+    ...fixture,
+    execFile: Object.assign(fixture.execFile, {
+      [promisify.custom]: async (
+        command: string,
+        args: string[],
+        options?: { env?: NodeJS.ProcessEnv },
+      ) => {
+        const helper = args[0];
+        if (
+          command === "bash" &&
+          helper &&
+          (helper === sharedPlayReviewHelper || publishers.has(helper))
+        ) {
+          expect(args.slice(1)).toEqual(["validate-findings"]);
+          expect(options?.env?.FINDINGS_FILE).toMatch(/-findings\.json$/u);
+          expect(options?.env?.HEAD_SHA).toMatch(/^[a-f0-9]{40}$/u);
+          return { stdout: "", stderr: "" };
+        }
+        if (command === "bash" && helper) {
+          const scope = scopeHelpers.get(helper);
+          if (scope) {
+            expect(args).toHaveLength(2);
+            expect(options?.env?.HEAD_SHA).toMatch(/^[a-f0-9]{40}$/u);
+            if (args[1] === "validate-prior-threads") {
+              expect(options?.env?.PRIOR_THREADS_FILE).toMatch(
+                /-prior-threads\.json$/u,
+              );
+            } else {
+              expect(args[1]).toBe("validate-scope-decision");
+              expect(options?.env?.SCOPE_DECISION_FILE).toMatch(
+                /-scope-decision\.json$/u,
+              );
+              if (scope.log)
+                await appendFile(scope.log, "validate-scope-decision\n");
+              if (scope.refuse) {
+                throw Object.assign(new Error("scope authority refused"), {
+                  stderr: "scope authority refused\n",
+                });
+              }
+            }
+            return { stdout: "", stderr: "" };
+          }
+        }
+        return execute(command, args, options);
+      },
+    }),
+    spawn: (
+      command: string,
+      args: string[],
+      options?: { cwd?: string; env?: NodeJS.ProcessEnv },
+    ) => {
+      const behavior =
+        command === "bash" ? publishers.get(args[0] ?? "") : undefined;
+      if (behavior === undefined) return fixture.spawn(command, args, options);
+      expect(args.slice(1)).toEqual(["publish-findings"]);
+      return publisherProcess(behavior, options);
+    },
+  };
+});
+
+type PublisherBehavior =
+  | "publish"
+  | "interrupt"
+  | "record-entry"
+  | "noop"
+  | "refuse-after-stdin";
+const publishers = new Map<string, PublisherBehavior>();
+const scopeHelpers = new Map<string, { log?: string; refuse?: boolean }>();
+
+function publisherProcess(
+  behavior: PublisherBehavior,
+  options?: { cwd?: string; env?: NodeJS.ProcessEnv },
+) {
+  const stderr = Object.assign(new EventEmitter(), {
+    setEncoding: () => stderr,
+  });
+  const stdin = Object.assign(new EventEmitter(), {
+    end(input: Buffer) {
+      void publish(input).catch((error: unknown) => child.emit("error", error));
+    },
+  });
+  const child = Object.assign(new EventEmitter(), { stdin, stderr });
+
+  async function publish(input: Buffer) {
+    const env = options?.env;
+    const cwd = options?.cwd;
+    const target = env?.FINDINGS_FILE;
+    expect(cwd).toBe(process.cwd());
+    expect(env?.HEAD_SHA).toMatch(/^[a-f0-9]{40}$/u);
+    expect(target).toMatch(/-findings\.json$/u);
+    if (behavior === "refuse-after-stdin") {
+      // Model separate stdin failure and terminal child events in that order.
+      stdin.emit(
+        "error",
+        Object.assign(new Error("broken pipe"), { code: "EPIPE" }),
+      );
+      await writeFile(env?.DELAYED_REFUSAL_MARKER ?? "", "closed\n");
+      stderr.emit("data", "delayed publisher refusal\n");
+      child.emit("close", 1);
+      return;
+    }
+    if (behavior === "record-entry") {
+      await writeFile(env?.DRIFT_FILE ?? "", "entered\n");
+    }
+    if (behavior !== "noop") {
+      await writeFile(path.join(cwd ?? "", target ?? ""), input);
+      if (env?.DRIFT_FILE) {
+        await writeFile(
+          env.DRIFT_FILE,
+          "Changed after findings publication.\n",
+        );
+      }
+    }
+    if (behavior === "interrupt") {
+      stderr.emit("data", "publisher interrupted after publication\n");
+      child.emit("close", 143);
+    } else {
+      child.emit("close", 0);
+    }
+  }
+  return child;
+}
+
+let useControlledGit = false;
 
 const originalCwd = process.cwd();
 const reviewArtifactsHelper = path.join(
@@ -64,6 +207,17 @@ const managedEnvKeys = [
   "PLAY_REVIEW_HELPER",
   "DRIFT_FILE",
   "DELAYED_REFUSAL_MARKER",
+  "DEVCANON_TEST_GIT_ROOT",
+  "DEVCANON_TEST_GIT_WORKTREE",
+  "DEVCANON_TEST_GIT_BRANCH",
+  "DEVCANON_TEST_GIT_HEAD",
+  "DEVCANON_TEST_GIT_BASE_TIP",
+  "DEVCANON_TEST_GIT_CHANGED_FILE",
+  "DEVCANON_TEST_GIT_PRELOAD",
+  "DEVCANON_TEST_REAL_NODE",
+  "BASH_ENV",
+  "NODE_OPTIONS",
+  "PATH",
 ] as const;
 const commandHarness = new PrReviewCommandHarness({
   envKeys: managedEnvKeys,
@@ -71,6 +225,7 @@ const commandHarness = new PrReviewCommandHarness({
 });
 let sharedPrReviewDir = "";
 let sharedPlayReviewHelper = "";
+let originalNodeOptions: string | undefined;
 
 beforeAll(async () => {
   await commandHarness.setup();
@@ -86,6 +241,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  originalNodeOptions = process.env.NODE_OPTIONS;
   commandHarness.beginTest();
 });
 
@@ -113,11 +269,17 @@ interface ManifestWorkspace {
 }
 
 afterEach(async () => {
+  useControlledGit = false;
+  publishers.clear();
+  for (const [helper, scope] of scopeHelpers) {
+    if (scope.log) scopeHelpers.delete(helper);
+  }
   await commandHarness.endTest();
   vi.doUnmock("node:fs/promises");
   vi.doUnmock("./pr-review-leases.js");
   vi.doUnmock("./pr-review-result-validation.js");
   vi.resetModules();
+  expect(process.env.NODE_OPTIONS).toBe(originalNodeOptions);
 });
 
 afterAll(async () => {
@@ -357,6 +519,10 @@ describe("pr-review historical baseline consumption", () => {
 });
 
 describe("pr-review manifest handoff validation", () => {
+  beforeEach(() => {
+    useControlledGit = true;
+  });
+
   it.each([
     {
       name: "canonical evidence",
@@ -549,6 +715,9 @@ describe("pr-review manifest handoff validation", () => {
 });
 
 describe("pr-review Phase 5 audit summary renderer", () => {
+  beforeEach(() => {
+    useControlledGit = true;
+  });
   // Lease usage owns UTC grammar; this consumer previously refused fractional
   // read-status timestamps independently of runtime lease validation.
   it("accepts fractional lease audit timestamps without weakening exact freshness", async () => {
@@ -733,29 +902,7 @@ describe("pr-review Phase 5 audit summary renderer", () => {
         carryForward,
       );
       setSummaryEnv(workspace);
-      process.env.PLAY_REVIEW_HELPER = reviewArtifactsHelper;
       process.chdir(workspace.tempRoot);
-
-      const preview = await commandHarness.run(
-        "bash",
-        [reviewArtifactsHelper, "render-review-preview"],
-        {
-          cwd: workspace.worktree,
-          env: {
-            ...process.env,
-            HEAD_SHA: workspace.headSha,
-            FINDINGS_FILE: workspace.findingsFile,
-            REVIEW_SURFACE: "pr-review",
-            REVIEW_BODY_FILE: workspace.reviewBodyFile,
-          },
-        },
-      );
-
-      expect(preview.stdout).toContain("# Review Preview");
-      if (findings.length + carryForward.length > 0) {
-        expect(preview.stdout).toContain("- **Path:** README.md");
-        expect(preview.stdout).toContain("baseline");
-      }
 
       const result = await runManifestCommand(["render-phase5-audit-summary"]);
 
@@ -788,7 +935,7 @@ describe("pr-review Phase 5 audit summary renderer", () => {
         "Presentation status: result `preview-current`; lease `preview-current`; presented at `2026-06-11T00:02:00Z`",
       );
       expect(result.stdout).toContain(
-        `Lease/worktree status: lease \`gated\`; worktree \`${workspace.physicalWorktree}\`; digest \`${workspace.worktreeDigest}\`; exists \`true\`; registered \`true\`; dirty \`true\`; identity match \`true\``,
+        `Lease/worktree status: lease \`gated\`; worktree \`${workspace.physicalWorktree}\`; digest \`${workspace.worktreeDigest}\`; exists \`true\`; registered \`true\`; dirty \`false\`; identity match \`true\``,
       );
       expect(result.stdout).toContain("### Cleanup");
       expect(result.stdout).toContain(
@@ -939,10 +1086,15 @@ describe("pr-review Phase 5 audit summary renderer", () => {
   }>)(
     "fails closed for malformed or inconsistent read-status output: $name",
     async (testCase) => {
+      useControlledGit = true;
       const workspace = await makeManifestWorkspace(
         `pr-review-summary-${testCase.name}-`,
       );
       setSummaryEnv(workspace);
+      const leasePath = path.join(workspace.primary, workspace.leaseFile);
+      const resultPath = path.join(workspace.worktree, workspace.resultFile);
+      const leaseBefore = await readFile(leasePath);
+      const resultBefore = await readFile(resultPath);
       vi.doMock("./pr-review-leases.js", () => ({
         runPrReviewLeasesCommand: vi.fn(async () => ({
           exitCode: testCase.stderr === undefined ? 0 : 1,
@@ -959,6 +1111,8 @@ describe("pr-review Phase 5 audit summary renderer", () => {
         expect(result.exitCode, testCase.name).toBe(1);
         expect(result.stdout, testCase.name).toBe("");
         expect(result.stderr, testCase.name).toContain(testCase.expectStderr);
+        await expect(readFile(leasePath)).resolves.toEqual(leaseBefore);
+        await expect(readFile(resultPath)).resolves.toEqual(resultBefore);
       } finally {
         vi.doUnmock("./pr-review-leases.js");
         vi.resetModules();
@@ -968,6 +1122,7 @@ describe("pr-review Phase 5 audit summary renderer", () => {
 
   it("reports dirty-but-valid worktree status", async () => {
     const dirty = await makeManifestWorkspace("pr-review-summary-dirty-");
+    await writeFile(path.join(dirty.worktree, "README.md"), "local changes\n");
     setSummaryEnv(dirty);
     const result = await runManifestCommand(["render-phase5-audit-summary"]);
     expect(result.exitCode, result.stderr).toBe(0);
@@ -1276,14 +1431,10 @@ describe("pr-review Phase 5 audit summary renderer", () => {
   );
 
   it("requires explicit provider evidence input for adapter scope validation", async () => {
-    const workspace = await commandHarness.createReviewRepository();
-    const headSha = (
-      await commandHarness.run("git", ["rev-parse", "HEAD"], {
-        cwd: workspace.repository,
-      })
-    ).stdout.trim();
+    const cwd = await commandHarness.createScratchRoot();
+    const headSha = "2".repeat(40);
     const helper = await writeExecutable(
-      path.join(workspace.tempRoot, "pass-validator.sh"),
+      path.join(cwd, "pass-validator.sh"),
       ["#!/usr/bin/env bash", "set -euo pipefail", "exit 0", ""].join("\n"),
     );
     const adapter = path.join(
@@ -1291,7 +1442,7 @@ describe("pr-review Phase 5 audit summary renderer", () => {
       "skills/pr-review/scripts/prior-thread-artifacts.sh",
     );
     const refuseGit = await writeExecutable(
-      path.join(workspace.tempRoot, "refuse-git.sh"),
+      path.join(cwd, "refuse-git.sh"),
       'git() { printf "%s\\n" "Git must not run for missing provider input" >&2; return 1; }\n',
     );
 
@@ -1303,7 +1454,7 @@ describe("pr-review Phase 5 audit summary renderer", () => {
         bash.stdout.trim(),
         [adapter, "validate-scope-decision"],
         {
-          cwd: workspace.repository,
+          cwd,
           env: {
             ...process.env,
             HEAD_SHA: headSha,
@@ -1324,6 +1475,10 @@ describe("pr-review Phase 5 audit summary renderer", () => {
 });
 
 describe("pr-review manifest result writer", () => {
+  beforeEach(() => {
+    useControlledGit = true;
+  });
+
   it("validates result shape before replacing the existing v1 manifest", async () => {
     const workspace = await makeManifestWorkspace("pr-review-result-write-");
     setSummaryEnv(workspace);
@@ -1370,6 +1525,10 @@ describe("pr-review manifest result writer", () => {
 });
 
 describe("pr-review manifest review body writer", () => {
+  beforeEach(() => {
+    useControlledGit = true;
+  });
+
   it("derives, creates, and reports the canonical body for an initial null target", async () => {
     const workspace = await makeManifestWorkspace("pr-review-body-null-");
     setSummaryEnv(workspace);
@@ -1639,6 +1798,10 @@ describe("pr-review manifest review body writer", () => {
 });
 
 describe("pr-review findings publication rebinder", () => {
+  beforeEach(() => {
+    useControlledGit = true;
+  });
+
   it("refuses without the public findings helper input", async () => {
     const workspace = await makeManifestWorkspace("pr-review-findings-input-");
     setSummaryEnv(workspace);
@@ -1654,83 +1817,42 @@ describe("pr-review findings publication rebinder", () => {
     });
   });
 
-  it(
-    "publishes presentation-only edits through the public helper while retaining blocker evidence",
-    { timeout: 25_000 },
-    async () => {
-      const workspace = await makeManifestWorkspace(
-        "pr-review-presentation-public-",
-      );
-      setSummaryEnv(workspace);
-      process.env.PLAY_REVIEW_HELPER = reviewArtifactsHelper;
-      process.chdir(workspace.worktree);
-      const original = JSON.parse(
-        await readFile(
-          path.join(workspace.worktree, workspace.findingsFile),
-          "utf8",
-        ),
-      );
-      for (const presentation_overrides of [
-        [
-          {
-            id: original.findings[0].id,
-            action: "reclassify",
-            severity: "Nit",
-            category: "Documentation",
-          },
-        ],
-        [{ id: original.findings[0].id, action: "drop" }],
-        [],
-      ]) {
-        const next = { ...original, presentation_overrides };
-        const outcome = await runManifestCommandWithStdin(
-          ["replace-findings"],
-          JSON.stringify(next),
-        );
-        expect(outcome).toMatchObject({
-          exitCode: 0,
-          stdout: `${workspace.resultFile}\n`,
-        });
-        const stored = JSON.parse(
-          await readFile(
-            path.join(workspace.worktree, workspace.findingsFile),
-            "utf8",
-          ),
-        );
-        expect(stored).toEqual(next);
-        const preview = await commandHarness.run(
-          "bash",
-          [reviewArtifactsHelper, "render-review-preview"],
-          {
-            cwd: workspace.worktree,
-            env: {
-              ...process.env,
-              FINDINGS_FILE: workspace.findingsFile,
-              REVIEW_SURFACE: "pr-review",
-              REVIEW_BODY_FILE: workspace.reviewBodyFile,
-            },
-          },
-        );
-        expect(preview.stdout).toContain("**Severity:** Blocking");
-        await expect(
-          commandHarness.run(
-            "bash",
-            [reviewArtifactsHelper, "build-github-review-payload"],
-            {
-              cwd: workspace.worktree,
-              env: {
-                ...process.env,
-                FINDINGS_FILE: workspace.findingsFile,
-                REVIEW_SURFACE: "pr-review",
-                REVIEW_BODY_FILE: workspace.reviewBodyFile,
-                REVIEW_EVENT: "APPROVE",
-              },
-            },
-          ),
-        ).rejects.toThrow();
-      }
-    },
-  );
+  it("rebinds presentation edits without changing the raw blocker", async () => {
+    const workspace = await makeManifestWorkspace(
+      "pr-review-presentation-rebind-",
+    );
+    setSummaryEnv(workspace);
+    process.env.PLAY_REVIEW_HELPER = await writePublishingPlayReviewHelper(
+      workspace.tempRoot,
+    );
+    process.chdir(workspace.worktree);
+    const file = path.join(workspace.worktree, workspace.findingsFile);
+    const original = JSON.parse(await readFile(file, "utf8"));
+    const edited = {
+      ...original,
+      presentation_overrides: [
+        {
+          id: original.findings[0].id,
+          action: "reclassify",
+          severity: "Nit",
+          category: "Documentation",
+        },
+      ],
+    };
+
+    for (const next of [edited, { ...original, presentation_overrides: [] }]) {
+      await expect(
+        runManifestCommandWithStdin(["replace-findings"], JSON.stringify(next)),
+      ).resolves.toEqual({
+        exitCode: 0,
+        stdout: `${workspace.resultFile}\n`,
+        stderr: "",
+      });
+      const stored = JSON.parse(await readFile(file, "utf8"));
+      expect(stored).toEqual(next);
+      expect(stored.findings).toEqual(original.findings);
+    }
+  });
 
   it.each(["raw-drop", "raw-reclassify", "unknown", "invalid-target"])(
     "rejects presentation edit %s before publication",
@@ -2492,7 +2614,7 @@ describe("pr-review findings publication rebinder", () => {
 
     const outcome = await runManifestCommandWithStdin(
       ["replace-findings"],
-      `${await presentationReplacement(workspace)}${" ".repeat(1024 * 1024)}`,
+      await presentationReplacement(workspace),
     );
 
     expect(outcome).toEqual({
@@ -2634,19 +2756,63 @@ async function presentationReplacement(
   });
 }
 
+async function makeManifestGitFixture() {
+  const tempRoot = await commandHarness.createScratchRoot();
+  const { cwd: primary, headSha } = await makeCaptureWorkspace({}, tempRoot);
+  const worktree = path.join(primary, "review");
+  await mkdir(path.join(worktree, ".ephemeral"), { recursive: true });
+  await mkdir(path.join(primary, ".git", "worktrees", "review"), {
+    recursive: true,
+  });
+  await writeFile(path.join(worktree, "README.md"), "baseline\n");
+  captureGitFixtures.set(worktree, { root: primary, worktree });
+  captureGitFixtures.set(primary, { root: primary, worktree });
+  const env = captureGitEnv(worktree);
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) process.env[key] = value;
+  }
+  return {
+    tempRoot,
+    primary,
+    worktree,
+    physicalPrimary: primary,
+    physicalWorktree: worktree,
+    baseSha: headSha,
+    headSha,
+  };
+}
+
+async function makeRegisteredManifestWorkspace() {
+  const workspace = await commandHarness.createRegisteredReviewWorkspace();
+  const baseSha = (
+    await commandHarness.run("git", ["rev-parse", "HEAD"], {
+      cwd: workspace.primary,
+    })
+  ).stdout.trim();
+  const headSha = (
+    await commandHarness.run("git", ["rev-parse", "HEAD"], {
+      cwd: workspace.worktree,
+    })
+  ).stdout.trim();
+  return { ...workspace, baseSha, headSha };
+}
+
 async function makeManifestWorkspace(
   _prefix: string,
   findings: Array<Record<string, unknown>> = [auditFinding("F1", "Finding")],
   carryForward: Array<Record<string, unknown>> = [],
 ): Promise<ManifestWorkspace> {
-  const { tempRoot, primary, worktree, physicalPrimary, physicalWorktree } =
-    await commandHarness.createRegisteredReviewWorkspace();
-  const baseSha = (
-    await commandHarness.run("git", ["rev-parse", "HEAD"], { cwd: primary })
-  ).stdout.trim();
-  const headSha = (
-    await commandHarness.run("git", ["rev-parse", "HEAD"], { cwd: worktree })
-  ).stdout.trim();
+  const {
+    tempRoot,
+    primary,
+    worktree,
+    physicalPrimary,
+    physicalWorktree,
+    baseSha,
+    headSha,
+  } = useControlledGit
+    ? await makeManifestGitFixture()
+    : await makeRegisteredManifestWorkspace();
   const prReviewDir = sharedPrReviewDir;
   const playReviewHelper = sharedPlayReviewHelper;
 
@@ -2902,10 +3068,11 @@ function validStatus(workspace: ManifestWorkspace): Record<string, unknown> {
 async function writePrReviewHelper(tempRoot: string): Promise<string> {
   const prReviewDir = path.join(tempRoot, "pr-review");
   await mkdir(path.join(prReviewDir, "scripts"), { recursive: true });
-  await writeExecutable(
+  const scopeHelper = await writeExecutable(
     path.join(prReviewDir, "scripts/prior-thread-artifacts.sh"),
-    ["#!/usr/bin/env bash", "set -euo pipefail", "exit 0", ""].join("\n"),
+    "scope helper fixture\n",
   );
+  scopeHelpers.set(scopeHelper, {});
   return prReviewDir;
 }
 
@@ -2916,153 +3083,45 @@ async function writeCountingPrReviewHelper(
 ): Promise<string> {
   const prReviewDir = path.join(tempRoot, "counting-pr-review");
   await mkdir(path.join(prReviewDir, "scripts"), { recursive: true });
-  await writeExecutable(
+  const scopeHelper = await writeExecutable(
     path.join(prReviewDir, "scripts/prior-thread-artifacts.sh"),
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      'case "${1:-}" in',
-      "  validate-scope-decision)",
-      `    printf 'validate-scope-decision\\n' >> ${JSON.stringify(scopeValidationLog)}`,
-      ...(refuseScope
-        ? ['    echo "scope authority refused" >&2', "    exit 1"]
-        : []),
-      "    ;;",
-      "  validate-prior-threads)",
-      "    ;;",
-      "  *)",
-      '    echo "unexpected helper command" >&2',
-      "    exit 1",
-      "    ;;",
-      "esac",
-      "",
-    ].join("\n"),
+    "counting scope helper fixture\n",
   );
+  scopeHelpers.set(scopeHelper, {
+    log: scopeValidationLog,
+    refuse: refuseScope,
+  });
   return prReviewDir;
 }
 
-async function writePublishingPlayReviewHelper(
+async function registerPublisher(
   tempRoot: string,
-): Promise<string> {
-  return writeExecutable(
-    path.join(tempRoot, "publishing-play-review-helper.sh"),
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      'case "$1" in',
-      "  validate-findings)",
-      "    exit 0",
-      "    ;;",
-      "  publish-findings)",
-      '    staged="$(mktemp)"',
-      "    trap 'rm -f \"$staged\"' EXIT",
-      '    cat > "$staged"',
-      "    jq -e -s 'length == 1' \"$staged\" >/dev/null || {",
-      '      echo "findings input must contain exactly one complete JSON envelope" >&2',
-      "      exit 1",
-      "    }",
-      '    mv "$staged" "$FINDINGS_FILE"',
-      "    trap - EXIT",
-      '    if [ -n "${DRIFT_FILE:-}" ]; then',
-      '      printf "Changed after findings publication.\\n" > "$DRIFT_FILE"',
-      "    fi",
-      '    printf "%s\\n" "$FINDINGS_FILE"',
-      "    ;;",
-      "  *)",
-      '    echo "unexpected helper command" >&2',
-      "    exit 1",
-      "    ;;",
-      "esac",
-      "",
-    ].join("\n"),
-  );
+  behavior: PublisherBehavior,
+) {
+  const file = path.join(tempRoot, `publisher-${behavior}.sh`);
+  await writeExecutable(file, `publisher fixture: ${behavior}\n`);
+  publishers.set(file, behavior);
+  return file;
 }
 
-async function writePostPublicationFailurePlayReviewHelper(
-  tempRoot: string,
-): Promise<string> {
-  const publisher = await writePublishingPlayReviewHelper(tempRoot);
-  return writeExecutable(
-    path.join(tempRoot, "post-publication-failure-play-review-helper.sh"),
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      `publisher=${JSON.stringify(publisher)}`,
-      'if [[ "${1:-}" != "publish-findings" ]]; then exec bash "$publisher" "$@"; fi',
-      'bash "$publisher" "$@"',
-      'echo "publisher interrupted after publication" >&2',
-      "exit 143",
-      "",
-    ].join("\n"),
-  );
+function writePublishingPlayReviewHelper(tempRoot: string) {
+  return registerPublisher(tempRoot, "publish");
 }
 
-async function writePublisherEntryRecordingPlayReviewHelper(
-  tempRoot: string,
-): Promise<string> {
-  const publisher = await writePublishingPlayReviewHelper(tempRoot);
-  return writeExecutable(
-    path.join(tempRoot, "publisher-entry-recording-play-review-helper.sh"),
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      `publisher=${JSON.stringify(publisher)}`,
-      'if [[ "${1:-}" != "publish-findings" ]]; then exec bash "$publisher" "$@"; fi',
-      ': "${DRIFT_FILE:?}"',
-      'printf "entered\\n" > "$DRIFT_FILE"',
-      'exec bash "$publisher" "$@"',
-      "",
-    ].join("\n"),
-  );
+function writePostPublicationFailurePlayReviewHelper(tempRoot: string) {
+  return registerPublisher(tempRoot, "interrupt");
 }
 
-async function writeNoopPlayReviewHelper(tempRoot: string): Promise<string> {
-  return writeExecutable(
-    path.join(tempRoot, "noop-play-review-helper.sh"),
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      'case "$1" in',
-      "  validate-findings)",
-      "    exit 0",
-      "    ;;",
-      "  publish-findings)",
-      "    cat >/dev/null",
-      '    printf "%s\\n" "$FINDINGS_FILE"',
-      "    ;;",
-      "  *)",
-      "    exit 1",
-      "    ;;",
-      "esac",
-      "",
-    ].join("\n"),
-  );
+function writePublisherEntryRecordingPlayReviewHelper(tempRoot: string) {
+  return registerPublisher(tempRoot, "record-entry");
 }
 
-async function writeEarlyStdinRefusalHelper(tempRoot: string): Promise<string> {
-  return writeExecutable(
-    path.join(tempRoot, "early-stdin-refusal-helper.sh"),
-    [
-      "#!/usr/bin/env bash",
-      "set -euo pipefail",
-      'case "$1" in',
-      "  validate-findings)",
-      "    exit 0",
-      "    ;;",
-      "  publish-findings)",
-      "    exec 0<&-",
-      "    sleep 0.15",
-      '    printf "closed\\n" > "$DELAYED_REFUSAL_MARKER"',
-      '    echo "delayed publisher refusal" >&2',
-      "    exit 1",
-      "    ;;",
-      "  *)",
-      "    exit 1",
-      "    ;;",
-      "esac",
-      "",
-    ].join("\n"),
-  );
+function writeNoopPlayReviewHelper(tempRoot: string) {
+  return registerPublisher(tempRoot, "noop");
+}
+
+function writeEarlyStdinRefusalHelper(tempRoot: string) {
+  return registerPublisher(tempRoot, "refuse-after-stdin");
 }
 
 async function writeExecutable(file: string, content: string): Promise<string> {

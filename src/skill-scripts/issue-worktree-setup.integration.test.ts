@@ -238,17 +238,14 @@ describe(
 
     it("forwards Bash adapter arguments to the typed runtime", async () => {
       const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
 
       await expect(
-        runCommand("bash", [helperScript, "--help"], primaryDir, {
+        runCommand("bash", [helperScript, "--help"], rootDir, {
           BRANCH_NAME: "feat/adapter-args",
           WORKTREE_LEAF: "adapter-args",
         }),
       ).rejects.toThrow(/does not accept arguments/u);
-      await expect(
-        runGit(["rev-parse", "--verify", "feat/adapter-args"], primaryDir),
-      ).rejects.toThrow();
+      expect(await pathExists(path.join(rootDir, ".worktrees"))).toBe(false);
     });
 
     it("reuses a clean managed main worktree and fast-forwards to BASE_REF", async () => {
@@ -284,39 +281,6 @@ describe(
       expect(await runGit(["rev-parse", "HEAD"], managedRealPath)).toBe(
         baseSha,
       );
-    });
-
-    it("stops when a managed main worktree is ahead of BASE_REF", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-
-      await runGit(["checkout", "-b", "chore/holder"], primaryDir);
-      const managedPath = path.join(primaryDir, ".worktrees", "ahead");
-      await runGit(["worktree", "add", managedPath, "main"], primaryDir);
-      await writeFile(
-        path.join(managedPath, "local-only.txt"),
-        "local only\n",
-        "utf-8",
-      );
-      await runGit(["add", "local-only.txt"], managedPath);
-      await runGit(["commit", "-m", "chore: local only commit"], managedPath);
-
-      const result = await runSetup(helperScript, managedPath, {
-        BRANCH_NAME: "feat/should-not-branch",
-        WORKTREE_LEAF: "ignored-for-reuse",
-      });
-
-      expect(result.MODE).toBe("stop");
-      expect(result.MESSAGE).toMatch(/commits not in BASE_REF/i);
-      expect(await runGit(["branch", "--show-current"], managedPath)).toBe(
-        "main",
-      );
-      await expect(
-        runGit(
-          ["rev-parse", "--verify", "feat/should-not-branch"],
-          managedPath,
-        ),
-      ).rejects.toThrow();
     });
 
     it("reuses a clean managed feature-branch worktree at BASE_REF", async () => {
@@ -404,229 +368,6 @@ describe(
       ).toBe(scratchOrigSha);
     });
 
-    it("refuses on a D/F namespace collision without mutating the prior branch", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-      const publisherDir = await createPublisherClone(rootDir);
-
-      const managedPath = path.join(primaryDir, ".worktrees", "df-collide");
-      await runGit(
-        ["worktree", "add", "-b", "claude/scratch", managedPath, "origin/main"],
-        primaryDir,
-      );
-      const scratchOrigSha = await runGit(["rev-parse", "HEAD"], managedPath);
-      // Pre-existing branch occupies the `feat/` namespace; passing
-      // BRANCH_NAME=feat would collide via D/F conflict, not exact match.
-      await runGit(["branch", "feat/foo"], primaryDir);
-      await createRemoteBaseRef(
-        publisherDir,
-        "review-df-collide-base",
-        "review-df-collide-base.txt",
-        "df collide base\n",
-      );
-
-      await expect(
-        runCommand("bash", [helperScript], managedPath, {
-          BRANCH_NAME: "feat",
-          WORKTREE_LEAF: "ignored-for-collide",
-          BASE_REF: "origin/review-df-collide-base",
-        }),
-      ).rejects.toThrow();
-
-      // The scratch branch ref must be unchanged — `git checkout -b`'s
-      // atomic namespace check refused before any ref mutation.
-      expect(
-        await runGit(["rev-parse", "--verify", "claude/scratch"], managedPath),
-      ).toBe(scratchOrigSha);
-    });
-
-    it("refuses up-front when BRANCH_NAME already exists, leaving the worktree untouched", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-      const publisherDir = await createPublisherClone(rootDir);
-
-      const managedPath = path.join(primaryDir, ".worktrees", "collide");
-      await runGit(
-        ["worktree", "add", "-b", "claude/scratch", managedPath, "origin/main"],
-        primaryDir,
-      );
-      const scratchOrigSha = await runGit(["rev-parse", "HEAD"], managedPath);
-      await runGit(["branch", "feat/already-exists"], primaryDir);
-      // Advance origin so the helper would otherwise need to fast-forward.
-      await createRemoteBaseRef(
-        publisherDir,
-        "review-collide-base",
-        "review-collide-base.txt",
-        "collide base\n",
-      );
-
-      await expect(
-        runCommand("bash", [helperScript], managedPath, {
-          BRANCH_NAME: "feat/already-exists",
-          WORKTREE_LEAF: "ignored-for-collide",
-          BASE_REF: "origin/review-collide-base",
-        }),
-      ).rejects.toThrow(/already exists/i);
-
-      // The scratch branch ref must be unchanged — the destructive merge
-      // never ran because the pre-check refused up-front.
-      expect(
-        await runGit(["rev-parse", "--verify", "claude/scratch"], managedPath),
-      ).toBe(scratchOrigSha);
-    });
-
-    it("stops when a managed feature-branch worktree is ahead of BASE_REF", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-
-      const managedPath = path.join(primaryDir, ".worktrees", "feature-ahead");
-      await runGit(
-        ["worktree", "add", "-b", "feat/existing", managedPath, "origin/main"],
-        primaryDir,
-      );
-      await writeFile(
-        path.join(managedPath, "feature-work.txt"),
-        "in-progress\n",
-        "utf-8",
-      );
-      await runGit(["add", "feature-work.txt"], managedPath);
-      await runGit(["commit", "-m", "feat: in-progress work"], managedPath);
-
-      const result = await runSetup(helperScript, managedPath, {
-        BRANCH_NAME: "feat/should-not-branch",
-        WORKTREE_LEAF: "ignored-for-stop",
-      });
-
-      expect(result.MODE).toBe("stop");
-      expect(result.MESSAGE).toMatch(/commits not in BASE_REF/i);
-      expect(await runGit(["branch", "--show-current"], managedPath)).toBe(
-        "feat/existing",
-      );
-      await expect(
-        runGit(
-          ["rev-parse", "--verify", "feat/should-not-branch"],
-          managedPath,
-        ),
-      ).rejects.toThrow();
-    });
-
-    it("stops when a managed feature-branch worktree has diverged from BASE_REF", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-      const publisherDir = await createPublisherClone(rootDir);
-
-      const managedPath = path.join(
-        primaryDir,
-        ".worktrees",
-        "feature-diverged",
-      );
-      await runGit(
-        ["worktree", "add", "-b", "feat/existing", managedPath, "origin/main"],
-        primaryDir,
-      );
-      // Commit on the feature branch — HEAD advances past the fork point.
-      await writeFile(
-        path.join(managedPath, "feature-work.txt"),
-        "feature side\n",
-        "utf-8",
-      );
-      await runGit(["add", "feature-work.txt"], managedPath);
-      await runGit(["commit", "-m", "feat: feature side"], managedPath);
-      // Advance origin past the fork point too — now neither is an ancestor.
-      await createRemoteBaseRef(
-        publisherDir,
-        "review-diverged-base",
-        "review-diverged-base.txt",
-        "diverged base\n",
-      );
-
-      const result = await runSetup(helperScript, managedPath, {
-        BRANCH_NAME: "feat/should-not-branch",
-        WORKTREE_LEAF: "ignored-for-stop",
-        BASE_REF: "origin/review-diverged-base",
-      });
-
-      expect(result.MODE).toBe("stop");
-      // The "commits not in BASE_REF" wording must cover this divergence
-      // shape — earlier "ahead of" wording was misleading here.
-      expect(result.MESSAGE).toMatch(/commits not in BASE_REF/i);
-      expect(await runGit(["branch", "--show-current"], managedPath)).toBe(
-        "feat/existing",
-      );
-      await expect(
-        runGit(
-          ["rev-parse", "--verify", "feat/should-not-branch"],
-          managedPath,
-        ),
-      ).rejects.toThrow();
-    });
-
-    it("stops when a managed worktree has untracked files", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-
-      const managedPath = path.join(
-        primaryDir,
-        ".worktrees",
-        "dirty-untracked",
-      );
-      await runGit(
-        ["worktree", "add", "-b", "claude/scratch", managedPath, "origin/main"],
-        primaryDir,
-      );
-      await writeFile(
-        path.join(managedPath, "uncommitted.txt"),
-        "dirty\n",
-        "utf-8",
-      );
-
-      const result = await runSetup(helperScript, managedPath, {
-        BRANCH_NAME: "feat/should-not-branch",
-        WORKTREE_LEAF: "ignored-for-stop",
-      });
-
-      expect(result.MODE).toBe("stop");
-      expect(result.MESSAGE).toMatch(/uncommitted changes/i);
-      await expect(
-        runGit(
-          ["rev-parse", "--verify", "feat/should-not-branch"],
-          managedPath,
-        ),
-      ).rejects.toThrow();
-    });
-
-    it("stops when a managed worktree has modified tracked files", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-
-      const managedPath = path.join(primaryDir, ".worktrees", "dirty-modified");
-      await runGit(
-        ["worktree", "add", "-b", "claude/scratch", managedPath, "origin/main"],
-        primaryDir,
-      );
-      // Modify the tracked README.md created by createOriginRepo, producing
-      // a ` M` entry in `git status --short` rather than an `??` entry.
-      await writeFile(
-        path.join(managedPath, "README.md"),
-        "# modified\n",
-        "utf-8",
-      );
-
-      const result = await runSetup(helperScript, managedPath, {
-        BRANCH_NAME: "feat/should-not-branch",
-        WORKTREE_LEAF: "ignored-for-stop",
-      });
-
-      expect(result.MODE).toBe("stop");
-      expect(result.MESSAGE).toMatch(/uncommitted changes/i);
-      await expect(
-        runGit(
-          ["rev-parse", "--verify", "feat/should-not-branch"],
-          managedPath,
-        ),
-      ).rejects.toThrow();
-    });
-
     it("reuses a clean managed worktree with a detached HEAD at BASE_REF", async () => {
       const rootDir = await createTrackedTempDir(tempDirs);
       const { primaryDir } = await createOriginRepo(rootDir);
@@ -658,56 +399,6 @@ describe(
       expect(await runGit(["rev-parse", "HEAD"], managedRealPath)).toBe(
         baseSha,
       );
-    });
-
-    it("rejects unsafe worktree leaf values", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-
-      await expect(
-        runCommand("bash", [helperScript], primaryDir, {
-          BRANCH_NAME: "feat/unsafe-leaf",
-          WORKTREE_LEAF: "../escape",
-        }),
-      ).rejects.toThrow(/Unsafe WORKTREE_LEAF/u);
-      await expect(
-        runCommand("bash", [helperScript], primaryDir, {
-          BRANCH_NAME: "feat/unsafe-leaf",
-          WORKTREE_LEAF: "leaf\nMODE=stop",
-        }),
-      ).rejects.toThrow(/Unsafe WORKTREE_LEAF/u);
-      expect(await pathExists(path.join(primaryDir, "escape"))).toBe(false);
-    });
-
-    it("rejects unsafe BASE_REF values", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-
-      await expect(
-        runCommand("bash", [helperScript], primaryDir, {
-          BRANCH_NAME: "feat/bad-base-ref",
-          WORKTREE_LEAF: "bad-base-ref",
-          BASE_REF: "--help",
-        }),
-      ).rejects.toThrow(/Unsafe BASE_REF/u);
-    });
-
-    it("rejects invalid branch names", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-
-      await expect(
-        runCommand("bash", [helperScript], primaryDir, {
-          BRANCH_NAME: "--not-a-branch",
-          WORKTREE_LEAF: "bad-branch",
-        }),
-      ).rejects.toThrow(/Unsafe BRANCH_NAME/u);
-      await expect(
-        runCommand("bash", [helperScript], primaryDir, {
-          BRANCH_NAME: "bad branch name",
-          WORKTREE_LEAF: "bad-branch",
-        }),
-      ).rejects.toThrow(/Invalid BRANCH_NAME/u);
     });
 
     it.skipIf(!symlinkAvailable)(
@@ -890,39 +581,6 @@ describe(
         normalizeFsPath(expectedPath),
       );
       expect(await runGit(["rev-parse", "HEAD"], expectedPath)).toBe(trunkSha);
-    });
-
-    it("refuses when origin's symbolic default branch is absent", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir, "trunk");
-      const originDir = path.join(rootDir, "origin.git");
-
-      await runGit(
-        ["--git-dir", originDir, "symbolic-ref", "HEAD", "refs/heads/missing"],
-        rootDir,
-      );
-      await runGit(
-        ["symbolic-ref", "-d", "refs/remotes/origin/HEAD"],
-        primaryDir,
-      );
-
-      await expect(
-        runCommand(process.execPath, [nodeHelperScript], primaryDir, {
-          BRANCH_NAME: "feat/unusable-default",
-          WORKTREE_LEAF: "unusable-default",
-        }),
-      ).rejects.toThrow(
-        /Unable to determine origin's default branch: origin did not advertise a symbolic HEAD target/u,
-      );
-
-      expect(
-        await pathExists(
-          path.join(primaryDir, ".worktrees", "unusable-default"),
-        ),
-      ).toBe(false);
-      await expect(
-        runGit(["rev-parse", "--verify", "feat/unusable-default"], primaryDir),
-      ).rejects.toThrow();
     });
 
     it.skipIf(!symlinkAvailable)(

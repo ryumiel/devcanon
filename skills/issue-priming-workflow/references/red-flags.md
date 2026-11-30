@@ -20,7 +20,7 @@ Behavioral signals that this skill is being violated.
   of entering Candidate Closure and Source Freeze before downstream evidence
   and eventually continuing to Phase 7 branch review and Phase 8 PR creation
   unless a concrete blocker stops delivery
-- You ran PR delivery acceptance, full validation, or Branch Review while known source
+- You ran PR delivery acceptance, required validation, or Branch Review while known source
   impact reconciliation, focused proof/render parity, a required commit, or a
   clean exact candidate `HEAD` was still missing
 - You reused PR delivery acceptance, validation, review, or approval evidence after any

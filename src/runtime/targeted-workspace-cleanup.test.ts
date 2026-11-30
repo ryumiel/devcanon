@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as cleanupGit from "./cleanup-git.js";
 import {
   canonicalPath,
   collectWorktrees,
@@ -27,6 +28,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const roots: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.mocked(fs.lstat).mockImplementation(
     (await vi.importActual<typeof fs>("node:fs/promises")).lstat,
   );
@@ -62,9 +64,161 @@ async function fixture() {
   return { root, repo, target, head, args };
 }
 
+async function controlledTarget() {
+  const root = await fs.realpath(
+    await mkdtemp(path.join(os.tmpdir(), "target-cleanup-")),
+  );
+  roots.push(root);
+  const repo = path.join(root, "primary");
+  const target = path.join(root, "selected worktree");
+  await mkdir(repo);
+  await mkdir(target);
+  const head = "a".repeat(40);
+  const changedHead = "b".repeat(40);
+  const branch = "feature/selected";
+  const ref = `refs/heads/${branch}`;
+  const args = [
+    "--repo",
+    repo,
+    "--worktree",
+    target,
+    "--branch",
+    branch,
+    "--expected-head",
+    head,
+  ];
+  const state = {
+    location: target,
+    registered: true,
+    locked: false,
+    dirty: false,
+    worktreeHead: head,
+    branchHead: head,
+    defaultBranch: "main",
+    symbolic: false,
+    branchDeleteError: "",
+  };
+  function record(
+    directory: string,
+    name: string,
+    locked = false,
+  ): cleanupGit.WorktreeRecord {
+    return {
+      path: directory,
+      realPath: directory,
+      branch: name,
+      locked,
+      lockedReason: locked ? "fixture lock" : "",
+      prunable: false,
+    };
+  }
+
+  vi.spyOn(cleanupGit, "showTopLevel").mockResolvedValue(repo);
+  vi.spyOn(cleanupGit, "isBareRepository").mockResolvedValue(false);
+  vi.spyOn(cleanupGit, "collectWorktrees").mockImplementation(
+    async (cwd, includeUnavailable) => {
+      expect([cwd, includeUnavailable]).toEqual([repo, true]);
+      return [
+        record(repo, "main"),
+        ...(state.registered
+          ? [record(state.location, branch, state.locked)]
+          : []),
+      ];
+    },
+  );
+  vi.spyOn(cleanupGit, "resolveDefaultBranch").mockImplementation(
+    async () => state.defaultBranch,
+  );
+  vi.spyOn(cleanupGit, "showRefExists").mockImplementation(
+    async (cwd, selectedRef) => {
+      expect([cwd, selectedRef]).toEqual([repo, ref]);
+      return Boolean(state.branchHead);
+    },
+  );
+  vi.spyOn(cleanupGit, "revParse").mockImplementation(async (cwd, revision) => {
+    if (cwd === repo && revision === ref) return state.branchHead;
+    expect([cwd, revision]).toEqual([state.location, "HEAD"]);
+    return state.worktreeHead;
+  });
+  vi.spyOn(cleanupGit, "commitIsMerged").mockImplementation(
+    async (cwd, tip, base) => {
+      expect([cwd, tip, base]).toEqual([
+        repo,
+        head,
+        "refs/remotes/origin/main",
+      ]);
+      return true;
+    },
+  );
+  vi.spyOn(cleanupGit, "inspectNestedRepositories").mockResolvedValue([]);
+  vi.spyOn(cleanupGit, "ignoredContentBlocker").mockResolvedValue("");
+  vi.spyOn(cleanupGit, "worktreeStatus").mockImplementation(
+    async (directory) => {
+      expect(directory).toBe(state.location);
+      return state.dirty ? "?? untracked" : "";
+    },
+  );
+  const remove = vi
+    .spyOn(cleanupGit, "removeLinkedWorktree")
+    .mockImplementation(
+      async (cwd, directory, force, directories, identity, files) => {
+        expect([cwd, directory, force, directories, identity, files]).toEqual([
+          repo,
+          state.location,
+          false,
+          [".ephemeral"],
+          { head, branch },
+          [],
+        ]);
+        await rm(directory, { recursive: true });
+        state.registered = false;
+      },
+    );
+  const command = vi
+    .spyOn(cleanupGit, "git")
+    .mockImplementation(async (operands, cwd, allowed) => {
+      expect(cwd).toBe(repo);
+      const result = { stdout: "", stderr: "", exitCode: 0 };
+      if (operands[0] === "check-ref-format" && operands.length === 2) {
+        expect(operands[1]).toMatch(
+          /^refs\/heads\/(?:feature\/selected|main|other)$/u,
+        );
+        expect(allowed).toEqual([0, 1]);
+        return result;
+      }
+      if (operands.join(" ") === `cat-file -t ${head}`) {
+        expect(allowed).toEqual([0, 128]);
+        return { ...result, stdout: "commit\n" };
+      }
+      if (operands.join(" ") === `symbolic-ref --quiet ${ref}`) {
+        expect(allowed).toEqual([0, 1]);
+        return { ...result, exitCode: state.symbolic ? 0 : 1 };
+      }
+      if (operands.join(" ") === `update-ref --no-deref -d ${ref} ${head}`) {
+        if (state.branchDeleteError) throw new Error(state.branchDeleteError);
+        state.branchHead = "";
+        return result;
+      }
+      throw new Error(
+        `Unexpected targeted cleanup Git request: ${JSON.stringify(operands)}`,
+      );
+    });
+  return {
+    root,
+    repo,
+    target,
+    args,
+    head,
+    changedHead,
+    state,
+    remove,
+    command,
+  };
+}
+
 describe("targeted local cleanup", () => {
   it("refuses an unavailable filesystem root instead of repeating ancestor traversal", async () => {
-    const { repo, args } = await fixture();
+    const { repo, args, remove, command } = await controlledTarget();
     const root = path.parse(repo).root;
     const unavailable = path.join(
       root,
@@ -87,7 +241,10 @@ describe("targeted local cleanup", () => {
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain("no existing ancestor for cleanup target");
     expect(rootVisits).toBe(1);
-    expect(await showRefExists(repo, "refs/heads/feature/selected")).toBe(true);
+    expect(remove).not.toHaveBeenCalled();
+    expect(command.mock.calls.some(([args]) => args[0] === "update-ref")).toBe(
+      false,
+    );
   });
 
   it("rejects a missing expected commit without lazy-fetching from a promisor", async () => {
@@ -125,25 +282,24 @@ describe("targeted local cleanup", () => {
   });
 
   it("retries branch deletion after all checkout parent directories disappear", async () => {
-    const { root, repo, target, args } = await fixture();
-    const parent = path.join(root, "removed", "nested");
-    await mkdir(parent, { recursive: true });
-    const moved = path.join(parent, "checkout");
-    await git(["worktree", "move", target, moved], repo);
-    args[3] = moved;
-    await git(["worktree", "remove", moved], repo);
-    await rm(path.join(root, "removed"), { recursive: true });
-    const result = await runGitWorkspaceCleanupCommand([...args, "--execute"]);
-    expect(result.exitCode).toBe(0);
+    const fixture = await controlledTarget();
+    await rm(fixture.target, { recursive: true });
+    fixture.state.registered = false;
+    fixture.args[3] = path.join(fixture.root, "removed", "nested", "checkout");
+    const result = await runGitWorkspaceCleanupCommand([
+      ...fixture.args,
+      "--execute",
+    ]);
+    expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toContain("WORKTREE_STATUS=already-absent");
     expect(result.stdout).toContain("BRANCH_STATUS=removed");
-    expect(await showRefExists(repo, "refs/heads/feature/selected")).toBe(
-      false,
-    );
+    expect(fixture.remove).not.toHaveBeenCalled();
+    expect(fixture.state.branchHead).toBe("");
   });
 
   it("rejects incomplete target selection and broad force overrides before any cleanup", async () => {
-    const { repo, target, args } = await fixture();
+    const { target, args, command, remove, state, head } =
+      await controlledTarget();
     for (const invalid of [
       args.slice(0, -2),
       args.slice(2),
@@ -157,10 +313,10 @@ describe("targeted local cleanup", () => {
           .exitCode,
       ).toBe(2);
       expect(await canonicalPath(target)).not.toBeNull();
-      expect(await showRefExists(repo, "refs/heads/feature/selected")).toBe(
-        true,
-      );
+      expect(state.branchHead).toBe(head);
     }
+    expect(remove).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
   });
 
   it("previews without index, refs or registration writes and removes only selected local resources", async () => {
@@ -210,110 +366,153 @@ describe("targeted local cleanup", () => {
   });
 
   it.each([
-    "dirty",
-    "locked",
-    "primary",
-    "wrong-branch",
-    "wrong-head",
-    "missing-locked",
-    "missing",
-    "unregistered",
-    "default",
-  ])("retains %s targets", async (kind) => {
-    const { repo, target, head, args } = await fixture();
-    if (kind === "dirty")
-      await writeFile(path.join(target, "untracked"), "keep");
-    if (kind === "locked" || kind === "missing-locked")
-      await git(["worktree", "lock", target], repo);
+    ["dirty", "dirty-worktree"],
+    ["locked", "locked-worktree"],
+    ["primary", "primary-worktree"],
+    ["wrong-branch", "worktree-identity-mismatch"],
+    ["wrong-head", "worktree-identity-mismatch"],
+    ["missing-locked", "directory-registration-mismatch"],
+    ["missing", "directory-registration-mismatch"],
+    ["unregistered", "directory-registration-mismatch"],
+    ["default", "protected-branch"],
+  ] as const)("retains %s targets", async (kind, reason) => {
+    const fixture = await controlledTarget();
+    const { state, args } = fixture;
+    if (kind === "dirty") {
+      state.dirty = true;
+      await writeFile(path.join(fixture.target, "untracked"), "keep");
+    }
+    if (kind === "locked" || kind === "missing-locked") state.locked = true;
     if (kind === "primary") {
-      args[3] = repo;
+      args[3] = fixture.repo;
       args[5] = "main";
     }
     if (kind === "wrong-branch") args[5] = "other";
-    if (kind === "wrong-head") {
-      await writeFile(path.join(target, "file"), "new");
-      await git(["commit", "-am", "new"], target);
-    }
+    if (kind === "wrong-head") state.worktreeHead = fixture.changedHead;
     if (kind === "missing" || kind === "missing-locked")
-      await rm(target, { recursive: true });
-    if (kind === "unregistered") {
-      await git(["worktree", "remove", target], repo);
-      await mkdir(target);
-    }
-    if (kind === "default")
-      await git(
-        [
-          "symbolic-ref",
-          "refs/remotes/origin/HEAD",
-          "refs/remotes/origin/feature/selected",
-        ],
-        repo,
-      );
+      await rm(fixture.target, { recursive: true });
+    if (kind === "unregistered") state.registered = false;
+    if (kind === "default") state.defaultBranch = "feature/selected";
+
     const result = await runGitWorkspaceCleanupCommand([...args, "--execute"]);
+    expect(result.exitCode, result.stderr).toBe(1);
+    expect(result.stdout).toContain(`WORKTREE_REASON=${reason}\n`);
+    expect(fixture.remove).not.toHaveBeenCalled();
+    expect(
+      fixture.command.mock.calls.some(
+        ([command]) => command[0] === "update-ref",
+      ),
+    ).toBe(false);
+    expect(state.branchHead).toBe(fixture.head);
+    if (kind === "dirty")
+      await expect(
+        readFile(path.join(fixture.target, "untracked"), "utf8"),
+      ).resolves.toBe("keep");
+  });
+
+  it.each([
+    "dirty-or-untracked-submodule",
+    "submodule-local-only-work",
+    "shared-submodule-worktrees",
+  ])("blocks targeted removal on %s", async (reason) => {
+    const fixture = await controlledTarget();
+    const module = path.join(fixture.target, "module");
+    vi.mocked(cleanupGit.inspectNestedRepositories).mockResolvedValue([
+      {
+        path: module,
+        kind: "submodule",
+        gitDir: module,
+        commonDir: module,
+        reason,
+      },
+    ]);
+    const result = await runGitWorkspaceCleanupCommand([
+      ...fixture.args,
+      "--execute",
+    ]);
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain("STATUS=blocked");
-    expect(await showRefExists(repo, "refs/heads/feature/selected")).toBe(true);
-    expect(await revParse(repo, "HEAD")).toBe(head);
+    expect(result.stdout).toContain(`WORKTREE_REASON=${reason}:${module}`);
+    expect(fixture.remove).not.toHaveBeenCalled();
+    expect(fixture.state.branchHead).toBe(fixture.head);
+    expect(
+      fixture.command.mock.calls.some(([args]) => args[0] === "update-ref"),
+    ).toBe(false);
   });
 
   it("reports branch failure after verified removal and retries only that ref", async () => {
-    const { repo, target, args } = await fixture();
-    const lock = path.join(
-      repo,
-      ".git",
-      "refs",
-      "heads",
-      "feature",
-      "selected.lock",
-    );
-    await writeFile(lock, "locked");
-    const first = await runGitWorkspaceCleanupCommand([...args, "--execute"]);
+    const fixture = await controlledTarget();
+    fixture.state.branchDeleteError = "cannot lock fixture ref";
+    const args = [...fixture.args, "--execute"];
+    const first = await runGitWorkspaceCleanupCommand(args);
     expect(first.exitCode).toBe(1);
     expect(first.stdout).toContain("WORKTREE_STATUS=removed");
     expect(first.stdout).toContain("BRANCH_STATUS=failed");
-    expect(await canonicalPath(target)).toBeNull();
-    await rm(lock);
-    const retry = await runGitWorkspaceCleanupCommand([...args, "--execute"]);
+    expect(first.stdout).toContain("BRANCH_REASON=cannot lock fixture ref");
+    expect(await canonicalPath(fixture.target)).toBeNull();
+    expect(fixture.state.branchHead).toBe(fixture.head);
+    fixture.state.branchDeleteError = "";
+    const retry = await runGitWorkspaceCleanupCommand(args);
     expect(retry.exitCode).toBe(0);
     expect(retry.stdout).toContain("WORKTREE_STATUS=already-absent");
     expect(retry.stdout).toContain("BRANCH_STATUS=removed");
+    expect(fixture.remove).toHaveBeenCalledOnce();
+    expect(
+      fixture.command.mock.calls.filter(([args]) => args[0] === "update-ref"),
+    ).toHaveLength(2);
   });
 
   it("does not dereference a symbolic branch during an absent-target retry", async () => {
-    const { repo, target, head, args } = await fixture();
-    await git(["worktree", "remove", target], repo);
-    await git(
-      ["symbolic-ref", "refs/heads/feature/selected", "refs/heads/main"],
-      repo,
-    );
-    const result = await runGitWorkspaceCleanupCommand([...args, "--execute"]);
-    expect(result.exitCode).toBe(1);
+    const fixture = await controlledTarget();
+    await rm(fixture.target, { recursive: true });
+    fixture.state.registered = false;
+    fixture.state.symbolic = true;
+    const result = await runGitWorkspaceCleanupCommand([
+      ...fixture.args,
+      "--execute",
+    ]);
+    expect(result.exitCode, result.stderr).toBe(1);
     expect(result.stdout).toContain("BRANCH_REASON=symbolic-branch");
-    expect(await revParse(repo, "refs/heads/main")).toBe(head);
+    expect(
+      fixture.command.mock.calls.some(
+        ([command]) => command[0] === "update-ref",
+      ),
+    ).toBe(false);
+    expect(fixture.state.branchHead).toBe(fixture.head);
   });
 
-  it.each(["changed-tip", "used-elsewhere", "replacement"])(
+  it.each(["changed-tip", "used-elsewhere", "replacement"] as const)(
     "retains %s during absent-target retry",
     async (kind) => {
-      const { root, repo, target, args } = await fixture();
-      await git(["worktree", "remove", target], repo);
-      const replacement =
-        kind === "replacement" ? target : path.join(root, "elsewhere");
-      await git(["worktree", "add", replacement, "feature/selected"], repo);
-      if (kind !== "used-elsewhere") {
-        await writeFile(path.join(replacement, "file"), "changed");
-        await git(["commit", "-am", "changed"], replacement);
-        if (kind === "changed-tip")
-          await git(["worktree", "remove", replacement], repo);
+      const fixture = await controlledTarget();
+      const { state, target, root } = fixture;
+      if (kind !== "replacement") await rm(target, { recursive: true });
+      if (kind === "used-elsewhere") {
+        state.location = path.join(root, "elsewhere");
+        await mkdir(state.location);
+      } else if (kind === "changed-tip") {
+        state.registered = false;
+        state.branchHead = fixture.changedHead;
+      } else {
+        state.worktreeHead = fixture.changedHead;
       }
+
       const result = await runGitWorkspaceCleanupCommand([
-        ...args,
+        ...fixture.args,
         "--execute",
       ]);
-      expect(result.exitCode).toBe(1);
-      expect(await showRefExists(repo, "refs/heads/feature/selected")).toBe(
-        true,
-      );
+      expect(result.exitCode, result.stderr).toBe(1);
+      const explanation = {
+        "used-elsewhere": "BRANCH_REASON=branch-in-use",
+        "changed-tip": "BRANCH_REASON=branch-tip-mismatch",
+        replacement: "WORKTREE_REASON=worktree-identity-mismatch",
+      };
+      expect(result.stdout).toContain(explanation[kind]);
+      expect(fixture.remove).not.toHaveBeenCalled();
+      expect(
+        fixture.command.mock.calls.some(
+          ([command]) => command[0] === "update-ref",
+        ),
+      ).toBe(false);
     },
   );
 });

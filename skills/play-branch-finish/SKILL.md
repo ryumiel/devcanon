@@ -134,6 +134,12 @@ owner for the candidate correction or evidence; rerun affected checks and
 review after a changed candidate. No extra deliverable or confirmation applies
 when the repository has no such requirement.
 
+For DevCanon, verify the local evidence against the checkout's
+`docs/guidelines/pr-guideline.md` section **Local Validation Before Publication**.
+Both DevCanon validation routes require independent prepublication review.
+For other repositories, use their applicable validation requirements and the
+review gate of the calling workflow.
+
 **PR publication state.** Create a ready-for-review (non-draft) PR by default
 once implementation, required local validation and independent prepublication
 review required by the calling workflow are complete. Ordinary pending

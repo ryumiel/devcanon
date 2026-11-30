@@ -69,7 +69,7 @@ exact-digest user approval and all external authority gates. The note route
 never enters plan-only helpers, mechanical/reduced executor routes or combined planning review/auto
 handoff contracts. Batch continuation distinguishes preparation kind and exact
 identity in existing controller-local provenance. Both issue routes retain
-source protection, candidate closure, full checks, independent final branch
+source protection, candidate closure, required validation, independent final branch
 review and exact publication authority; changed source invalidates later evidence.
 
 ## Consequences

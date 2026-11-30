@@ -23,7 +23,7 @@
 
 ## Verification
 
-- [ ] `pnpm run check` passes
+- [ ] Required local validation passes <!-- List the full or focused checks run and their results. -->
 - [ ] Unit/integration tests added or updated
 - [ ] Manual testing: <!-- describe -->
 

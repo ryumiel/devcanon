@@ -57,7 +57,16 @@ export function relativeLeaseFile(root: string, leasePath: string): string {
 }
 
 /** Each suite owns its processes, cwd/environment snapshots, and case cleanup. */
-export function createPrReviewLeaseFixtures() {
+export function createPrReviewLeaseFixtures({
+  scratchOnly = false,
+  controlledGit,
+}: {
+  scratchOnly?: boolean;
+  controlledGit?: {
+    register: (root: string) => Promise<void>;
+    run: (args: readonly string[], cwd?: string) => Promise<string>;
+  };
+} = {}) {
   const identity = {
     repository: "owner/repo",
     prNumber: 432,
@@ -120,7 +129,7 @@ export function createPrReviewLeaseFixtures() {
 
   const commandHarness = new PrReviewCommandHarness({
     envKeys: managedEnvKeys,
-    seed: "review",
+    seed: scratchOnly || controlledGit ? "none" : "review",
   });
 
   let sharedReviewHelpers: Awaited<
@@ -176,6 +185,14 @@ export function createPrReviewLeaseFixtures() {
     args: readonly string[],
     options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
   ) {
+    if (command === "git" && controlledGit) {
+      return {
+        stdout: await controlledGit.run(args, options.cwd),
+        stderr: "",
+        exitCode: 0,
+        signal: null,
+      };
+    }
     return commandHarness.run(command, args, options);
   }
 
@@ -487,7 +504,39 @@ export function createPrReviewLeaseFixtures() {
     physicalWorktree: string;
   }> {
     void prefix;
+    if (controlledGit) {
+      const { tempRoot, physicalRepository: primary } =
+        await createControlledRepository();
+      const worktree = path.join(tempRoot, "review");
+      await execFileAsync("git", [
+        "-C",
+        primary,
+        "worktree",
+        "add",
+        "-b",
+        "review-topic",
+        worktree,
+        "HEAD",
+      ]);
+      await mkdir(path.join(worktree, ".ephemeral"));
+      return {
+        tempRoot,
+        primary,
+        worktree,
+        physicalPrimary: primary,
+        physicalWorktree: worktree,
+      };
+    }
     return commandHarness.createRegisteredReviewWorkspace("review-topic");
+  }
+
+  async function createControlledRepository() {
+    const tempRoot = await commandHarness.createScratchRoot();
+    const repository = path.join(tempRoot, "repo");
+    await mkdir(path.join(repository, ".ephemeral"), { recursive: true });
+    const physicalRepository = await realpath(repository);
+    await controlledGit?.register(physicalRepository);
+    return { tempRoot, repository, physicalRepository };
   }
 
   function requireSharedReviewHelpers(): NonNullable<
@@ -570,7 +619,9 @@ export function createPrReviewLeaseFixtures() {
   }: {
     canonical: boolean;
   }): Promise<TerminalAdvanceRefusalFixture> {
-    const repository = await commandHarness.createReviewRepository();
+    const repository = controlledGit
+      ? await createControlledRepository()
+      : await commandHarness.createReviewRepository();
     const worktree = canonical
       ? path.join(repository.physicalRepository, ".worktrees", "pr-432-review")
       : path.join(repository.tempRoot, "noncanonical-review");
@@ -647,31 +698,6 @@ export function createPrReviewLeaseFixtures() {
       handoffFile,
       handoffBytes,
     };
-  }
-
-  async function addAmbiguousTerminalCandidate(
-    fixture: TerminalAdvanceRefusalFixture,
-  ): Promise<void> {
-    const worktree = path.join(fixture.repository.tempRoot, "second-review");
-    await execFileAsync("git", [
-      "-C",
-      fixture.repository.physicalRepository,
-      "worktree",
-      "add",
-      "--detach",
-      worktree,
-      fixture.oldHead,
-    ]);
-    const worktreeDigest = discoveryWorktreeDigest(worktree);
-    const leaseFile = `.ephemeral/pr-432-${worktreeDigest}-lease.json`;
-    await writeFile(
-      path.join(fixture.repository.physicalRepository, leaseFile),
-      `${JSON.stringify(
-        abortedCommandLease(leaseFile, worktree, worktreeDigest),
-        null,
-        2,
-      )}\n`,
-    );
   }
 
   function setTerminalAdvanceEnv(primaryRoot: string, headSha: string): void {
@@ -854,41 +880,6 @@ export function createPrReviewLeaseFixtures() {
       prReviewLeaseHelperScript,
       playReviewHelper,
     };
-  }
-
-  async function writeCountingReviewHelperScripts(
-    tempRoot: string,
-    scopeValidationLog: string,
-  ): Promise<Awaited<ReturnType<typeof writeReviewHelperScripts>>> {
-    const helpers = await writeReviewHelperScripts(
-      path.join(tempRoot, "counting-helpers"),
-    );
-    const scopeHelper = path.join(
-      helpers.prReviewDir,
-      "scripts",
-      "prior-thread-artifacts.sh",
-    );
-    await writeFile(
-      scopeHelper,
-      [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        'case "${1:-}" in',
-        "  validate-scope-decision)",
-        `    printf 'validate-scope-decision\\n' >> ${JSON.stringify(scopeValidationLog)}`,
-        "    ;;",
-        "  validate-prior-threads)",
-        "    ;;",
-        "  *)",
-        '    echo "unexpected helper command" >&2',
-        "    exit 1",
-        "    ;;",
-        "esac",
-        "",
-      ].join("\n"),
-    );
-    await chmod(scopeHelper, 0o755);
-    return helpers;
   }
 
   async function writeResultArtifact(
@@ -1780,7 +1771,6 @@ export function createPrReviewLeaseFixtures() {
     discoveryWorktreeDigest,
     abortedCommandLease,
     postedCommandLease,
-    writeCountingReviewHelperScripts,
     writeResultArtifact,
     writeApprovedReviewArtifact,
     writeValidatedPayloadArtifact,
@@ -1798,6 +1788,5 @@ export function createPrReviewLeaseFixtures() {
     makeEnrolledRetirementFixture,
     makeIncompleteContinuationFixture,
     makeGuardedScratchCleanupFixture,
-    addAmbiguousTerminalCandidate,
   };
 }

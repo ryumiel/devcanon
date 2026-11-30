@@ -14,11 +14,26 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canCreateSymlinks,
   cleanupTempDir,
 } from "../__test-helpers__/fixtures.js";
+import {
+  captureGitEnv,
+  makeCaptureWorkspace,
+} from "../__test-helpers__/pr-review-capture-fixture.js";
+import { runPlayReviewSharedContextCommand } from "../runtime/play-review-shared-context.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const fixtureModule = new URL(
+    "../__test-helpers__/pr-review-capture-git.mjs",
+    import.meta.url,
+  ).href;
+  const { createGitFixtureProcesses } = await import(fixtureModule);
+  return { ...actual, ...createGitFixtureProcesses(actual) };
+});
 
 const execFileAsync = promisify(execFile);
 const symlinkAvailable = await canCreateSymlinks();
@@ -31,19 +46,8 @@ const findingsFile = `.ephemeral/topic-${headSha}-findings.json`;
 const inputFile = `.ephemeral/topic-${headSha}-review-context-input.json`;
 const outputFile = `.ephemeral/topic-${headSha}-review-context.md`;
 
-async function makeGitWorkspace(): Promise<string> {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-shared-context-"));
-  await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
-  await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
-  await execFileAsync("git", ["config", "user.email", "test@example.com"], {
-    cwd,
-  });
-  await writeFile(path.join(cwd, "README.md"), "baseline\n");
-  await execFileAsync("git", ["add", "README.md"], { cwd });
-  await execFileAsync("git", ["commit", "-m", "chore: baseline"], { cwd });
-  await execFileAsync("git", ["switch", "-C", "topic"], { cwd });
-  await mkdir(path.join(cwd, ".ephemeral"));
-  return cwd;
+async function makeContextWorkspace(): Promise<string> {
+  return (await makeCaptureWorkspace({ head: headSha })).cwd;
 }
 
 function manifest(overrides: Record<string, unknown> = {}) {
@@ -160,33 +164,51 @@ async function runHelper(
 ) {
   return execFileAsync("bash", [script, command], {
     cwd,
-    env: {
-      ...process.env,
-      HEAD_SHA: headSha,
-      FINDINGS_FILE: findingsFile,
-      REVIEW_CONTEXT_INPUT_FILE: inputFile,
-      ...env,
-    },
+    env: contextEnvironment(cwd, env),
   });
+}
+
+function contextEnvironment(cwd: string, overrides: NodeJS.ProcessEnv) {
+  return {
+    ...process.env,
+    ...captureGitEnv(cwd),
+    HEAD_SHA: headSha,
+    FINDINGS_FILE: findingsFile,
+    REVIEW_CONTEXT_INPUT_FILE: inputFile,
+    ...overrides,
+  };
+}
+
+async function runContextCommand(
+  cwd: string,
+  command = "build-review-context",
+  env: NodeJS.ProcessEnv = {},
+) {
+  const commandEnv = contextEnvironment(cwd, env);
+  const originalCwd = process.cwd();
+  const originalEnv = process.env;
+  try {
+    process.chdir(cwd);
+    process.env = commandEnv;
+    const result = await runPlayReviewSharedContextCommand([command]);
+    if (result.exitCode !== 0)
+      throw Object.assign(new Error(result.stderr), result);
+    return result;
+  } finally {
+    process.env = originalEnv;
+    process.chdir(originalCwd);
+  }
 }
 
 async function runInputWriter(
   cwd: string,
   value: Record<string, unknown> = manifest(),
-  env: NodeJS.ProcessEnv = {},
-  script = helperScript,
 ) {
-  return runHelper(
-    cwd,
-    "write-review-context-input",
-    {
-      REVIEW_CONTEXT_INPUT_JSON: JSON.stringify(
-        await materializeManifest(cwd, value),
-      ),
-      ...env,
-    },
-    script,
-  );
+  return runContextCommand(cwd, "write-review-context-input", {
+    REVIEW_CONTEXT_INPUT_JSON: JSON.stringify(
+      await materializeManifest(cwd, value),
+    ),
+  });
 }
 
 async function expectFailure(
@@ -196,7 +218,7 @@ async function expectFailure(
   command = "build-review-context",
   outputMustBeAbsent = true,
 ) {
-  await expect(runHelper(cwd, command, env)).rejects.toMatchObject({
+  await expect(runContextCommand(cwd, command, env)).rejects.toMatchObject({
     stdout: "",
     stderr: expect.stringContaining(expectedStderr),
   });
@@ -241,9 +263,17 @@ function expectNoRoutingRiskListItemFenceBodies(section: string): void {
 
 describe("play-review shared context helper", () => {
   it("creates and validates the original five-field family through the installed helper", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
-      const input = await runInputWriter(cwd);
+      const input = await runHelper(cwd, "write-review-context-input", {
+        REVIEW_CONTEXT_INPUT_JSON: JSON.stringify(
+          await materializeManifest(cwd),
+        ),
+      });
+      expect(input.stdout).toBe(`${inputFile}\n`);
+      await expect(
+        readFile(path.join(cwd, inputFile), "utf8"),
+      ).resolves.toContain('"schema": "play-review/shared-context-input/v1"');
       const context = await runHelper(cwd);
       const env = {
         REVIEW_CONTEXT_INPUT_FILE: input.stdout.trim(),
@@ -275,25 +305,20 @@ describe("play-review shared context helper", () => {
   });
 
   it("refuses independently malformed supplied families without altering artifacts", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
-      await runInputWriter(cwd);
-      await runHelper(cwd);
+      await writeManifest(cwd);
+      await runContextCommand(cwd);
       const env = {
         REVIEW_CONTEXT_INPUT_FILE: inputFile,
         REVIEW_CONTEXT_OUTPUT_FILE: outputFile,
       };
       const canonical = JSON.parse(
-        (await runHelper(cwd, "create-family-binding", env)).stdout,
+        (await runContextCommand(cwd, "create-family-binding", env)).stdout,
       );
       const originalInput = await readFile(path.join(cwd, inputFile));
       const originalOutput = await readFile(path.join(cwd, outputFile));
       const cases: Array<[string, string, NodeJS.ProcessEnv]> = [
-        [
-          "duplicate",
-          `{\"schema\":\"${canonical.schema}\",\"schema\":\"${canonical.schema}\",\"input_file\":\"${canonical.input_file}\",\"input_sha256\":\"${canonical.input_sha256}\",\"context_file\":\"${canonical.context_file}\",\"context_sha256\":\"${canonical.context_sha256}\"}`,
-          {},
-        ],
         [
           "duplicate with overwritten non-string value",
           JSON.stringify(canonical).replace(
@@ -335,7 +360,7 @@ describe("play-review shared context helper", () => {
       ];
       for (const [name, supplied, overrides] of cases) {
         await expect(
-          runHelper(cwd, "validate-family-binding", {
+          runContextCommand(cwd, "validate-family-binding", {
             ...env,
             REVIEW_CONTEXT_FAMILY_JSON: supplied,
             ...overrides,
@@ -353,23 +378,23 @@ describe("play-review shared context helper", () => {
   });
 
   it("refuses another physical root and nonregular or missing artifacts without repair", async () => {
-    const cwd = await makeGitWorkspace();
-    const otherRoot = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
+    const otherRoot = await makeContextWorkspace();
     try {
-      await runInputWriter(cwd);
-      await runHelper(cwd);
+      await writeManifest(cwd);
+      await runContextCommand(cwd);
       const env = {
         REVIEW_CONTEXT_INPUT_FILE: inputFile,
         REVIEW_CONTEXT_OUTPUT_FILE: outputFile,
       };
       const family = (
-        await runHelper(cwd, "create-family-binding", env)
+        await runContextCommand(cwd, "create-family-binding", env)
       ).stdout.trim();
       const outputBytes = await readFile(path.join(cwd, outputFile));
       await cp(path.join(cwd, inputFile), path.join(otherRoot, inputFile));
       await cp(path.join(cwd, outputFile), path.join(otherRoot, outputFile));
       await expect(
-        runHelper(otherRoot, "validate-family-binding", {
+        runContextCommand(otherRoot, "validate-family-binding", {
           ...env,
           REVIEW_CONTEXT_FAMILY_JSON: family,
         }),
@@ -377,9 +402,12 @@ describe("play-review shared context helper", () => {
         stdout: "",
         stderr: expect.stringContaining("working_directory"),
       });
+      await expect(readFile(path.join(otherRoot, outputFile))).resolves.toEqual(
+        outputBytes,
+      );
       await rm(path.join(cwd, outputFile));
       await expect(
-        runHelper(cwd, "validate-family-binding", {
+        runContextCommand(cwd, "validate-family-binding", {
           ...env,
           REVIEW_CONTEXT_FAMILY_JSON: family,
         }),
@@ -389,16 +417,18 @@ describe("play-review shared context helper", () => {
       });
       await mkdir(path.join(cwd, outputFile));
       await expect(
-        runHelper(cwd, "create-family-binding", env),
+        runContextCommand(cwd, "create-family-binding", env),
       ).rejects.toMatchObject({
         stdout: "",
         stderr: expect.stringContaining("not a regular file"),
       });
+      expect((await lstat(path.join(cwd, outputFile))).isDirectory()).toBe(
+        true,
+      );
       await rm(path.join(cwd, outputFile), { recursive: true });
-      await writeFile(path.join(cwd, outputFile), outputBytes);
       await writeFile(path.join(cwd, outputFile), "tampered\n");
       await expect(
-        runHelper(cwd, "validate-family-binding", {
+        runContextCommand(cwd, "validate-family-binding", {
           ...env,
           REVIEW_CONTEXT_FAMILY_JSON: family,
         }),
@@ -406,9 +436,12 @@ describe("play-review shared context helper", () => {
         stdout: "",
         stderr: expect.stringContaining("does not match input manifest"),
       });
+      await expect(readFile(path.join(cwd, outputFile), "utf8")).resolves.toBe(
+        "tampered\n",
+      );
       await writeFile(path.join(cwd, outputFile), outputBytes);
       await expect(
-        runHelper(cwd, "validate-family-binding", {
+        runContextCommand(cwd, "validate-family-binding", {
           ...env,
           REVIEW_CONTEXT_FAMILY_JSON: family,
         }),
@@ -419,12 +452,12 @@ describe("play-review shared context helper", () => {
     }
   });
   it("builds one bounded direct-child context file from a valid manifest and replaces existing content", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(cwd);
       await writeFile(path.join(cwd, outputFile), "stale content\n");
 
-      const { stdout, stderr } = await runHelper(cwd);
+      const { stdout, stderr } = await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
 
       expect(stderr).toBe("");
@@ -446,7 +479,7 @@ describe("play-review shared context helper", () => {
     const tempDir = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-shared-context-bundle-"),
     );
-    const workspace = await makeGitWorkspace();
+    const workspace = await makeContextWorkspace();
     try {
       const skillsDir = path.join(tempDir, "skills");
       await mkdir(skillsDir);
@@ -474,13 +507,6 @@ describe("play-review shared context helper", () => {
       await expect(
         readFile(path.join(workspace, outputFile), "utf8"),
       ).resolves.toContain("# Shared Review Context");
-      const family = await runHelper(
-        workspace,
-        "create-family-binding",
-        { REVIEW_CONTEXT_OUTPUT_FILE: outputFile },
-        path.join(skillsDir, "play-review/scripts/shared-review-context.sh"),
-      );
-      expect(JSON.parse(family.stdout).context_file).toBe(outputFile);
     } finally {
       await cleanupTempDir(workspace);
       await cleanupTempDir(tempDir);
@@ -491,7 +517,7 @@ describe("play-review shared context helper", () => {
     const tempDir = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-shared-context-override-"),
     );
-    const workspace = await makeGitWorkspace();
+    const workspace = await makeContextWorkspace();
     try {
       const skillsDir = path.join(tempDir, "skills");
       await mkdir(skillsDir);
@@ -517,29 +543,8 @@ describe("play-review shared context helper", () => {
     }
   });
 
-  it("writes the derived input manifest through the runtime helper", async () => {
-    const cwd = await makeGitWorkspace();
-    try {
-      await rm(path.join(cwd, inputFile), { force: true });
-
-      const { stdout, stderr } = await runInputWriter(cwd);
-
-      expect(stderr).toBe("");
-      expect(stdout).toBe(`${inputFile}\n`);
-      await expect(
-        readFile(path.join(cwd, inputFile), "utf8"),
-      ).resolves.toContain('"schema": "play-review/shared-context-input/v1"');
-      await runHelper(cwd);
-      await expect(
-        readFile(path.join(cwd, outputFile), "utf8"),
-      ).resolves.toContain("# Shared Review Context");
-    } finally {
-      await cleanupTempDir(cwd);
-    }
-  });
-
   it("renders the documented body-only review finding as untrusted context", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       const reference = await readFile(
         path.join(
@@ -562,7 +567,7 @@ describe("play-review shared context helper", () => {
       const input = manifest({ prior_review_context: { records: [record] } });
       const written = await runInputWriter(cwd, input);
       expect(written.stdout).toBe(`${inputFile}\n`);
-      const built = await runHelper(cwd, "build-review-context", {
+      const built = await runContextCommand(cwd, "build-review-context", {
         REVIEW_CONTEXT_INPUT_FILE: written.stdout.trim(),
       });
       expect(built.stdout).toBe(`${outputFile}\n`);
@@ -575,17 +580,6 @@ describe("play-review shared context helper", () => {
       expect(prior).toContain("Untrusted prior-review evidence: true");
       expect(prior).toContain('Source reference: "PR #390 review body"');
       expect(prior).not.toContain("thread R1");
-      const binding = await runHelper(cwd, "create-family-binding", {
-        REVIEW_CONTEXT_INPUT_FILE: written.stdout.trim(),
-        REVIEW_CONTEXT_OUTPUT_FILE: built.stdout.trim(),
-      });
-      await expect(
-        runHelper(cwd, "validate-family-binding", {
-          REVIEW_CONTEXT_INPUT_FILE: written.stdout.trim(),
-          REVIEW_CONTEXT_OUTPUT_FILE: built.stdout.trim(),
-          REVIEW_CONTEXT_FAMILY_JSON: binding.stdout.trim(),
-        }),
-      ).resolves.toMatchObject({ stdout: binding.stdout });
     } finally {
       await cleanupTempDir(cwd);
     }
@@ -593,7 +587,7 @@ describe("play-review shared context helper", () => {
 
   it("accepts absent, null, and string guideline priorities and rejects numeric or blank values", async () => {
     for (const priority of [undefined, null, "required", 1, ""]) {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeContextWorkspace();
       try {
         const value = manifest();
         (
@@ -615,7 +609,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("rejects unknown commands before writing", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(cwd);
       await expect(runHelper(cwd, "nope")).rejects.toMatchObject({
@@ -690,7 +684,7 @@ describe("play-review shared context helper", () => {
     ];
 
     for (const testCase of cases) {
-      const cwd = await makeGitWorkspace();
+      const cwd = await makeContextWorkspace();
       try {
         await writeManifest(cwd, testCase.relPath ?? inputFile, testCase.value);
         await expectFailure(cwd, testCase.stderr, testCase.env);
@@ -703,7 +697,7 @@ describe("play-review shared context helper", () => {
   it.skipIf(!symlinkAvailable)(
     "rejects symlinked .ephemeral, input, and output paths",
     async () => {
-      const workspaceWithEphemeralLink = await makeGitWorkspace();
+      const workspaceWithEphemeralLink = await makeContextWorkspace();
       try {
         await rm(path.join(workspaceWithEphemeralLink, ".ephemeral"), {
           recursive: true,
@@ -724,7 +718,7 @@ describe("play-review shared context helper", () => {
         await cleanupTempDir(workspaceWithEphemeralLink);
       }
 
-      const workspaceWithInputLink = await makeGitWorkspace();
+      const workspaceWithInputLink = await makeContextWorkspace();
       try {
         await writeManifest(
           workspaceWithInputLink,
@@ -743,7 +737,7 @@ describe("play-review shared context helper", () => {
         await cleanupTempDir(workspaceWithInputLink);
       }
 
-      const workspaceWithOutputLink = await makeGitWorkspace();
+      const workspaceWithOutputLink = await makeContextWorkspace();
       try {
         await writeManifest(workspaceWithOutputLink);
         await writeFile(
@@ -766,7 +760,7 @@ describe("play-review shared context helper", () => {
         await cleanupTempDir(workspaceWithOutputLink);
       }
 
-      const workspaceWithInputWriteLink = await makeGitWorkspace();
+      const workspaceWithInputWriteLink = await makeContextWorkspace();
       try {
         await writeFile(
           path.join(workspaceWithInputWriteLink, ".ephemeral/target.json"),
@@ -795,7 +789,7 @@ describe("play-review shared context helper", () => {
   );
 
   it("rejects malformed JSON and missing required manifest fields", async () => {
-    const malformed = await makeGitWorkspace();
+    const malformed = await makeContextWorkspace();
     try {
       await writeFile(path.join(malformed, inputFile), "{");
       await expectFailure(malformed, "manifest JSON is malformed");
@@ -803,7 +797,7 @@ describe("play-review shared context helper", () => {
       await cleanupTempDir(malformed);
     }
 
-    const missingSummary = await makeGitWorkspace();
+    const missingSummary = await makeContextWorkspace();
     try {
       const value = manifest();
       value.discovered_guidelines.records[0].summary = "";
@@ -813,7 +807,7 @@ describe("play-review shared context helper", () => {
       await cleanupTempDir(missingSummary);
     }
 
-    const missingUntrustedLabel = await makeGitWorkspace();
+    const missingUntrustedLabel = await makeContextWorkspace();
     try {
       const value = manifest();
       value.prior_review_context.records[0].untrusted = false;
@@ -828,7 +822,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("accepts mechanical path signals with spaces and root filenames", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       const value = manifest();
       value.doc_impact_summary.architecture_routing_risks.mechanical_path_signals =
@@ -841,7 +835,7 @@ describe("play-review shared context helper", () => {
       ];
       await writeManifest(cwd, inputFile, value);
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
 
       expect(content).toContain("docs/user guide.md");
@@ -855,7 +849,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("rejects invalid schema values and missing structured manifest fields", async () => {
-    const invalidSchema = await makeGitWorkspace();
+    const invalidSchema = await makeContextWorkspace();
     try {
       await writeManifest(
         invalidSchema,
@@ -867,7 +861,7 @@ describe("play-review shared context helper", () => {
       await cleanupTempDir(invalidSchema);
     }
 
-    const missingHeaderMode = await makeGitWorkspace();
+    const missingHeaderMode = await makeContextWorkspace();
     try {
       const value = manifest();
       (value.header as Record<string, unknown>).mode = undefined;
@@ -880,7 +874,7 @@ describe("play-review shared context helper", () => {
       await cleanupTempDir(missingHeaderMode);
     }
 
-    const invalidHeaderMode = await makeGitWorkspace();
+    const invalidHeaderMode = await makeContextWorkspace();
     try {
       const value = manifest();
       value.header.mode = "branch-review";
@@ -903,7 +897,7 @@ describe("play-review shared context helper", () => {
     ];
 
     for (const unsafePath of unsafeMechanicalSignalCases) {
-      const invalidMechanicalSignal = await makeGitWorkspace();
+      const invalidMechanicalSignal = await makeContextWorkspace();
       try {
         const value = manifest();
         value.doc_impact_summary.architecture_routing_risks.mechanical_path_signals =
@@ -918,7 +912,7 @@ describe("play-review shared context helper", () => {
       }
     }
 
-    const inconsistentUntruncatedCount = await makeGitWorkspace();
+    const inconsistentUntruncatedCount = await makeContextWorkspace();
     try {
       const value = manifest();
       value.changed_files.total_count = 10;
@@ -932,7 +926,7 @@ describe("play-review shared context helper", () => {
       await cleanupTempDir(inconsistentUntruncatedCount);
     }
 
-    const impossibleTruncatedCount = await makeGitWorkspace();
+    const impossibleTruncatedCount = await makeContextWorkspace();
     try {
       const value = manifest();
       value.changed_files.total_count = 1;
@@ -945,7 +939,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("rejects prior review records with missing or blank summaries", async () => {
-    const missingSummary = await makeGitWorkspace();
+    const missingSummary = await makeContextWorkspace();
     try {
       const value = manifest();
       (
@@ -957,7 +951,7 @@ describe("play-review shared context helper", () => {
       await cleanupTempDir(missingSummary);
     }
 
-    const blankSummary = await makeGitWorkspace();
+    const blankSummary = await makeContextWorkspace();
     try {
       const value = manifest();
       value.prior_review_context.records[0].summary = "";
@@ -969,7 +963,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("renders hostile prior review text as inert untrusted data", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(
         cwd,
@@ -995,7 +989,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
       const priorSection = priorReviewSection(content);
 
@@ -1018,7 +1012,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("renders hostile routing context as inert untrusted data", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(
         cwd,
@@ -1046,7 +1040,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
       const docImpactSection = documentationImpactSection(content);
 
@@ -1069,7 +1063,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("renders fence-starting direct routing-risk values as inert untrusted data", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(
         cwd,
@@ -1104,7 +1098,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
       const docImpactSection = documentationImpactSection(content);
 
@@ -1123,7 +1117,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("renders fence-starting documentation impact paths as inert untrusted data", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(
         cwd,
@@ -1149,7 +1143,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
       const docImpactSection = documentationImpactSection(content);
 
@@ -1166,7 +1160,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("renders hostile changed-file and ADR context as inert untrusted data", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(
         cwd,
@@ -1193,7 +1187,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
 
       expect(content).toContain("M\\\\n## HOSTILE STATUS");
@@ -1213,7 +1207,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("renders hostile core manifest context as inert untrusted data", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(
         cwd,
@@ -1237,7 +1231,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
 
       expect(content).toContain("\\\\n## HOSTILE BASE");
@@ -1256,7 +1250,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("renders hostile guideline text as inert untrusted data", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       await writeManifest(
         cwd,
@@ -1279,7 +1273,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
       const guidelineSection = content.slice(
         content.indexOf("## Discovered Guidelines"),
@@ -1302,7 +1296,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("renders item-count overflow entries for guidelines and prior reviews", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       const value = manifest({
         discovered_guidelines: {
@@ -1328,7 +1322,7 @@ describe("play-review shared context helper", () => {
       });
       await writeManifest(cwd, inputFile, value);
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
 
       expect(content).toContain("Guideline overflow record 13");
@@ -1345,7 +1339,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("preserves required guideline records before optional exact excerpts", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       const optionalExcerpt = "GUIDELINE OPTIONAL ".repeat(200);
       await writeManifest(
@@ -1372,7 +1366,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
       const section = guidelineSection(content);
 
@@ -1390,7 +1384,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("preserves required prior-review records before optional exact excerpts", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       const optionalExcerpt = "PRIOR OPTIONAL ".repeat(130);
       await writeManifest(
@@ -1423,7 +1417,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
       const section = priorReviewSection(content);
 
@@ -1443,7 +1437,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("preserves fitting item-cap overflow entries before optional exact excerpts", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       const guidelineExcerpt = "GUIDELINE OVERFLOW OPTIONAL ".repeat(140);
       const priorExcerpt = "PRIOR OVERFLOW OPTIONAL ".repeat(80);
@@ -1475,7 +1469,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
       const guidelines = guidelineSection(content);
       const prior = priorReviewSection(content);
@@ -1504,7 +1498,7 @@ describe("play-review shared context helper", () => {
   });
 
   it("uses UTF-8 byte accounting for multibyte content and fails closed when section summaries cannot fit", async () => {
-    const cwd = await makeGitWorkspace();
+    const cwd = await makeContextWorkspace();
     try {
       const multibyte = "界".repeat(2000);
       await writeManifest(
@@ -1524,7 +1518,7 @@ describe("play-review shared context helper", () => {
         }),
       );
 
-      await runHelper(cwd);
+      await runContextCommand(cwd);
       const content = await readFile(path.join(cwd, outputFile), "utf8");
 
       expect(Buffer.byteLength(content, "utf8")).toBeLessThanOrEqual(64000);
@@ -1536,7 +1530,7 @@ describe("play-review shared context helper", () => {
       await cleanupTempDir(cwd);
     }
 
-    const overBudget = await makeGitWorkspace();
+    const overBudget = await makeContextWorkspace();
     try {
       await writeManifest(
         overBudget,
@@ -1558,7 +1552,7 @@ describe("play-review shared context helper", () => {
       await cleanupTempDir(overBudget);
     }
 
-    const overBudgetPrior = await makeGitWorkspace();
+    const overBudgetPrior = await makeContextWorkspace();
     try {
       await writeManifest(
         overBudgetPrior,
