@@ -16,11 +16,14 @@ devcanon github-push-relay status \
   --ledger "$LEDGER_PATH" --state-dir "$RELAY_STATE_DIR"
 ```
 
-In Windows PowerShell, set `$LedgerPath` and `$RelayStateDir` to the batch paths.
-Pass the native executables available to the Desktop user:
+In Windows PowerShell, follow “Stage a Windows Codex Desktop setup” in the
+`issue-batch-coordination` skill's `references/github-push.md` guide. Set
+`$LedgerPath` and `$RelayStateDir` to the absolute batch paths and
+`$RelayPort` to the selected port. Pass the native executables available to
+the Desktop user.
 
 ```powershell
-devcanon github-push-relay serve --ledger "$LedgerPath" --state-dir "$RelayStateDir" --gh (Get-Command gh.exe).Source --codex (Get-Command codex.exe).Source
+devcanon github-push-relay serve --ledger "$LedgerPath" --state-dir "$RelayStateDir" --port $RelayPort --gh (Get-Command gh.exe).Source --codex (Get-Command codex.exe).Source
 devcanon github-push-relay status --ledger "$LedgerPath" --state-dir "$RelayStateDir"
 ```
 
