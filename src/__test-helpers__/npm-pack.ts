@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, cp, lstat, mkdir, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +9,18 @@ const execFileAsync = promisify(execFile);
 const crossSpawn = createRequire(import.meta.url)("cross-spawn") as {
   sync: typeof import("node:child_process").spawnSync;
 };
+
+export function isOutsideDirectory(
+  directory: string,
+  candidate: string,
+): boolean {
+  const relative = path.relative(directory, candidate);
+  return (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  );
+}
 
 /** Copy the Git-visible worktree inputs without Git metadata or build outputs. */
 export async function copyPackageSource(
@@ -31,11 +44,37 @@ export async function copyPackageSource(
   ]);
   const absent = new Set(deleted.split("\0"));
   await mkdir(destination, { recursive: true });
+  const physicalDestination = await realpath(destination);
+  const links: Array<{ input: string; target: string; file: string }> = [];
   for (const file of files.split("\0")) {
     if (absent.has(file)) continue;
-    const target = path.join(destination, file);
+    const input = path.join(repository, file);
+    const target = path.join(physicalDestination, file);
     await mkdir(path.dirname(target), { recursive: true });
-    await cp(path.join(repository, file), target, { verbatimSymlinks: true });
+    if ((await lstat(input)).isSymbolicLink()) {
+      links.push({ input, target, file });
+    } else {
+      await copyFile(input, target, constants.COPYFILE_EXCL);
+    }
+  }
+  // Create links after all fixture parents and files, then verify their final
+  // targets before a caller can run a build or mutate the copy.
+  for (const { input, target } of links) {
+    await cp(input, target, {
+      verbatimSymlinks: true,
+      force: false,
+      errorOnExist: true,
+    });
+  }
+  for (const { target, file } of links) {
+    const resolved = await realpath(target).catch((cause: unknown) => {
+      throw new Error(`Unresolved package source symlink: ${file}`, { cause });
+    });
+    if (isOutsideDirectory(physicalDestination, resolved)) {
+      throw new Error(
+        `Package source symlink points outside the isolated copy: ${file}`,
+      );
+    }
   }
 }
 

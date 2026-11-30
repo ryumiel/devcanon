@@ -13,9 +13,14 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { cleanupTempDir, createTempDir } from "../__test-helpers__/fixtures.js";
+import {
+  canCreateSymlinks,
+  cleanupTempDir,
+  createTempDir,
+} from "../__test-helpers__/fixtures.js";
 import {
   copyPackageSource,
+  isOutsideDirectory,
   parseNpmPackInventory,
   runPackageManager,
 } from "../__test-helpers__/npm-pack.js";
@@ -25,6 +30,7 @@ const repositoryRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../..",
 );
+const sourceSymlinksAvailable = await canCreateSymlinks();
 
 const conflictingNpmConfigKeys = [
   "npm_config_allow_scripts",
@@ -227,6 +233,38 @@ describe("packaged passive runtime", () => {
     }
   });
 
+  it.skipIf(!sourceSymlinksAvailable)(
+    "rejects a pack source link outside the isolated copy",
+    async () => {
+      const root = await createTempDir();
+      const source = path.join(root, "repo");
+      const destination = path.join(root, "pack-source");
+      const sentinel = path.join(root, "outside.txt");
+      try {
+        await mkdir(source);
+        await execFileAsync("git", ["init", "-q"], { cwd: source });
+        await writeFile(sentinel, "outside data");
+        const link = path.join(source, "input.txt");
+        await writeFile(link, "inside data");
+        await symlink("input.txt", path.join(source, "local-link.txt"), "file");
+        await copyPackageSource(source, destination);
+        await expect(
+          readFile(path.join(destination, "local-link.txt"), "utf8"),
+        ).resolves.toBe("inside data");
+
+        await rm(destination, { recursive: true });
+        await rm(link);
+        await symlink(sentinel, link, "file");
+        await expect(copyPackageSource(source, destination)).rejects.toThrow(
+          /symlink.*outside the isolated copy/i,
+        );
+        await expect(readFile(sentinel, "utf8")).resolves.toBe("outside data");
+      } finally {
+        await cleanupTempDir(root);
+      }
+    },
+  );
+
   it("parses a lifecycle-prefixed npm array inventory", () => {
     expect(
       parseNpmPackInventory(
@@ -319,7 +357,9 @@ describe("packaged passive runtime", () => {
         "installed package",
       );
       requireContainedPath(packageRoot, packageCli, "package-local CLI");
-      expect(path.relative(repositoryRoot, packageCli)).toMatch(/^\.\./);
+      expect(
+        isOutsideDirectory(await realpath(repositoryRoot), packageCli),
+      ).toBe(true);
       expect(
         JSON.parse(
           await readFile(path.join(packageRoot, "package.json"), "utf8"),
@@ -437,7 +477,12 @@ describe("packaged passive runtime", () => {
         await realpath(copiedRuntime),
         "copied runtime",
       );
-      expect(path.relative(repositoryRoot, copiedRuntime)).toMatch(/^\.\./);
+      expect(
+        isOutsideDirectory(
+          await realpath(repositoryRoot),
+          await realpath(copiedRuntime),
+        ),
+      ).toBe(true);
 
       await rm(path.join(consumer, "node_modules"), {
         recursive: true,

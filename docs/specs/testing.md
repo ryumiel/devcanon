@@ -95,7 +95,8 @@ builds the package runtime from prepared compiler outputs before a real
 `npm pack --ignore-scripts`; the isolated packed-CLI flow separately exercises
 the `prepack` lifecycle from a clean copy of the current worktree's Git-visible
 files. This copy uses current file contents and excludes deleted files, ignored
-untracked files, and Git metadata.
+untracked files, and Git metadata. Copied symlinks must resolve within the
+isolated source directory.
 
 ---
 
@@ -149,7 +150,7 @@ configured isolated global directory.
 `src/cli/packaged-runtime.integration.test.ts` owns the packed-CLI and isolated
 copied-runtime acceptance flow. It runs on native Windows as well as POSIX;
 its `integration-runtime-build` project is also selectable on Windows with
-`pnpm run test:integration:runtime-build -- src/cli/packaged-runtime.integration.test.ts`.
+`pnpm run test:integration:runtime-build src/cli/packaged-runtime.integration.test.ts`.
 This test requires packing and installing a real tarball, so it uses the existing
 integration timeout. Its Windows runtime and bootstrap calls use native Node;
 only the resolver-success case needs a verified Git-for-Windows Bash candidate.
