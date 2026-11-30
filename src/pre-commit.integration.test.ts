@@ -487,7 +487,16 @@ describe("pre-commit markdown scripts", () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "am-doc-links-"));
     tempDirs.push(rootDir);
     await initializeGitRepo(rootDir);
-    await writeFile(path.join(rootDir, "README.md"), "# Quick start\n");
+    await writeFile(
+      path.join(rootDir, "README.md"),
+      [
+        "# Quick start",
+        "## RED — Observe the Failure",
+        "## RED – Observe the Failure",
+        "## Follow-up_Notes",
+        "",
+      ].join("\n"),
+    );
     await mkdir(path.join(rootDir, "docs"));
     await writeFile(
       path.join(rootDir, "docs", "guide.md"),
@@ -503,6 +512,10 @@ describe("pre-commit markdown scripts", () => {
         "[missing rooted target](/missing.md)",
         "[wrong rooted case](/readme.md)",
         "[complete fragment](#test-guide#missing)",
+        "[em dash heading](../README.md#red--observe-the-failure)",
+        "[en dash heading](../README.md#red--observe-the-failure-1)",
+        "[ASCII heading punctuation](../README.md#follow-up_notes)",
+        "[incorrect dash fragment](../README.md#red-%E2%80%94-observe-the-failure)",
         "",
       ].join("\n"),
     );
@@ -527,6 +540,7 @@ describe("pre-commit markdown scripts", () => {
       "docs/guide.md:9: path is absent from the committed tree or has different casing: /missing.md",
       "docs/guide.md:10: path is absent from the committed tree or has different casing: /readme.md",
       "docs/guide.md:11: missing heading or anchor: #test-guide#missing",
+      "docs/guide.md:15: missing heading or anchor: ../README.md#red-%E2%80%94-observe-the-failure",
     ]);
   });
 

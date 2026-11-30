@@ -28,7 +28,8 @@ function document(file) {
         const base = text(node)
           .toLowerCase()
           .trim()
-          .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\p{Pd} ]/gu, "")
+          // GitHub keeps the ASCII hyphen and removes other dash punctuation.
+          .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
           .replaceAll(" ", "-");
         let anchor = base;
         for (let suffix = 1; anchors.has(anchor); suffix++) {
