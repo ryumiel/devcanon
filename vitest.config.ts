@@ -1,5 +1,4 @@
 import { defineConfig } from "vitest/config";
-import { UnitCriticalPathSequencer } from "./src/__test-helpers__/ci-sequencer.js";
 
 const unitTestTimeout = 10000;
 const integrationTestTimeout = process.platform === "win32" ? 60000 : 30000;
@@ -7,6 +6,11 @@ const windowsHelperIntegrationTestTimeout =
   process.platform === "win32" ? 60000 : 30000;
 const teardownTimeout = 10000;
 const slowTestThreshold = 1000;
+const runtimeBuildIntegrationIncludes = [
+  "src/cli/packaged-runtime.integration.test.ts",
+  "src/runtime-build/reproducibility.integration.test.ts",
+  "src/runtime/check-runtime-build.test.ts",
+];
 const renderInstallIntegrationIncludes = [
   "src/config/*.integration.test.ts",
   "src/diff/*.integration.test.ts",
@@ -35,31 +39,23 @@ const windowsHelperIntegrationIncludes = [
     ? ["src/cli/setup-cli.integration.test.ts"]
     : []),
 ];
-const windowsIntegrationIncludes = [
-  ...renderInstallIntegrationIncludes,
-  ...windowsHelperIntegrationIncludes,
-];
-
 export default defineConfig({
   test: {
     globals: false,
     maxWorkers: process.env.CI ? undefined : 2,
-    passWithNoTests: true,
+    passWithNoTests: false,
     testTimeout: unitTestTimeout,
     hookTimeout: unitTestTimeout,
     teardownTimeout,
     slowTestThreshold,
     // Adds stack traces only when Vitest cannot terminate; normal output stays default.
     reporters: ["default", "hanging-process"],
-    sequence: {
-      sequencer: UnitCriticalPathSequencer,
-    },
     projects: [
       {
         test: {
           name: "unit",
           include: ["src/**/*.test.ts", "src/**/*.spec.ts"],
-          exclude: ["src/**/*.integration.test.ts"],
+          exclude: ["src/**/*.integration.test.ts", ...runtimeBuildIntegrationIncludes],
           testTimeout: unitTestTimeout,
           hookTimeout: unitTestTimeout,
           teardownTimeout,
@@ -70,7 +66,21 @@ export default defineConfig({
         test: {
           name: "integration-posix",
           include: ["src/**/*.integration.test.ts"],
-          exclude: windowsIntegrationIncludes,
+          exclude: [
+            ...runtimeBuildIntegrationIncludes,
+            ...renderInstallIntegrationIncludes,
+            ...windowsHelperIntegrationIncludes,
+          ],
+          testTimeout: integrationTestTimeout,
+          hookTimeout: integrationTestTimeout,
+          teardownTimeout,
+          slowTestThreshold,
+        },
+      },
+      {
+        test: {
+          name: "integration-runtime-build",
+          include: runtimeBuildIntegrationIncludes,
           testTimeout: integrationTestTimeout,
           hookTimeout: integrationTestTimeout,
           teardownTimeout,
