@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { cleanupTempDir, createTempDir } from "../__test-helpers__/fixtures.js";
 import {
+  copyPackageSource,
   parseNpmPackInventory,
   runPackageManager,
 } from "../__test-helpers__/npm-pack.js";
@@ -148,17 +149,7 @@ async function readOptionalFile(filePath: string): Promise<Buffer | undefined> {
 
 async function createPackSource(root: string): Promise<string> {
   const source = path.join(root, "pack-source");
-  const archive = path.join(root, "tracked-source.tar");
-  await run(
-    "archive current tracked source",
-    "git",
-    ["archive", "--format=tar", "--output", archive, "HEAD"],
-    { cwd: repositoryRoot },
-  );
-  await mkdir(source);
-  await run("extract tracked source", "tar", ["-xf", archive, "-C", source], {
-    cwd: root,
-  });
+  await copyPackageSource(repositoryRoot, source);
   await expect(
     readFile(path.join(source, "dist", "cli", "index.js")),
   ).rejects.toMatchObject({
@@ -197,6 +188,45 @@ async function expectExactRuntimeTree(runtimeRoot: string): Promise<void> {
 }
 
 describe("packaged passive runtime", () => {
+  it("copies working-tree edits and new files into the isolated pack source", async () => {
+    const root = await createTempDir();
+    const source = path.join(root, "repo");
+    const destination = path.join(root, "pack-source");
+    try {
+      await mkdir(source);
+      await execFileAsync("git", ["init", "-q"], { cwd: source });
+      await writeFile(path.join(source, ".gitignore"), "dist/\n");
+      await writeFile(path.join(source, "package.json"), '{"version":"1.0.0"}');
+      await writeFile(path.join(source, "removed.txt"), "old file");
+      await execFileAsync(
+        "git",
+        ["add", ".gitignore", "package.json", "removed.txt"],
+        { cwd: source },
+      );
+      await writeFile(path.join(source, "package.json"), '{"version":"1.0.1"}');
+      await writeFile(path.join(source, "new input.txt"), "new file");
+      await rm(path.join(source, "removed.txt"));
+      await mkdir(path.join(source, "dist"));
+      await writeFile(path.join(source, "dist", "generated.js"), "old build");
+
+      await copyPackageSource(source, destination);
+
+      await expect(
+        readFile(path.join(destination, "package.json"), "utf8"),
+      ).resolves.toBe('{"version":"1.0.1"}');
+      await expect(
+        readFile(path.join(destination, "new input.txt"), "utf8"),
+      ).resolves.toBe("new file");
+      expect((await readdir(destination)).sort()).toEqual([
+        ".gitignore",
+        "new input.txt",
+        "package.json",
+      ]);
+    } finally {
+      await cleanupTempDir(root);
+    }
+  });
+
   it("parses a lifecycle-prefixed npm array inventory", () => {
     expect(
       parseNpmPackInventory(

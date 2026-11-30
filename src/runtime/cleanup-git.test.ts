@@ -1,7 +1,14 @@
 import * as childProcess from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { symlink } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -99,7 +106,7 @@ async function fixture() {
 
 async function nestedPolicyFixture(recursive = false) {
   const root = await mkdtemp(
-    path.join(os.tmpdir(), "devcanon-cleanup-policy-"),
+    path.join(await realpath(os.tmpdir()), "devcanon-cleanup-policy-"),
   );
   roots.push(root);
   const primary = path.join(root, "primary");

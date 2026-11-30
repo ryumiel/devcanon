@@ -1,10 +1,43 @@
 import { execFile } from "node:child_process";
+import { cp, mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
+import path from "node:path";
 import { promisify } from "node:util";
 
+const execFileAsync = promisify(execFile);
 const crossSpawn = createRequire(import.meta.url)("cross-spawn") as {
   sync: typeof import("node:child_process").spawnSync;
 };
+
+/** Copy the Git-visible worktree inputs without Git metadata or build outputs. */
+export async function copyPackageSource(
+  repository: string,
+  destination: string,
+): Promise<void> {
+  const [{ stdout: files }, { stdout: deleted }] = await Promise.all([
+    execFileAsync(
+      "git",
+      [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--deduplicate",
+        "-z",
+      ],
+      { cwd: repository },
+    ),
+    execFileAsync("git", ["ls-files", "--deleted", "-z"], { cwd: repository }),
+  ]);
+  const absent = new Set(deleted.split("\0"));
+  await mkdir(destination, { recursive: true });
+  for (const file of files.split("\0")) {
+    if (absent.has(file)) continue;
+    const target = path.join(destination, file);
+    await mkdir(path.dirname(target), { recursive: true });
+    await cp(path.join(repository, file), target, { verbatimSymlinks: true });
+  }
+}
 
 /** Package fixture setup must support Windows npm/pnpm .cmd shims. */
 export async function runPackageManager(
@@ -17,7 +50,7 @@ export async function runPackageManager(
   },
 ): Promise<{ stdout: string; stderr: string }> {
   if (process.platform !== "win32") {
-    return promisify(execFile)(command, args, options);
+    return execFileAsync(command, args, options);
   }
   const result = crossSpawn.sync(command, args, {
     ...options,

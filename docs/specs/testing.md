@@ -15,9 +15,9 @@ navigation links.
 Changes to installed skills, policy, runtime, configuration, tests, and any
 other paths trigger the runtime matrix. Markdown style runs for Markdown
 changes. There is no separate exhaustive, scheduled, manual, or main-only
-test lane. Hosted Ubuntu CI runs the four existing Vitest projects as parallel
-required legs, with the unit and POSIX integration
-projects each split into two disjoint Vitest shards. Both shards of each project
+test lane. Hosted Ubuntu CI runs five Vitest projects as parallel required
+legs, with the unit and POSIX integration projects each split into two
+disjoint Vitest shards. Both shards of each project
 are required; together they run every project file once. Ubuntu legs have a
 75-second runtime budget, except POSIX integration shard 2/2, which has 180
 seconds for its retained serial prior-thread artifact suite. The
@@ -56,12 +56,10 @@ publication boundaries. Model a concurrent change at the operation that exposes
 it and assert the retained state. Other public integration tests continue to
 cover CLI and installed-layout behavior at their own boundaries.
 
-For the ordinary unit-only two-shard selection, the runtime build checker runs
-in shard two. Vitest's built-in hash partitioning assigns every other unit file.
-The current discovered selection contains 32 files in shard one and 34 in shard
-two.
-Unsharded runs, other shard counts, other projects, mixed-project selections,
-and selections that omit that checker retain Vitest's default behavior.
+The runtime build and package integration project owns the isolated build
+checker, packed CLI acceptance, and provider reproducibility tests. The unit
+and POSIX integration projects use Vitest's default sharding. Empty test-file
+selections fail the run.
 
 ---
 
@@ -95,7 +93,9 @@ immutable source snapshot and copy fresh writable runtime trees for each case.
 Every sync still validates its actual source. Their package-inventory case
 builds the package runtime from prepared compiler outputs before a real
 `npm pack --ignore-scripts`; the isolated packed-CLI flow separately exercises
-the `prepack` lifecycle from a clean source checkout.
+the `prepack` lifecycle from a clean copy of the current worktree's Git-visible
+files. This copy uses current file contents and excludes deleted files, ignored
+untracked files, and Git metadata.
 
 ---
 
@@ -148,9 +148,8 @@ configured isolated global directory.
 
 `src/cli/packaged-runtime.integration.test.ts` owns the packed-CLI and isolated
 copied-runtime acceptance flow. It runs on native Windows as well as POSIX;
-its `integration-posix` project name does not select the host platform. Run it
-directly on Windows with
-`pnpm exec vitest run --project integration-posix src/cli/packaged-runtime.integration.test.ts`.
+its `integration-runtime-build` project is also selectable on Windows with
+`pnpm run test:integration:runtime-build -- src/cli/packaged-runtime.integration.test.ts`.
 This test requires packing and installing a real tarball, so it uses the existing
 integration timeout. Its Windows runtime and bootstrap calls use native Node;
 only the resolver-success case needs a verified Git-for-Windows Bash candidate.

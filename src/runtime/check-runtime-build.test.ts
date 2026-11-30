@@ -15,7 +15,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { runPackageManager } from "../__test-helpers__/npm-pack.js";
+import {
+  copyPackageSource,
+  runPackageManager,
+} from "../__test-helpers__/npm-pack.js";
 
 const execFileAsync = promisify(execFile);
 const checker = path.resolve("scripts/check-runtime-build.mjs");
@@ -35,15 +38,7 @@ async function createIsolatedCheckout(): Promise<string> {
 }
 
 async function populateIsolatedCheckout(checkout: string): Promise<void> {
-  const { stdout } = await execFileAsync("git", ["ls-files", "-z"], {
-    cwd: repositoryRoot,
-  });
-  for (const sourcePath of stdout.split("\0")) {
-    if (!sourcePath) continue;
-    const destination = path.join(checkout, sourcePath);
-    await mkdir(path.dirname(destination), { recursive: true });
-    await cp(path.join(repositoryRoot, sourcePath), destination);
-  }
+  await copyPackageSource(repositoryRoot, checkout);
   if (process.platform === "win32") {
     // A copied pnpm junction can still point to the original checkout.
     // Use the source store even if TEMP and the checkout are on different drives.
@@ -96,6 +91,7 @@ describe("runtime build checker", () => {
     for (const [scriptName, project] of Object.entries({
       "test:unit": "unit",
       "test:integration:posix": "integration-posix",
+      "test:integration:runtime-build": "integration-runtime-build",
       "test:integration:render-install": "integration-render-install",
       "test:integration:windows": "integration-windows-helper",
     })) {

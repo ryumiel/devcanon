@@ -507,7 +507,7 @@ export function createPrReviewLeaseFixtures({
     if (controlledGit) {
       const { tempRoot, physicalRepository: primary } =
         await createControlledRepository();
-      const worktree = path.join(tempRoot, "review");
+      const worktree = path.join(await realpath(tempRoot), "review");
       await execFileAsync("git", [
         "-C",
         primary,
