@@ -32,6 +32,70 @@ owns the event and authority rules.
    [relay CLI usage](github-push-relay-usage.md). Keep that state directory
    across receiver restarts. Use a fresh state directory for each new batch receiver.
 
+### Stage a Windows Codex Desktop setup
+
+Run each stage as a separate PowerShell operation. Check its result before
+continuing. Keep the host's execution policy in effect.
+
+1. **Prepare the ledger and receiver state.** Follow the receiver setup steps
+   above. Verify the absolute ledger path, repository, opted-in monitor mode,
+   and coordinator UUID. Set `$LedgerPath` and `$RelayStateDir` to the absolute
+   paths for this batch. Verify that `config.json` matches the ledger and that
+   `webhook.secret` exists in the private state directory without printing its
+   contents. Use the [CLI file requirements](github-push-relay-usage.md#inputs).
+   For a replacement, choose a separate secret, port, and HTTPS route.
+   Prepare a verification ledger and state directory for an authorized
+   disposable Desktop chat. Use that chat's UUID as coordinator and leave
+   its ledger's `items` array empty. Store the replacement secret in
+   the verification state directory. Keep the live batch's state intact
+   and the old receiver and webhook active during verification.
+2. **Start the receiver.** In a separate operation under the Codex Desktop
+   user, set `$RelayPort` to the selected port and run the
+   [PowerShell serve command](github-push-relay-usage.md#invocation) in a
+   dedicated terminal. For a replacement, use the verification ledger
+   and state directory for this launch. Keep that terminal open. Wait for
+   `Listening on 127.0.0.1:<port>/github`, then run
+   `Test-NetConnection -ComputerName 127.0.0.1 -Port $RelayPort` in another
+   terminal with the same port value. Expect `TcpTestSucceeded : True`. If
+   the host reports a rejection before PowerShell executes, record the
+   rejected operation and its host diagnostic. If PowerShell starts and the
+   command exits before it listens, inspect the launcher or relay error in
+   the launch terminal and recheck the paths, configuration, and port.
+3. **Verify HTTPS and the signed delivery.** Expose the verified loopback
+   listener as described below. Register the new webhook with the receiver's
+   secret. During replacement verification, subscribe the new webhook only to
+   `push`. The relay ignores `push` events after verifying their signatures,
+   so the old webhook remains the sole source of batch notices. Inspect the
+   new webhook's signed `ping` in GitHub's Recent Deliveries. Confirm
+   that the delivery targeted the new HTTPS URL ending in `/github` and
+   returned HTTP 204 from the new receiver. If loopback passes but GitHub
+   reports a DNS, TLS, timeout, or routing error, inspect the HTTPS route and
+   its connection to the selected loopback port. If the request reached the
+   relay and returned HTTP 403, check that the webhook and receiver use the
+   same secret. For other failed requests, correlate the GitHub response with
+   ingress evidence and, for matched events, the relay receipts. Keep the
+   old webhook enabled and the replacement subscribed only to `push` if the
+   signed test fails or its result is uncertain.
+4. **Switch delivery for a verified replacement.** Stop the verification
+   listener and confirm it has stopped. Follow the authorized
+   [retirement procedure](#reconcile-delivery-and-stop) to verify the old
+   webhook is inactive, reconcile its pending deliveries, and verify the old
+   receiver has stopped. Replace `webhook.secret` in the live batch's existing
+   state directory with the verified replacement secret. Keep `config.json`
+   and `deliveries.sqlite3` in place so the receiver can still suppress
+   equivalent notices. Start the replacement with the same live ledger and
+   state directory on the verified port and HTTPS route. Confirm the
+   receiver is listening before replacing the new
+   webhook's `push` subscription with the batch events described below.
+   Verify the new subscription in GitHub and reconcile any gap using the
+   retained receipts and current GitHub and ledger evidence before replay.
+5. **Verify the Codex wake.** A successful ping verifies signed ingress.
+   Use an event that matches the live ledger and inspect its receipt with
+   the [status command](github-push-relay-usage.md#invocation). Match the
+   delivery ID, PR and head, and recipient UUID to a distinct new turn in
+   the intended Codex chat. A `queued` receipt confirms submission. Follow
+   the reconciliation procedure below when the turn result is uncertain.
+
 ### Admit another issue
 
 For an accepted GitHub issue, verify the repository, ledger membership, owner
