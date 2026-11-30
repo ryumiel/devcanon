@@ -187,7 +187,7 @@ describe("pr-review Phase 4 scope notice", () => {
   it("places the scope notice before the manifest-backed handoff inputs", () => {
     const fields = [
       ...source.matchAll(
-        /^[ \t]*[-+*][ \t]+`(working_directory|full_pr_diff_range)`[ \t]*=/gmu,
+        /^[ \t]*[-+*][ \t]+`(working_directory|full_pr_diff_range)`[ \t]*[:=]/gmu,
       ),
     ];
     for (const field of ["working_directory", "full_pr_diff_range"]) {

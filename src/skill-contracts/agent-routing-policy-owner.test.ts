@@ -3,11 +3,15 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   modelBindingAssignments,
+  modelProfileBindings,
   parseAgentRoutingPolicyOwner,
   readAgentRoutingPolicyOwner,
   readAgentSemanticRoleOwner,
 } from "../__test-helpers__/agent-routing-policy.js";
-import { readRepoFile } from "../__test-helpers__/skill-contracts.js";
+import {
+  markdownLinkTargets,
+  readRepoFile,
+} from "../__test-helpers__/skill-contracts.js";
 import { loadConfig } from "../config/load.js";
 import { parseMarkdownStructure } from "../utils/markdown-structure.js";
 
@@ -473,7 +477,9 @@ describe("agent routing and mutation policy owner", () => {
         ? primingProcedures.get(procedureFile)
         : source;
       if (procedureFile) {
-        expect(source).toContain(`](references/${procedureFile})`);
+        expect(markdownLinkTargets(source ?? "")).toContain(
+          `references/${procedureFile}`,
+        );
       }
       expectDocumentedCall(procedure ?? "", [
         "Codex.spawn_agent({",
@@ -509,10 +515,12 @@ describe("agent routing and mutation policy owner", () => {
       externalAuthority: "none",
     });
     expect(roles).toHaveLength(7);
+    const profiles = modelProfileBindings(source);
     for (const { capability } of roles) {
-      expect(source.replace(/\s+/gu, " ")).toContain(
-        `\`${capability}\` → \`{{model-codex:${capability}}}\``,
-      );
+      expect(profiles).toContainEqual([
+        capability,
+        `{{model-codex:${capability}}}`,
+      ]);
     }
     expectDocumentedCall(source, [
       "Codex.spawn_agent({",
@@ -542,9 +550,9 @@ describe("agent routing and mutation policy owner", () => {
   it("links every consuming route owner to the shared dispatch-ritual reference", async () => {
     const REFERENCE_PATH =
       "skills/play-agent-dispatch/references/dispatch-ritual-usage.md";
-    const OWNER_LINK = /\[[^\]]+\]\(references\/dispatch-ritual-usage\.md\)/u;
-    const CONSUMER_LINK =
-      /\[[^\]]+\]\(\.\.\/play-agent-dispatch\/references\/dispatch-ritual-usage\.md\)/u;
+    const ownerLink = "references/dispatch-ritual-usage.md";
+    const consumerLink =
+      "../play-agent-dispatch/references/dispatch-ritual-usage.md";
     const consumingSkills = [
       "play-planning",
       "play-review",
@@ -564,18 +572,22 @@ describe("agent routing and mutation policy owner", () => {
       true,
     );
     for (const [skill, source] of sources) {
-      const link = skill === "play-agent-dispatch" ? OWNER_LINK : CONSUMER_LINK;
-      expect(source, `${skill} links the shared dispatch ritual`).toMatch(link);
+      const link = skill === "play-agent-dispatch" ? ownerLink : consumerLink;
+      expect(
+        markdownLinkTargets(source),
+        `${skill} links the shared dispatch ritual`,
+      ).toContain(link);
     }
     const primingConsumerLink =
-      /\[[^\]]+\]\(\.\.\/\.\.\/play-agent-dispatch\/references\/dispatch-ritual-usage\.md\)/u;
+      "../../play-agent-dispatch/references/dispatch-ritual-usage.md";
     for (const file of [ISSUE_PRIMING_GATE, ISSUE_PRIMING_RESEARCH]) {
       const source = await readRepoFile(
         `skills/issue-priming-workflow/references/${file}`,
       );
-      expect(source, `${file} links the shared dispatch ritual`).toMatch(
-        primingConsumerLink,
-      );
+      expect(
+        markdownLinkTargets(source),
+        `${file} links the shared dispatch ritual`,
+      ).toContain(primingConsumerLink);
     }
   });
 });

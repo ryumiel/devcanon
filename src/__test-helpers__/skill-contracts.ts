@@ -1,6 +1,71 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { fromMarkdown } from "mdast-util-from-markdown";
+
+type MarkdownNode = {
+  type: string;
+  value?: string;
+  alt?: string | null;
+  url?: string;
+  identifier?: string;
+  children?: readonly MarkdownNode[];
+};
+
+function* markdownNodes(node: MarkdownNode): Generator<MarkdownNode> {
+  yield node;
+  for (const child of node.children ?? []) yield* markdownNodes(child);
+}
+
+export function markdownLinkTargets(markdown: string): string[] {
+  const nodes = [...markdownNodes(fromMarkdown(markdown))];
+  const definitions = new Map(
+    nodes
+      .filter(({ type }) => type === "definition")
+      .map(({ identifier, url }) => [identifier, url]),
+  );
+  return nodes
+    .map(({ type, url, identifier }) =>
+      type === "link"
+        ? url
+        : type === "linkReference"
+          ? definitions.get(identifier)
+          : undefined,
+    )
+    .filter((url): url is string => url !== undefined);
+}
+
+function headingText(node: MarkdownNode): string {
+  return (
+    node.value ?? node.alt ?? node.children?.map(headingText).join("") ?? ""
+  );
+}
+
+export function markdownAnchorIds(markdown: string): Set<string> {
+  const anchors = new Set<string>();
+  for (const node of markdownNodes(fromMarkdown(markdown))) {
+    if (node.type === "heading") {
+      const base = headingText(node)
+        .toLowerCase()
+        .trim()
+        .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
+        .replaceAll(" ", "-");
+      let anchor = base;
+      for (let suffix = 1; anchors.has(anchor); suffix++) {
+        anchor = `${base}-${suffix}`;
+      }
+      anchors.add(anchor);
+    } else if (node.type === "html") {
+      for (const [, anchor] of (node.value ?? "").matchAll(
+        /\b(?:id|name)=["']([^"']+)["']/giu,
+      )) {
+        anchors.add(anchor);
+      }
+    }
+  }
+  return anchors;
+}
+
 export async function readRepoFile(relativePath: string): Promise<string> {
   return readFile(path.join(process.cwd(), relativePath), "utf-8");
 }

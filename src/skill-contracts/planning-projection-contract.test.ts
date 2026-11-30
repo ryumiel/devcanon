@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getMarkdownSection,
+  markdownLinkTargets,
   readRepoFile,
 } from "../__test-helpers__/skill-contracts.js";
 
@@ -129,7 +130,7 @@ describe("play-planning execution projection contract", () => {
     const adrPath =
       "docs/adr/adr-0035-behavioral-planning-contract-proportionality.md";
 
-    expect(map).toContain(`(${adrPath})`);
+    expect(markdownLinkTargets(map)).toContain(adrPath);
     expect(skipDispatch).toContain("ADR-0035");
   });
 });

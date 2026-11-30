@@ -1,11 +1,11 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fromMarkdown } from "mdast-util-from-markdown";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
   modelBindingAssignments,
+  modelProfileBindings,
   readAgentRoutingPolicyOwner,
 } from "../__test-helpers__/agent-routing-policy.js";
 import { providerFromRuntimeFixture } from "../__test-helpers__/fixtures.js";
@@ -15,6 +15,10 @@ import {
   parseRenderedTomlArtifact,
   parseRenderedYamlArtifact,
 } from "../__test-helpers__/render.js";
+import {
+  markdownAnchorIds,
+  markdownLinkTargets,
+} from "../__test-helpers__/skill-contracts.js";
 import { loadConfig } from "../config/load.js";
 import type { SkillSource } from "../config/schema.js";
 import { pathExists } from "../utils/fs.js";
@@ -53,38 +57,10 @@ const routeOwners = [
 ];
 const shippedSkillsRender = await renderAll(shippedSkillsConfig, false, true);
 
-function normalizeContractText(content: string): string {
-  return content.replace(/\s+/gu, " ").trim();
-}
-
 function expectNoForbiddenRouteModelTokens(content: string): void {
   expect(content).not.toMatch(/\{\{model(?:-codex)?:/u);
   expect(content).not.toMatch(
     /\b(?:model|[A-Z_]+_MODEL)`?\s*[=:]\s*modelProfiles\.[\w.]+/u,
-  );
-}
-
-type HeadingTextNode = {
-  type: string;
-  value?: string;
-  children?: readonly HeadingTextNode[];
-};
-
-function headingText(node: HeadingTextNode): string {
-  return node.value ?? node.children?.map(headingText).join("") ?? "";
-}
-
-function headingIds(markdown: string): Set<string> {
-  return new Set(
-    fromMarkdown(markdown)
-      .children.filter((node) => node.type === "heading")
-      .map((node) =>
-        headingText(node)
-          .toLowerCase()
-          .trim()
-          .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
-          .replaceAll(" ", "-"),
-      ),
   );
 }
 
@@ -261,16 +237,17 @@ describe("shipped skill rendering", () => {
       const { body } = parseFrontmatter(
         getSkillOutput(outputs, "play-agent-dispatch", target).content,
       );
-      const normalizedBody = normalizeContractText(body);
+      const profiles = modelProfileBindings(body);
       for (const profile of [
         "efficient",
         "balanced",
         "frontier",
         "implementation",
       ] as const) {
-        expect(normalizedBody).toContain(
-          `\`${profile}\` → \`${config.modelProfiles[profile].codex}\``,
-        );
+        expect(profiles).toContainEqual([
+          profile,
+          config.modelProfiles[profile].codex,
+        ]);
       }
     }
   });
@@ -283,7 +260,9 @@ describe("shipped skill rendering", () => {
         "issue-batch-coordination",
         target,
       );
-      expect(content).toContain("(references/github-push.md)");
+      expect(markdownLinkTargets(content)).toContain(
+        "references/github-push.md",
+      );
       expect(content).not.toMatch(/\bWATCHER_MODEL`?\s*=/u);
     }
   });
@@ -444,11 +423,14 @@ describe("shipped skill rendering", () => {
           "## Phase 2: Complexity Gate",
         );
         expect(firstSpecialistPhase).toBeGreaterThan(-1);
-        const commonPath = entry.slice(0, firstSpecialistPhase);
+        const links = markdownLinkTargets(parseFrontmatter(entry).body);
+        const commonPath = markdownLinkTargets(
+          parseFrontmatter(entry.slice(0, firstSpecialistPhase)).body,
+        );
         for (const [file, anchor] of procedures) {
           const reference = `references/${file}`;
-          expect(entry).toContain(`](${reference}${anchor})`);
-          expect(commonPath).not.toContain(`](${reference}${anchor})`);
+          expect(links).toContain(`${reference}${anchor}`);
+          expect(commonPath).not.toContain(`${reference}${anchor}`);
           const [source, installed] = await Promise.all([
             readFile(
               path.join(config.library.skillsDir, skill, reference),
@@ -462,7 +444,7 @@ describe("shipped skill rendering", () => {
           expect(installed).toBe(source);
           if (anchor) {
             expect(
-              headingIds(installed),
+              markdownAnchorIds(installed),
               `${target} ${reference}${anchor}`,
             ).toContain(anchor.slice(1));
           }
@@ -529,7 +511,7 @@ describe("shipped skill rendering", () => {
       const { body } = parseFrontmatter(
         getSkillOutput(outputs, "branch-review", target).content,
       );
-      expect(body).toContain("](references/fix-disposition.md)");
+      expect(markdownLinkTargets(body)).toContain(reference);
     }
   });
 
@@ -552,8 +534,10 @@ describe("shipped skill rendering", () => {
 
       for (const target of TARGETS) {
         expect(
-          getSkillOutput(outputs, "play-review", target).content,
-        ).toContain(`](${reference})`);
+          markdownLinkTargets(
+            getSkillOutput(outputs, "play-review", target).content,
+          ),
+        ).toContain(reference);
         await expect(
           readFile(
             path.join(generatedDir, target, "skills", "play-review", reference),

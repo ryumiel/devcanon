@@ -632,7 +632,7 @@ async function writeProviderFetchHarness(root: string) {
       '    printf "%s\\n" "$PROVIDER_SCOPE_CAPTURE_FILE" > "$CAPTURE_USED"',
 
       '    evidence="${PROVIDER_SCOPE_CAPTURE_FILE%-capture.json}-evidence.json"',
-      '    printf \'{"provider_pr_diff_base_sha":"%s","full_pr_diff_range":"%s..%s"}\\n\' "$PR_BASE_OID" "$PR_BASE_OID" "$HEAD_SHA" > "$evidence"',
+      '    printf \'{"provider_pr_diff_base_sha":"%s","full_pr_diff_range":"%s..%s"}\\n\' "$EXPECTED_PROVIDER_BASE" "$EXPECTED_PROVIDER_BASE" "$HEAD_SHA" > "$evidence"',
       '    printf "%s\\n" "$evidence"',
       "    ;;",
       "  prepare-scope-decision-write)",
@@ -676,8 +676,11 @@ async function runDocumentedProviderFetch(
   baseSha: string,
   root: string,
   bindings: readonly string[],
-  materializer = "real",
-  failClassifierRead = false,
+  options: {
+    materializer?: "real" | "fail";
+    failClassifierRead?: boolean;
+    diffBaseSha?: string;
+  } = {},
 ) {
   const { bin, runner } = await writeProviderFetchHarness(root);
   const bindingFile = path.join(root, "bindings.jsonl");
@@ -710,9 +713,9 @@ async function runDocumentedProviderFetch(
         HELPER_CALLS: helperCalls,
         CAPTURE_USED: captureUsed,
         SCOPE_SELECTION: scopeSelection,
-        EXPECTED_PROVIDER_BASE: baseSha,
-        MATERIALIZE_MODE: materializer,
-        ...(failClassifierRead ? { CLASSIFIER_EXIT: "3" } : {}),
+        EXPECTED_PROVIDER_BASE: options.diffBaseSha ?? baseSha,
+        MATERIALIZE_MODE: options.materializer ?? "real",
+        ...(options.failClassifierRead ? { CLASSIFIER_EXIT: "3" } : {}),
       },
       maxBuffer: 1024 * 1024,
     }),
@@ -906,19 +909,26 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
   it("discards an unstable private attempt and publishes only the second stable capture", async () => {
     const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
+    const diffBaseSha = "e".repeat(40);
     const binding = (baseRefOid: string, headRefOid: string) =>
       JSON.stringify({ number: 390, baseRefOid, headRefOid });
     try {
-      const run = await runDocumentedProviderFetch(cwd, baseSha, root, [
-        binding(baseSha, headSha),
-        binding(baseSha, "a".repeat(40)),
-        binding(baseSha, headSha),
-        binding(baseSha, headSha),
-      ]);
+      const run = await runDocumentedProviderFetch(
+        cwd,
+        baseSha,
+        root,
+        [
+          binding(baseSha, headSha),
+          binding(baseSha, "a".repeat(40)),
+          binding(baseSha, headSha),
+          binding(baseSha, headSha),
+        ],
+        { diffBaseSha },
+      );
 
       await expect(run.result).resolves.toMatchObject({ stderr: "" });
       await expect(readFile(run.scopeSelection, "utf8")).resolves.toBe(
-        `${baseSha}\n${baseSha}..${headSha}\n`,
+        `${diffBaseSha}\n${diffBaseSha}..${headSha}\n`,
       );
       await expect(readFile(run.bindingCount, "utf8")).resolves.toBe("4\n");
       const helperCalls = (await readFile(run.helperCalls, "utf8"))
@@ -968,7 +978,7 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
         baseSha,
         root,
         [binding, binding],
-        "fail",
+        { materializer: "fail" },
       );
 
       await expect(run.result).rejects.toMatchObject({ code: 1 });
@@ -1127,14 +1137,9 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
         baseRefOid: baseSha,
         headRefOid: headSha,
       });
-      const run = await runDocumentedProviderFetch(
-        cwd,
-        baseSha,
-        root,
-        [],
-        "real",
-        true,
-      );
+      const run = await runDocumentedProviderFetch(cwd, baseSha, root, [], {
+        failClassifierRead: true,
+      });
 
       await expect(run.result).rejects.toMatchObject({
         code: 1,
@@ -1187,13 +1192,9 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
         headRefOid: headSha,
       });
       const original = await readFile(path.join(cwd, capturePath), "utf8");
-      const run = await runDocumentedProviderFetch(
-        cwd,
-        baseSha,
-        root,
-        [],
-        "fail",
-      );
+      const run = await runDocumentedProviderFetch(cwd, baseSha, root, [], {
+        materializer: "fail",
+      });
 
       await expect(run.result).resolves.toMatchObject({ stderr: "" });
       await expect(readFile(path.join(cwd, capturePath), "utf8")).resolves.toBe(

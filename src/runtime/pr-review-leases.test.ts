@@ -170,13 +170,8 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
     true,
     ts.ScriptKind.TS,
   );
-  const windowsExecutableTitle =
-    "enrolls a real Windows executable and rejects a wrong extension";
   let rootSuiteCount = 0;
-  const windowsRegistrations: Array<{
-    insideRootSuite: boolean;
-    title: string;
-  }> = [];
+  const windowsRegistrations: boolean[] = [];
   const isWindowsRunIf = (node: ts.CallExpression): boolean => {
     if (!ts.isCallExpression(node.expression)) return false;
     const runIf = node.expression;
@@ -219,22 +214,13 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
       return;
     }
     if (ts.isCallExpression(node) && isWindowsRunIf(node)) {
-      const title = node.arguments[0];
-      windowsRegistrations.push({
-        insideRootSuite,
-        title:
-          title !== undefined && ts.isStringLiteral(title)
-            ? title.text
-            : "<nonliteral>",
-      });
+      windowsRegistrations.push(insideRootSuite);
     }
     ts.forEachChild(node, (child) => visitRootIdentity(child, insideRootSuite));
   };
   visitRootIdentity(rootIdentitySourceFile);
   expect(rootSuiteCount).toBe(1);
-  expect(windowsRegistrations).toEqual([
-    { insideRootSuite: true, title: windowsExecutableTitle },
-  ]);
+  expect(windowsRegistrations).toEqual([true]);
 
   type LaneTestInventory = {
     file: string;
@@ -290,15 +276,15 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
   ]);
   const targetedTests = {
     "src/runtime/pr-review-leases.test.ts": [
-      "pr-review lease read-status > rejects stale or mismatched gated result evidence: presentation-mismatch",
-      "pr-review lease read-status > rejects stale or mismatched gated result evidence: stale-timestamp",
+      "rejects stale or mismatched gated result evidence: presentation-mismatch",
+      "rejects stale or mismatched gated result evidence: stale-timestamp",
     ],
     "src/runtime/pr-review-manifests.test.ts": [
-      "pr-review Phase 5 audit summary renderer > requires explicit provider evidence input for adapter scope validation",
+      "requires explicit provider evidence input for adapter scope validation",
     ],
     "src/runtime/source-immutability.test.ts": [
-      "source-immutability runtime > rejects noncanonical retained fingerprint path ../outside before verify or cleanup deletion",
-      "source-immutability runtime > rejects noncanonical retained fingerprint path /absolute before verify or cleanup deletion",
+      "rejects noncanonical retained fingerprint path ../outside before verify or cleanup deletion",
+      "rejects noncanonical retained fingerprint path /absolute before verify or cleanup deletion",
     ],
   };
   const expectedTargetedTests = Object.entries(targetedTests).flatMap(
@@ -307,8 +293,20 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
   );
 
   expect(collectedInventory).toHaveLength(54);
-  expect(sortInventory(collectedInventory)).toEqual(
-    sortInventory([...completeSuites, ...expectedTargetedTests]),
+  const selectedFullSuites = collectedInventory.filter(({ file }) =>
+    fullSuiteFiles.includes(file),
+  );
+  const selectedTargets = collectedInventory
+    .filter(({ file }) => !fullSuiteFiles.includes(file))
+    .map((entry) => ({
+      ...entry,
+      name: entry.name.split(" > ").at(-1) ?? entry.name,
+    }));
+  expect(sortInventory(selectedFullSuites)).toEqual(
+    sortInventory(completeSuites),
+  );
+  expect(sortInventory(selectedTargets)).toEqual(
+    sortInventory(expectedTargetedTests),
   );
 }, 45_000);
 

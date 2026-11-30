@@ -1,5 +1,6 @@
 import { access, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 /** Reads named model bindings from skill prose and fenced dispatch examples. */
 export function modelBindingAssignments(
@@ -10,6 +11,29 @@ export function modelBindingAssignments(
       /\b([A-Z][A-Z0-9_]*_MODEL)`?\s*=\s*(["'`])([^\r\n"'`]+)\2/gu,
     ),
   ].map(([, binding, , value]) => [binding, value]);
+}
+
+/** Reads adjacent profile and model tokens in the focused-dispatch mapping. */
+export function modelProfileBindings(
+  markdown: string,
+): Array<[string, string]> {
+  const pairs: Array<[string, string]> = [];
+  for (const paragraph of fromMarkdown(markdown).children) {
+    if (paragraph.type !== "paragraph") continue;
+    const tokens = paragraph.children.flatMap((node) =>
+      node.type === "inlineCode" ? [node.value] : [],
+    );
+    for (let index = 0; index + 1 < tokens.length; index += 1) {
+      const profile = tokens[index];
+      if (
+        profile === "implementation" ||
+        ROUTE_CAPABILITIES.some((capability) => capability === profile)
+      ) {
+        pairs.push([profile, tokens[index + 1]]);
+      }
+    }
+  }
+  return pairs;
 }
 
 const INVENTORY_HEADING = "Complete Skill Inventory";
