@@ -186,6 +186,19 @@ async function makeProviderScopeWorkspace(): Promise<{
   return workspace;
 }
 
+async function makeControlledProviderScopeWorkspace() {
+  const workspace = await makeCaptureWorkspace();
+  process.chdir(workspace.cwd);
+  vi.stubEnv("DEVCANON_TEST_GIT_ROOT", workspace.cwd);
+  return workspace;
+}
+
+async function cleanupControlledProviderScopeWorkspace(cwd: string) {
+  vi.unstubAllEnvs();
+  captureGitFixtures.delete(cwd);
+  await cleanupRiskSignalsWorkspace(cwd);
+}
+
 async function buildProviderMultiFileWorkspace(): Promise<{
   cwd: string;
   baseSha: string;
@@ -878,7 +891,7 @@ async function providerEvidenceFileEntry(
   baseSha: string,
   headSha: string,
   filePath = "src/app.ts",
-  options: { literalPathspecs?: boolean; maxBuffer?: number } = {},
+  options: { literalPathspecs?: boolean } = {},
 ): Promise<JsonObject> {
   const patch = await canonicalGitDiffRaw(
     cwd,
@@ -886,6 +899,13 @@ async function providerEvidenceFileEntry(
     [filePath],
     options,
   );
+  return addedProviderFileEntry(filePath, sha256(patch));
+}
+
+function addedProviderFileEntry(
+  filePath: string,
+  patchSha256: string,
+): JsonObject {
   return {
     path: filePath,
     status: "added",
@@ -893,7 +913,7 @@ async function providerEvidenceFileEntry(
     additions: 1,
     deletions: 0,
     changes: 1,
-    patch_sha256: sha256(patch),
+    patch_sha256: patchSha256,
     patch_available: true,
   };
 }
@@ -987,16 +1007,11 @@ async function providerScopeEvidence(
   baseSha: string,
   headSha: string,
   overrides: JsonObject = {},
-  options: { maxBuffer?: number } = {},
+  fullDiffSha256?: string,
 ): Promise<JsonObject> {
-  const fullDiff = await canonicalGitDiffRaw(
-    cwd,
-    `${baseSha}..${headSha}`,
-    [],
-    {
-      maxBuffer: options.maxBuffer,
-    },
-  );
+  const diffSha256 =
+    fullDiffSha256 ??
+    sha256(await canonicalGitDiffRaw(cwd, `${baseSha}..${headSha}`));
   const hasExplicitFileEntries =
     Object.hasOwn(overrides, "provider_files") &&
     Object.hasOwn(overrides, "local_files");
@@ -1023,8 +1038,8 @@ async function providerScopeEvidence(
     },
     provider_files: fileEntry === null ? [] : [fileEntry],
     local_files: fileEntry === null ? [] : [fileEntry],
-    provider_diff_sha256: sha256(fullDiff),
-    local_diff_sha256: sha256(fullDiff),
+    provider_diff_sha256: diffSha256,
+    local_diff_sha256: diffSha256,
     ...overrides,
   };
 }
@@ -2340,101 +2355,67 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     },
   );
 
-  it.each([
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-    },
-  ])("rejects NUL finding paths for $command", async ({ args }) => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
-    const findings = {
-      schema: "play-review/findings/v3",
-      findings: [inlineFinding("src/app.ts\0spoof")],
-      carry_forward: [],
-      incomplete_review_routes: [],
-    };
-    try {
-      await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-
-      await expect(
-        runReviewArtifactsCommand(args(headSha, baseSha)),
-      ).resolves.toMatchObject({
-        exitCode: 1,
-        stderr: expect.stringContaining("findings envelope validation failed"),
-      });
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
-  });
-
-  it.each([
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-    },
-  ])("rejects non-NUL invalid finding paths for $command", async ({ args }) => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
-    const findings = {
-      schema: "play-review/findings/v3",
-      findings: [inlineFinding("../src/app.ts")],
-      carry_forward: [],
-      incomplete_review_routes: [],
-    };
-    try {
-      await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-
-      await expect(
-        runReviewArtifactsCommand(args(headSha, baseSha)),
-      ).resolves.toMatchObject({
-        exitCode: 1,
-        stderr: expect.stringContaining("findings envelope validation failed"),
-      });
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
-  });
-
-  it.each([
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-    },
-  ])("rejects invalid UTF-8 findings files for $command", async ({ args }) => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
+  describe("diff anchor findings input", () => {
+    let workspace: Awaited<
+      ReturnType<typeof makeControlledProviderScopeWorkspace>
+    >;
     const findings = {
       schema: "play-review/findings/v3",
       findings: [inlineFinding()],
       carry_forward: [],
       incomplete_review_routes: [],
     };
-    try {
+
+    beforeEach(async () => {
+      workspace = await makeControlledProviderScopeWorkspace();
+      const { cwd, baseSha, headSha } = workspace;
       await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-      await writeApprovedPayloadFiles(cwd, headSha, findings);
-      await writeFile(
-        path.join(cwd, ".ephemeral/topic-findings.json"),
-        Buffer.from([
-          ...Buffer.from(
-            '{"schema":"play-review/findings/v3","findings":[{"path":"src/',
-          ),
-          0xc3,
-          0x28,
-          ...Buffer.from(
-            '.ts","line":1,"start_line":null,"severity":"Blocking","category":"Logic","critic":"VALID","anchor":"natural","why":"why","recommendation":"recommendation","body":"body"}],"carry_forward":[]}',
-          ),
-        ]),
+    });
+
+    afterEach(async () => {
+      if (workspace !== undefined)
+        await cleanupControlledProviderScopeWorkspace(workspace.cwd);
+    });
+
+    const validate = () =>
+      runReviewArtifactsCommand(
+        providerDiffAnchorArgs(workspace.headSha, workspace.baseSha),
+      );
+    const findingsFile = ".ephemeral/topic-findings.json";
+
+    it.each([
+      { name: "a NUL", path: "src/app.ts\0spoof" },
+      { name: "parent traversal", path: "../src/app.ts" },
+    ])("rejects a findings path with $name", async ({ path: filePath }) => {
+      await writeJson(
+        workspace.cwd,
+        findingsFile,
+        createReviewEnvelope(
+          { ...findings, findings: [inlineFinding(filePath)] },
+          workspace.headSha,
+        ),
       );
 
-      await expect(
-        runReviewArtifactsCommand(args(headSha, baseSha)),
-      ).resolves.toMatchObject({
+      await expect(validate()).resolves.toMatchObject({
         exitCode: 1,
-        stderr: expect.stringContaining(
-          "findings envelope JSON validation failed",
-        ),
+        stdout: "",
+        stderr: expect.stringContaining("findings envelope validation failed"),
       });
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
+    });
+
+    it("rejects malformed UTF-8 before validating anchors", async () => {
+      const valid = await readFile(findingsFile);
+      const pathOffset = valid.indexOf("src/app.ts");
+      expect(pathOffset).toBeGreaterThanOrEqual(0);
+      valid[pathOffset + "src/".length] = 0xff;
+      await writeFile(findingsFile, valid);
+
+      await expect(validate()).resolves.toEqual({
+        exitCode: 1,
+        stdout: "",
+        stderr: "findings envelope JSON validation failed\n",
+      });
+    });
   });
 
   it.each([
@@ -2480,7 +2461,6 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     };
     try {
       await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-      await writeApprovedPayloadFiles(cwd, headSha, findings);
       await poison(cwd, baseSha, headSha);
 
       await expect(
@@ -2573,13 +2553,17 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     const evidencePath = providerScopeEvidencePath(headSha);
     const largeDiffBuffer = 96 * 1024 * 1024;
     try {
-      const fileEntry = await providerEvidenceFileEntry(
+      // This commit adds only large.txt, so one Git diff supplies both digests.
+      const diff = await canonicalGitDiffRaw(
         cwd,
-        baseSha,
-        headSha,
-        "large.txt",
-        { maxBuffer: largeDiffBuffer },
+        `${baseSha}..${headSha}`,
+        [],
+        {
+          maxBuffer: largeDiffBuffer,
+        },
       );
+      const diffSha256 = sha256(diff);
+      const fileEntry = addedProviderFileEntry("large.txt", diffSha256);
       await writeJson(
         cwd,
         evidencePath,
@@ -2591,7 +2575,7 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
             provider_files: [fileEntry],
             local_files: [fileEntry],
           },
-          { maxBuffer: largeDiffBuffer },
+          diffSha256,
         ),
       );
       await writeJson(
@@ -2980,11 +2964,9 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     let writeArgs: string[];
 
     beforeEach(async () => {
-      const workspace = await makeCaptureWorkspace();
+      const workspace = await makeControlledProviderScopeWorkspace();
       const { baseSha, headSha } = workspace;
       cwd = workspace.cwd;
-      process.chdir(cwd);
-      vi.stubEnv("DEVCANON_TEST_GIT_ROOT", cwd);
       capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
       evidencePath = providerScopeEvidencePath(headSha);
       writeArgs = [
@@ -3000,10 +2982,8 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     });
 
     afterEach(async () => {
-      vi.unstubAllEnvs();
       if (cwd !== undefined) {
-        captureGitFixtures.delete(cwd);
-        await cleanupRiskSignalsWorkspace(cwd);
+        await cleanupControlledProviderScopeWorkspace(cwd);
         cwd = undefined;
       }
     });

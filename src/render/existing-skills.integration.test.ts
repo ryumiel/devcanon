@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
   modelBindingAssignments,
@@ -55,7 +55,6 @@ const { directChildRoutes } = await readAgentRoutingPolicyOwner(
 const routeOwners = [
   ...new Set(directChildRoutes.map(({ ownerSkill }) => ownerSkill)),
 ];
-const shippedSkillsRender = await renderAll(shippedSkillsConfig, false, true);
 
 function expectNoForbiddenRouteModelTokens(content: string): void {
   expect(content).not.toMatch(/\{\{model(?:-codex)?:/u);
@@ -133,11 +132,29 @@ function expectSidecarParity(
 }
 
 describe("shipped skill rendering", () => {
-  it("renders Node-first issue-priming helper calls for both targets", async () => {
-    const generatedDir = await mkdtemp(
-      path.join(tmpdir(), "devcanon-issue-priming-helpers-"),
+  let generatedDir: string;
+  let shippedSkillsRender: Awaited<ReturnType<typeof renderAll>>;
+
+  beforeAll(async () => {
+    generatedDir = await mkdtemp(
+      path.join(tmpdir(), "devcanon-shipped-skills-"),
     );
-    const config = shippedSkillsConfig;
+    shippedSkillsRender = await renderAll(
+      {
+        ...shippedSkillsConfig,
+        library: { ...shippedSkillsConfig.library, generatedDir },
+      },
+      true,
+      true,
+    );
+  });
+
+  afterAll(async () => {
+    if (generatedDir !== undefined)
+      await rm(generatedDir, { recursive: true, force: true });
+  });
+
+  it("renders Node-first issue-priming helper calls for both targets", async () => {
     const helpers = [
       ["phase-artifacts", "SKILL.md"],
       ["source-immutability", "SKILL.md"],
@@ -146,32 +163,21 @@ describe("shipped skill rendering", () => {
       ["write-assumptions-comment", "SKILL.md"],
     ] as const;
 
-    try {
-      await renderAll(
-        { ...config, library: { ...config.library, generatedDir } },
-        true,
-        true,
-      );
-      for (const target of TARGETS) {
-        for (const [helper, owner] of helpers) {
-          const body = await readFile(
-            path.join(
-              generatedDir,
-              target,
-              "skills",
-              "issue-priming-workflow",
-              owner,
-            ),
-            "utf8",
-          );
-          expect(body).toContain(`${helper}.mjs`);
-          expect(body).not.toMatch(
-            new RegExp(`bash [^\n]*${helper}\\.sh`, "u"),
-          );
-        }
+    for (const target of TARGETS) {
+      for (const [helper, owner] of helpers) {
+        const body = await readFile(
+          path.join(
+            generatedDir,
+            target,
+            "skills",
+            "issue-priming-workflow",
+            owner,
+          ),
+          "utf8",
+        );
+        expect(body).toContain(`${helper}.mjs`);
+        expect(body).not.toMatch(new RegExp(`bash [^\n]*${helper}\\.sh`, "u"));
       }
-    } finally {
-      await rm(generatedDir, { recursive: true, force: true });
     }
   });
 
@@ -247,68 +253,48 @@ describe("shipped skill rendering", () => {
   });
 
   it("keeps rendered workflow model consumers bound to their owner-supplied models", async () => {
-    const config = await loadConfig(
-      path.join(process.cwd(), "devcanon.config.yaml"),
-    );
-    const generatedDir = await mkdtemp(
-      path.join(tmpdir(), "devcanon-rendered-route-models-"),
-    );
-
-    try {
-      const { outputs } = await renderAll(
-        {
-          ...config,
-          library: { ...config.library, generatedDir },
-        },
-        true,
-        true,
+    for (const target of TARGETS) {
+      const bundleFiles = await Promise.all(
+        routeOwners.map(async (skill) => {
+          const root = path.join(generatedDir, target, "skills", skill);
+          const files = await listRelativeFiles(root);
+          return Promise.all(
+            files
+              .filter((file) => file.endsWith(".md"))
+              .map(
+                async (file) =>
+                  [
+                    `${skill}/${file.split(path.sep).join("/")}`,
+                    await readFile(path.join(root, file), "utf8"),
+                  ] as const,
+              ),
+          );
+        }),
       );
-
-      for (const target of TARGETS) {
-        const bundleFiles = await Promise.all(
-          routeOwners.map(async (skill) => {
-            const root = path.join(generatedDir, target, "skills", skill);
-            const files = await listRelativeFiles(root);
-            return Promise.all(
-              files
-                .filter((file) => file.endsWith(".md"))
-                .map(
-                  async (file) =>
-                    [
-                      `${skill}/${file.split(path.sep).join("/")}`,
-                      await readFile(path.join(root, file), "utf8"),
-                    ] as const,
-                ),
-            );
-          }),
-        );
-        const renderedFiles = new Map<string, string>(bundleFiles.flat());
-        for (const { id, ownerSkill } of directChildRoutes) {
-          expect(
-            renderedFiles.get(`${ownerSkill}/SKILL.md`),
-            `${target} ${id} resolves in its owner ${ownerSkill}`,
-          ).toContain(`\`${id}\``);
-        }
-
-        for (const [file, content] of renderedFiles) {
-          expectNoForbiddenRouteModelTokens(content);
-        }
-        for (const reference of [
-          "play-review/references/reviewer-routing-policy.md",
-          "play-subagent-execution/references/implementer-prompt.md",
-          "play-subagent-execution/references/executor-prompt.md",
-          "play-subagent-execution/references/spec-reviewer-prompt.md",
-          "play-subagent-execution/references/code-quality-reviewer-prompt.md",
-          "play-subagent-execution/references/example-workflow.md",
-        ]) {
-          expect(
-            renderedFiles.has(reference),
-            `${target} packages ${reference}`,
-          ).toBe(true);
-        }
+      const renderedFiles = new Map<string, string>(bundleFiles.flat());
+      for (const { id, ownerSkill } of directChildRoutes) {
+        expect(
+          renderedFiles.get(`${ownerSkill}/SKILL.md`),
+          `${target} ${id} resolves in its owner ${ownerSkill}`,
+        ).toContain(`\`${id}\``);
       }
-    } finally {
-      await rm(generatedDir, { recursive: true, force: true });
+
+      for (const [file, content] of renderedFiles) {
+        expectNoForbiddenRouteModelTokens(content);
+      }
+      for (const reference of [
+        "play-review/references/reviewer-routing-policy.md",
+        "play-subagent-execution/references/implementer-prompt.md",
+        "play-subagent-execution/references/executor-prompt.md",
+        "play-subagent-execution/references/spec-reviewer-prompt.md",
+        "play-subagent-execution/references/code-quality-reviewer-prompt.md",
+        "play-subagent-execution/references/example-workflow.md",
+      ]) {
+        expect(
+          renderedFiles.has(reference),
+          `${target} packages ${reference}`,
+        ).toBe(true);
+      }
     }
   });
 
@@ -375,9 +361,6 @@ describe("shipped skill rendering", () => {
   });
 
   it("links the conditional priming procedures and packages them for both targets", async () => {
-    const generatedDir = await mkdtemp(
-      path.join(tmpdir(), "devcanon-issue-priming-procedures-"),
-    );
     const config = shippedSkillsConfig;
     const procedures = [
       ["phase-2-complexity-gate.md", ""],
@@ -389,84 +372,64 @@ describe("shipped skill rendering", () => {
       ["batch-owner-recovery.md", ""],
     ] as const;
 
-    try {
-      const { outputs } = await renderAll(
-        { ...config, library: { ...config.library, generatedDir } },
-        true,
-        true,
+    const { outputs } = shippedSkillsRender;
+    const skill = "issue-priming-workflow";
+    for (const target of TARGETS) {
+      const { body } = parseFrontmatter(
+        getSkillOutput(outputs, skill, target).content,
       );
-      const skill = "issue-priming-workflow";
-      for (const target of TARGETS) {
-        const { body } = parseFrontmatter(
-          getSkillOutput(outputs, skill, target).content,
-        );
-        const links = markdownLinkTargets(body);
-        const commonPath = markdownLinkTargets(body, "phase-2-complexity-gate");
-        for (const [file, anchor] of procedures) {
-          const reference = `references/${file}`;
-          expect(links).toContain(`${reference}${anchor}`);
-          expect(commonPath).not.toContain(`${reference}${anchor}`);
-          const [source, installed] = await Promise.all([
-            readFile(
-              path.join(config.library.skillsDir, skill, reference),
-              "utf8",
-            ),
-            readFile(
-              path.join(generatedDir, target, "skills", skill, reference),
-              "utf8",
-            ),
-          ]);
-          expect(installed).toBe(source);
-          if (anchor) {
-            expect(
-              markdownAnchorIds(installed),
-              `${target} ${reference}${anchor}`,
-            ).toContain(anchor.slice(1));
-          }
+      const links = markdownLinkTargets(body);
+      const commonPath = markdownLinkTargets(body, "phase-2-complexity-gate");
+      for (const [file, anchor] of procedures) {
+        const reference = `references/${file}`;
+        expect(links).toContain(`${reference}${anchor}`);
+        expect(commonPath).not.toContain(`${reference}${anchor}`);
+        const [source, installed] = await Promise.all([
+          readFile(
+            path.join(config.library.skillsDir, skill, reference),
+            "utf8",
+          ),
+          readFile(
+            path.join(generatedDir, target, "skills", skill, reference),
+            "utf8",
+          ),
+        ]);
+        expect(installed).toBe(source);
+        if (anchor) {
+          expect(
+            markdownAnchorIds(installed),
+            `${target} ${reference}${anchor}`,
+          ).toContain(anchor.slice(1));
         }
       }
-    } finally {
-      await rm(generatedDir, { recursive: true, force: true });
     }
   });
 
   it("packages inline consumers and the branch-review repair reference for both targets", async () => {
-    const config = shippedSkillsConfig;
-    const generatedDir = await mkdtemp(
-      path.join(tmpdir(), "devcanon-inline-allocation-"),
+    const { outputs } = shippedSkillsRender;
+    const repairSource = await readFile(
+      "skills/branch-review/references/fix-disposition.md",
+      "utf8",
     );
-    try {
-      const { outputs } = await renderAll(
-        { ...config, library: { ...config.library, generatedDir } },
-        true,
-        true,
-      );
-      const repairSource = await readFile(
-        "skills/branch-review/references/fix-disposition.md",
-        "utf8",
-      );
-      for (const target of TARGETS) {
-        for (const name of ["issue-priming-workflow", "play-review-response"]) {
-          const output = getSkillOutput(outputs, name, target);
-          const packaged = await readFile(
-            path.join(generatedDir, target, "skills", name, "SKILL.md"),
-            "utf8",
-          );
-          expect(packaged).toBe(output.content);
-          expect(parseFrontmatter(packaged).frontmatter.name).toBe(name);
-        }
-        const repair = await readFile(
-          path.join(
-            generatedDir,
-            target,
-            "skills/branch-review/references/fix-disposition.md",
-          ),
+    for (const target of TARGETS) {
+      for (const name of ["issue-priming-workflow", "play-review-response"]) {
+        const output = getSkillOutput(outputs, name, target);
+        const packaged = await readFile(
+          path.join(generatedDir, target, "skills", name, "SKILL.md"),
           "utf8",
         );
-        expect(repair).toBe(repairSource);
+        expect(packaged).toBe(output.content);
+        expect(parseFrontmatter(packaged).frontmatter.name).toBe(name);
       }
-    } finally {
-      await rm(generatedDir, { recursive: true, force: true });
+      const repair = await readFile(
+        path.join(
+          generatedDir,
+          target,
+          "skills/branch-review/references/fix-disposition.md",
+        ),
+        "utf8",
+      );
+      expect(repair).toBe(repairSource);
     }
   });
 
@@ -492,36 +455,25 @@ describe("shipped skill rendering", () => {
 
   it("packages the linked reviewer contract for both targets", async () => {
     const config = shippedSkillsConfig;
-    const generatedDir = await mkdtemp(
-      path.join(tmpdir(), "devcanon-reviewer-contract-"),
-    );
     const reference = "references/single-reviewer-contract.md";
-    try {
-      const source = await readFile(
-        path.join(config.library.skillsDir, "play-review", reference),
-        "utf8",
-      );
-      const { outputs } = await renderAll(
-        { ...config, library: { ...config.library, generatedDir } },
-        true,
-        true,
-      );
+    const source = await readFile(
+      path.join(config.library.skillsDir, "play-review", reference),
+      "utf8",
+    );
+    const { outputs } = shippedSkillsRender;
 
-      for (const target of TARGETS) {
-        expect(
-          markdownLinkTargets(
-            getSkillOutput(outputs, "play-review", target).content,
-          ),
-        ).toContain(reference);
-        await expect(
-          readFile(
-            path.join(generatedDir, target, "skills", "play-review", reference),
-            "utf8",
-          ),
-        ).resolves.toBe(source);
-      }
-    } finally {
-      await rm(generatedDir, { recursive: true, force: true });
+    for (const target of TARGETS) {
+      expect(
+        markdownLinkTargets(
+          getSkillOutput(outputs, "play-review", target).content,
+        ),
+      ).toContain(reference);
+      await expect(
+        readFile(
+          path.join(generatedDir, target, "skills", "play-review", reference),
+          "utf8",
+        ),
+      ).resolves.toBe(source);
     }
   });
 
@@ -548,61 +500,43 @@ describe("shipped skill rendering", () => {
 
   it("includes shipped supporting files and Codex sidecars in generated output", async () => {
     const config = shippedSkillsConfig;
-    const generatedDir = await mkdtemp(
-      path.join(tmpdir(), "devcanon-shipped-skills-"),
-    );
 
-    try {
-      const result = await renderAll(
-        {
-          ...config,
-          library: { ...config.library, generatedDir },
-        },
-        true,
-        true,
+    for (const skill of shippedSkillsRender.skills) {
+      const sidecarPath = path.join(
+        generatedDir,
+        "codex",
+        "skills",
+        skill.name,
+        "agents",
+        "openai.yaml",
       );
-
-      for (const skill of result.skills) {
-        const sidecarPath = path.join(
-          generatedDir,
-          "codex",
-          "skills",
-          skill.name,
-          "agents",
-          "openai.yaml",
+      const shouldRenderSidecar =
+        skill.source.codex_sidecar !== undefined ||
+        config.targets.codex.skillDisplayNameSuffix !== undefined;
+      expect(await pathExists(sidecarPath)).toBe(shouldRenderSidecar);
+      if (shouldRenderSidecar) {
+        expectSidecarParity(
+          parseRenderedYamlArtifact(await readFile(sidecarPath, "utf8")),
+          skill.source,
+          config.targets.codex.skillDisplayNameSuffix,
         );
-        const shouldRenderSidecar =
-          skill.source.codex_sidecar !== undefined ||
-          config.targets.codex.skillDisplayNameSuffix !== undefined;
-        expect(await pathExists(sidecarPath)).toBe(shouldRenderSidecar);
-        if (shouldRenderSidecar) {
-          expectSidecarParity(
-            parseRenderedYamlArtifact(await readFile(sidecarPath, "utf8")),
-            skill.source,
-            config.targets.codex.skillDisplayNameSuffix,
+      }
+
+      for (const subdir of skill.subdirs) {
+        const sourceRoot = path.join(skill.dirPath, subdir);
+        const relativeFiles = await listRelativeFiles(sourceRoot);
+
+        for (const target of TARGETS) {
+          const renderedRoot = path.join(
+            generatedDir,
+            target,
+            "skills",
+            skill.name,
+            subdir,
           );
-        }
-
-        for (const subdir of skill.subdirs) {
-          const sourceRoot = path.join(skill.dirPath, subdir);
-          const relativeFiles = await listRelativeFiles(sourceRoot);
-
-          for (const target of TARGETS) {
-            const renderedRoot = path.join(
-              generatedDir,
-              target,
-              "skills",
-              skill.name,
-              subdir,
-            );
-            expect(await listRelativeFiles(renderedRoot)).toEqual(
-              relativeFiles,
-            );
-          }
+          expect(await listRelativeFiles(renderedRoot)).toEqual(relativeFiles);
         }
       }
-    } finally {
-      await rm(generatedDir, { recursive: true, force: true });
     }
   }, 30_000);
 });
