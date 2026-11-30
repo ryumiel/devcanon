@@ -119,6 +119,25 @@ function normalizePath(value: string): string {
   });
 }
 
+async function createLocalRepo(rootDir: string): Promise<string> {
+  const primaryDir = path.join(rootDir, "Primary Repo With Spaces");
+  await runGit(["init", "--initial-branch=main", primaryDir], rootDir);
+  await runGit(
+    [
+      "-c",
+      "user.name=Test User",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "chore: initial commit",
+    ],
+    primaryDir,
+  );
+  return primaryDir;
+}
+
 async function createOriginRepo(rootDir: string): Promise<{
   originDir: string;
   primaryDir: string;
@@ -203,8 +222,8 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
   it("routes a feature worktree with base checked out elsewhere to remote-only", async () => {
     const rootDir = await createTempDir();
     tempDirs.push(rootDir);
-    const { primaryDir } = await createOriginRepo(rootDir);
-    await createFeatureBranch(primaryDir);
+    const primaryDir = await createLocalRepo(rootDir);
+    await runGit(["branch", "feature/pr-merge-helper"], primaryDir);
     const featureDir = await createFeatureWorktree(primaryDir, rootDir);
 
     const result = await runScript(preflightScript, featureDir, {
@@ -232,7 +251,7 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
     async () => {
       const rootDir = await createTempDir();
       tempDirs.push(rootDir);
-      const { primaryDir } = await createOriginRepo(rootDir);
+      const primaryDir = await createLocalRepo(rootDir);
 
       const { stdout: gitPathOutput } = await runCommand(
         "sh",
@@ -308,8 +327,8 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
     async () => {
       const rootDir = await createTempDir();
       tempDirs.push(rootDir);
-      const { primaryDir } = await createOriginRepo(rootDir);
-      await createFeatureBranch(primaryDir);
+      const primaryDir = await createLocalRepo(rootDir);
+      await runGit(["branch", "feature/pr-merge-helper"], primaryDir);
       const featureDir = await createFeatureWorktree(primaryDir, rootDir);
       const symlinkDir = path.join(rootDir, "feature symlink");
       await symlink(featureDir, symlinkDir, "dir");

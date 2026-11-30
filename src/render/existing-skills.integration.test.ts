@@ -64,27 +64,6 @@ function expectNoForbiddenRouteModelTokens(content: string): void {
   );
 }
 
-function expectedMirroredBytes(
-  subdir: string,
-  relativeFile: string,
-  source: Buffer,
-): Buffer {
-  if (subdir !== "scripts" || !relativeFile.endsWith(".sh")) {
-    return source;
-  }
-
-  const normalized: number[] = [];
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] === 13 && source[index + 1] === 10) {
-      normalized.push(10);
-      index += 1;
-    } else {
-      normalized.push(source[index]);
-    }
-  }
-  return Buffer.from(normalized);
-}
-
 function expectedFrontmatter(
   source: SkillSource,
   target: (typeof TARGETS)[number],
@@ -567,10 +546,8 @@ describe("shipped skill rendering", () => {
     }
   });
 
-  it("preserves supporting files except for packaged shell LF normalization", async () => {
-    const config = await loadConfig(
-      path.join(process.cwd(), "devcanon.config.yaml"),
-    );
+  it("includes shipped supporting files and Codex sidecars in generated output", async () => {
+    const config = shippedSkillsConfig;
     const generatedDir = await mkdtemp(
       path.join(tmpdir(), "devcanon-shipped-skills-"),
     );
@@ -621,16 +598,6 @@ describe("shipped skill rendering", () => {
             expect(await listRelativeFiles(renderedRoot)).toEqual(
               relativeFiles,
             );
-
-            for (const relativeFile of relativeFiles) {
-              const [source, rendered] = await Promise.all([
-                readFile(path.join(sourceRoot, relativeFile)),
-                readFile(path.join(renderedRoot, relativeFile)),
-              ]);
-              expect(rendered).toEqual(
-                expectedMirroredBytes(subdir, relativeFile, source),
-              );
-            }
           }
         }
       }

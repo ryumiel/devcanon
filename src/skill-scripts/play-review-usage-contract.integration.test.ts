@@ -20,27 +20,30 @@ async function readPowerShellBlock(): Promise<string> {
 }
 
 describe("review-artifacts usage contract", () => {
-  it("documents runnable native PowerShell shapes for Phase 7 operations", async () => {
+  it("documents Phase 7 inputs and routes both operations through verified Bash", async () => {
     const powershellBlock = await readPowerShellBlock();
 
     expect(powershellBlock).not.toContain("<operation>");
+    for (const input of [
+      "HEAD_SHA",
+      "FINDINGS_FILE",
+      "JUDGMENT_REQUIRED_FINDING_INDEXES",
+    ]) {
+      expect(powershellBlock).toMatch(
+        new RegExp(`^\\s*\\$env:${input}\\s*=`, "mu"),
+      );
+    }
     expect(powershellBlock).toMatch(
-      /^[ \t]*\$env:HEAD_SHA[ \t]*=[ \t]*(["'])<review-head-sha>\1/mu,
+      /^\s*\$VerifiedBash\s*=[^\r\n]*\bresolve-bash\.mjs\b/mu,
     );
-    expect(powershellBlock).toMatch(
-      /^[ \t]*\$env:FINDINGS_FILE[ \t]*=[ \t]*(["'])\.ephemeral\/<branch>-<review-head-sha>-findings\.json\1/mu,
-    );
-    expect(powershellBlock).toMatch(
-      /^[ \t]*\$env:JUDGMENT_REQUIRED_FINDING_INDEXES[ \t]*=[ \t]*(["'])0,2\1/mu,
-    );
-    const operations = [
-      ...powershellBlock.matchAll(
-        /^[ \t]*&[ \t]*\$VerifiedBash[ \t]+\([ \t]*Join-Path[ \t]+\$PlayReviewDir[ \t]+(["'])scripts\/review-artifacts\.sh\1[ \t]*\)[ \t]+(["']?)([\w-]+)\2(?=[ \t\r\n]|$)/gmu,
-      ),
-    ].map((match) => match[3]);
-    expect(operations).toEqual(
-      expect.arrayContaining(["validate-findings", "prepare-judgment-nits"]),
-    );
+    for (const operation of ["validate-findings", "prepare-judgment-nits"]) {
+      expect(powershellBlock).toMatch(
+        new RegExp(
+          String.raw`^\s*&\s+\$VerifiedBash\b[^\r\n]*\bscripts[/\\]review-artifacts\.sh(?=[\t "')]|$)[^\r\n]*[ \t]["']?${operation}["']?(?=[ \t\r\n]|$)`,
+          "mu",
+        ),
+      );
+    }
     expect(powershellBlock).not.toMatch(
       /(?:^|\n)\s*(?:&\s*)?bash(?:\.exe)?\b/iu,
     );

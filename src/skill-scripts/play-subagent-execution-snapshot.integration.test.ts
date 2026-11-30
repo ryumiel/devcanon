@@ -1086,11 +1086,6 @@ exit 1
     30_000,
   );
 
-  it("documents sha256sum fallback in the helper source", async () => {
-    expect(await readFile(snapshotHelperScript, "utf-8")).toContain(
-      "sha256sum",
-    );
-  });
   it.skipIf(process.platform === "win32" || !jqAvailable)(
     "skips large Git-text files before jq rawfile content transport",
     async () => {

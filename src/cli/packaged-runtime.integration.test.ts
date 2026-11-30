@@ -24,6 +24,7 @@ import {
   parseNpmPackInventory,
   runPackageManager,
 } from "../__test-helpers__/npm-pack.js";
+import { verifyProvider } from "../runtime-build/provider.js";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(
@@ -360,11 +361,19 @@ describe("packaged passive runtime", () => {
       expect(
         isOutsideDirectory(await realpath(repositoryRoot), packageCli),
       ).toBe(true);
-      expect(
-        JSON.parse(
-          await readFile(path.join(packageRoot, "package.json"), "utf8"),
-        ),
-      ).toMatchObject({ bin: { devcanon: "./dist/cli/index.js" } });
+      const packageManifest = JSON.parse(
+        await readFile(path.join(packageRoot, "package.json"), "utf8"),
+      );
+      expect(packageManifest).toMatchObject({
+        bin: { devcanon: "./dist/cli/index.js" },
+      });
+      await expect(
+        verifyProvider({
+          root: path.join(packageRoot, "dist/devcanon-runtime/package"),
+          origin: "package",
+          devcanonVersion: packageManifest.version,
+        }),
+      ).resolves.toMatchObject({ origin: "package" });
 
       await mkdir(home);
       const packageEnv = isolatedEnvironment(home);
