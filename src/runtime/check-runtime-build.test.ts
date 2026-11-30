@@ -110,20 +110,29 @@ describe("runtime build checker", () => {
         "--no-file-parallelism",
       ],
     };
+    for (const [name, args] of Object.entries(invocations)) {
+      const command = scripts[name]?.match(
+        /^pnpm\s+run\s+test:prepare-runtime\s*&&\s*node\s+scripts\/run-vitest\.mjs(?:\s+(.*))?$/u,
+      );
+      expect(command, name).toBeDefined();
+      const runner = command?.[1];
+      expect(parseCLI(runner ? `vitest ${runner}` : "vitest"), name).toEqual(
+        parseCLI(["vitest", ...args]),
+      );
+    }
+
+    const representative = "test:integration:runtime-build";
     const sandbox = await mkdtemp(
       path.join(os.tmpdir(), "devcanon-test-dispatch-"),
     );
     try {
-      const entrypoints = Object.fromEntries(
-        Object.keys(invocations).map((name) => [name, scripts[name]]),
-      );
       await mkdir(path.join(sandbox, "scripts"));
       await writeFile(
         path.join(sandbox, "package.json"),
         JSON.stringify({
           private: true,
           scripts: {
-            ...entrypoints,
+            [representative]: scripts[representative],
             "test:prepare-runtime": scripts["test:prepare-runtime"],
             "build:runtime": "node scripts/prepare.mjs",
           },
@@ -138,27 +147,23 @@ describe("runtime build checker", () => {
         'console.log("PROBE_VITEST " + JSON.stringify(process.argv.slice(2)));\n',
       );
 
-      for (const [name, args] of Object.entries(invocations)) {
-        const { stdout } = await runPackageManager("pnpm", ["run", name], {
+      const { stdout } = await runPackageManager(
+        "pnpm",
+        ["run", representative],
+        {
           cwd: sandbox,
           timeout: 10_000,
-        });
-        const events = stdout
-          .split(/\r?\n/u)
-          .filter((line) => line.startsWith("PROBE_"));
-        expect(events, name).toHaveLength(2);
-        expect(events[0], name).toBe("PROBE_PREPARED");
-        const invocationPrefix = "PROBE_VITEST ";
-        expect(events[1]?.startsWith(invocationPrefix), name).toBe(true);
-        const runnerArgs = JSON.parse(
-          events[1]?.slice(invocationPrefix.length) ?? "[]",
-        ) as string[];
-        expect(parseCLI(["vitest", ...runnerArgs]), name).toEqual(
-          parseCLI(["vitest", ...args]),
-        );
-      }
+        },
+      );
+      const events = stdout
+        .split(/\r?\n/u)
+        .filter((line) => line.startsWith("PROBE_"));
+      expect(events).toEqual([
+        "PROBE_PREPARED",
+        `PROBE_VITEST ${JSON.stringify(invocations[representative])}`,
+      ]);
       await expect(
-        runPackageManager("pnpm", ["run", "test:integration:runtime-build"], {
+        runPackageManager("pnpm", ["run", representative], {
           cwd: sandbox,
           env: { ...process.env, PROBE_PREP_FAILURE: "1" },
           timeout: 10_000,

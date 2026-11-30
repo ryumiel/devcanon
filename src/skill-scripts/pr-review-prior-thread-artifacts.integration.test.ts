@@ -142,63 +142,15 @@ async function writeRawGithubCaptureInputs(
   return { prPath, filesPath, diffPath };
 }
 
-async function materializeRawGithubCapture(
-  cwd: string,
-  capturePath: string,
-  scratch: string,
-  baseSha: string,
-  headSha: string,
-  interrupted = false,
-) {
-  const { prPath, filesPath, diffPath } = await writeRawGithubCaptureInputs(
-    scratch,
-    baseSha,
-    headSha,
-  );
-  return runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
-    HEAD_SHA: headSha,
-    PROVIDER_SCOPE_CAPTURE_FILE: path
-      .relative(cwd, capturePath)
-      .split(path.sep)
-      .join("/"),
-    PROVIDER_SCOPE_CAPTURE_TMP_FILE: path.join(scratch, "capture.json"),
-    PROVIDER_SCOPE_CAPTURE_PR_FILE: prPath,
-    PROVIDER_SCOPE_CAPTURE_FILES_FILE: filesPath,
-    PROVIDER_SCOPE_CAPTURE_DIFF_FILE: diffPath,
-    PR_REPOSITORY: "owner/repo",
-    ...(interrupted ? { CAPTURE_MATERIALIZER_STOP_BEFORE_PUBLISH: "1" } : {}),
-  });
-}
-
-async function runRawGithubCaptureMaterializer(
-  cwd: string,
-  capturePath: string,
-  captureTmpPath: string,
-  inputs: { prPath: string; filesPath: string; diffPath: string },
-  headSha: string,
-) {
-  return runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
-    HEAD_SHA: headSha,
-    PROVIDER_SCOPE_CAPTURE_FILE: path
-      .relative(cwd, capturePath)
-      .split(path.sep)
-      .join("/"),
-    PROVIDER_SCOPE_CAPTURE_TMP_FILE: captureTmpPath,
-    PROVIDER_SCOPE_CAPTURE_PR_FILE: inputs.prPath,
-    PROVIDER_SCOPE_CAPTURE_FILES_FILE: inputs.filesPath,
-    PROVIDER_SCOPE_CAPTURE_DIFF_FILE: inputs.diffPath,
-    PR_REPOSITORY: "owner/repo",
-  });
-}
-
 async function runCaptureMaterializer(
   cwd: string,
   capturePath: string,
   captureTmpPath: string,
   inputs: { prPath: string; filesPath: string; diffPath: string },
   headSha: string,
+  env: Record<string, string> = {},
 ) {
-  return withCaptureGit(cwd, {}, async () => {
+  return withCaptureGit(cwd, env, async () => {
     const { exitCode, stdout, stderr } =
       await runPrReviewProviderScopeEvidenceCommand([
         "materialize-capture",
@@ -729,7 +681,7 @@ async function runDocumentedProviderFetch(
 
 describe("documented provider-scope capture materialization", () => {
   it("refuses a historical reviewed HEAD before materialization", async () => {
-    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
+    const { cwd, baseSha } = await makeCaptureWorkspace();
     const scratch = path.join(
       cwd,
       ".ephemeral",
@@ -741,12 +693,17 @@ describe("documented provider-scope capture materialization", () => {
       `.ephemeral/topic-${baseSha}-provider-scope-capture.json`,
     );
     try {
+      const inputs = await writeRawGithubCaptureInputs(
+        scratch,
+        baseSha,
+        baseSha,
+      );
       await expect(
-        materializeRawGithubCapture(
+        runCaptureMaterializer(
           cwd,
           capturePath,
-          scratch,
-          baseSha,
+          path.join(scratch, "capture.json"),
+          inputs,
           baseSha,
         ),
       ).rejects.toMatchObject({
@@ -773,13 +730,23 @@ describe("documented provider-scope capture materialization", () => {
       `.ephemeral/topic-${headSha}-provider-scope-capture.json`,
     );
     try {
-      await materializeRawGithubCapture(
-        cwd,
-        capturePath,
+      const inputs = await writeRawGithubCaptureInputs(
         scratch,
         baseSha,
         headSha,
       );
+      await runHelper(cwd, helperScript, "materialize-provider-scope-capture", {
+        HEAD_SHA: headSha,
+        PROVIDER_SCOPE_CAPTURE_FILE: path
+          .relative(cwd, capturePath)
+          .split(path.sep)
+          .join("/"),
+        PROVIDER_SCOPE_CAPTURE_TMP_FILE: path.join(scratch, "capture.json"),
+        PROVIDER_SCOPE_CAPTURE_PR_FILE: inputs.prPath,
+        PROVIDER_SCOPE_CAPTURE_FILES_FILE: inputs.filesPath,
+        PROVIDER_SCOPE_CAPTURE_DIFF_FILE: inputs.diffPath,
+        PR_REPOSITORY: "owner/repo",
+      });
 
       const captureText = await readFile(capturePath, "utf8");
       await expect(
@@ -850,7 +817,7 @@ describe("documented provider-scope capture materialization", () => {
       await writeFile(inputs.filesPath, JSON.stringify(pages));
 
       await expect(
-        runRawGithubCaptureMaterializer(
+        runCaptureMaterializer(
           cwd,
           capturePath,
           path.join(scratch, "capture.json"),
@@ -883,16 +850,24 @@ describe("documented provider-scope capture materialization", () => {
       `.ephemeral/topic-${headSha}-provider-scope-capture.json`,
     );
     try {
+      const inputs = await writeRawGithubCaptureInputs(
+        scratch,
+        baseSha,
+        headSha,
+      );
       await expect(
-        materializeRawGithubCapture(
+        runCaptureMaterializer(
           cwd,
           capturePath,
-          scratch,
-          baseSha,
+          path.join(scratch, "capture.json"),
+          inputs,
           headSha,
-          true,
+          { CAPTURE_MATERIALIZER_STOP_BEFORE_PUBLISH: "1" },
         ),
-      ).rejects.toMatchObject({ code: 1 });
+      ).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining("capture publication interrupted"),
+      });
       await expect(readFile(capturePath, "utf8")).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -2056,26 +2031,6 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
           "narrow scope requires usable follow-up sha",
         ),
       });
-      for (const [changes, diagnostic] of [
-        [
-          { scope_reason_codes: ["private"], candidate_narrow_range: null },
-          "scope_reason_codes is not allowed for pr-review",
-        ],
-        [
-          {
-            artifacts: {
-              ...initialFacts.artifacts,
-              provider_scope_evidence_sha256: "0".repeat(64),
-            },
-          },
-          "provider scope evidence digest mismatch",
-        ],
-      ] as const) {
-        await writeJson(cwd, decisionPath, { ...valid, ...changes });
-        await expect(validate()).rejects.toMatchObject({
-          stderr: expect.stringContaining(diagnostic),
-        });
-      }
     } finally {
       await cleanupTempDir(cwd);
     }

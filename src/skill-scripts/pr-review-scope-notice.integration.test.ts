@@ -113,76 +113,31 @@ async function writeScopeArtifact(value: unknown): Promise<string> {
 }
 
 describe("pr-review Phase 4 scope notice", () => {
-  it.each([
-    ["initial", false, ["src/one.ts", "docs/two.md"], "initial", "full"],
-    ["follow-up", false, ["src/one.ts"], "follow-up", "full"],
-    ["follow-up", true, ["src/one.ts", "src/two.ts"], "follow-up", "narrow"],
-  ])(
-    "reports %s/%s scope without exposing changed-file text",
-    async (mode, isFollowupNarrow, changedFiles, expectedMode, selection) => {
-      const hostileFile = "src/$() ; untrusted changed-file text.md";
-      const artifact = await writeScopeArtifact({
-        mode,
-        is_followup_narrow: isFollowupNarrow,
-        changed_files: [...changedFiles, hostileFile],
-      });
-
-      const result = await runScopeNotice(artifact);
-
-      expect(result).toEqual({
-        status: 0,
-        stdout: `PR review scope: mode=${expectedMode}, selection=${selection}, selected files=${changedFiles.length + 1}. Review is continuing.\nPLAY_REVIEW_CONTINUATION\n`,
-        stderr: "",
-      });
-      expect(result.stdout).not.toContain(hostileFile);
-    },
-  );
-
-  it("stops before continuation when the artifact is unavailable or malformed", async () => {
-    const root = await mkdtemp(
-      path.join(os.tmpdir(), "devcanon-pr-scope-invalid-"),
-    );
-    createdRoots.push(root);
-    const unreadable = path.join(root, "unreadable");
-    await mkdir(unreadable);
-    const malformed = path.join(root, "malformed.json");
-    await writeFile(malformed, "{");
-    const valid = {
+  it("prints the bound scope notice before continuing", async () => {
+    const artifact = await writeScopeArtifact({
       mode: "follow-up",
-      is_followup_narrow: false,
-      changed_files: [],
-    };
-    const invalidArtifacts = [
-      undefined,
-      unreadable,
-      malformed,
-      await writeScopeArtifact({ ...valid, mode: "other" }),
-      await writeScopeArtifact({
-        ...valid,
-        mode: "initial",
-        is_followup_narrow: true,
-      }),
-      await writeScopeArtifact({ ...valid, is_followup_narrow: "false" }),
-      await writeScopeArtifact({ ...valid, changed_files: "src/app.ts" }),
-      await writeScopeArtifact({ ...valid, changed_files: [1] }),
-      await writeScopeArtifact({
-        is_followup_narrow: false,
-        changed_files: [],
-      }),
-      await writeScopeArtifact({ mode: "follow-up", changed_files: [] }),
-      await writeScopeArtifact({
-        mode: "follow-up",
-        is_followup_narrow: false,
-      }),
-    ];
+      is_followup_narrow: true,
+      changed_files: ["src/app.ts"],
+    });
 
-    for (const artifact of invalidArtifacts) {
+    await expect(runScopeNotice(artifact)).resolves.toEqual({
+      status: 0,
+      stdout:
+        "PR review scope: mode=follow-up, selection=narrow, selected files=1. Review is continuing.\nPLAY_REVIEW_CONTINUATION\n",
+      stderr: "",
+    });
+  });
+
+  it.each(["missing", "malformed"] as const)(
+    "stops before continuation when the bound artifact is %s",
+    async (kind) => {
+      const artifact =
+        kind === "missing" ? undefined : await writeScopeArtifact(null);
       const result = await runScopeNotice(artifact);
       expect(result.status).not.toBe(0);
       expect(result.stdout).toBe("");
-      expect(result.stdout).not.toContain("PLAY_REVIEW_CONTINUATION");
-    }
-  });
+    },
+  );
 
   it("places the scope notice before the manifest-backed handoff inputs", () => {
     const fields = [

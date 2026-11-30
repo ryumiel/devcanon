@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import {
   chmod,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -13,7 +14,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   parseAgentRoutingPolicyOwner,
   readAgentRoutingPolicyOwner,
@@ -76,41 +77,65 @@ async function makeTopicGitWorkspace(): Promise<string> {
   return cwd;
 }
 
-async function makeReviewSourceWorkspace(): Promise<{
+interface ReviewSourceWorkspace {
   cwd: string;
   reviewHeadSha: string;
   findingsFile: string;
-}> {
+}
+
+let reviewSourceTemplate: Promise<ReviewSourceWorkspace> | undefined;
+
+async function buildReviewSourceTemplate(): Promise<ReviewSourceWorkspace> {
   const cwd = await makeTopicGitWorkspace();
-  await mkdir(path.join(cwd, "src"));
-  await writeFile(
-    path.join(cwd, "src/review-target.ts"),
-    [
-      "export function alpha() {",
-      "  const first = 1;",
-      "  const second = 2;",
-      "  return first + second;",
-      "}",
-      "",
-      "export function beta() {",
-      "  return alpha();",
-      "}",
-      "",
-    ].join("\n"),
+  try {
+    await mkdir(path.join(cwd, "src"));
+    await writeFile(
+      path.join(cwd, "src/review-target.ts"),
+      [
+        "export function alpha() {",
+        "  const first = 1;",
+        "  const second = 2;",
+        "  return first + second;",
+        "}",
+        "",
+        "export function beta() {",
+        "  return alpha();",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    await execFileAsync("git", ["add", "src/review-target.ts"], { cwd });
+    await execFileAsync("git", ["commit", "-m", "feat: add review target"], {
+      cwd,
+    });
+    const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], {
+      cwd,
+    });
+    const reviewHeadSha = stdout.trim();
+    return {
+      cwd,
+      reviewHeadSha,
+      findingsFile: `.ephemeral/topic-${reviewHeadSha}-findings.json`,
+    };
+  } catch (error) {
+    await cleanupTempDir(cwd);
+    throw error;
+  }
+}
+
+async function makeReviewSourceWorkspace(): Promise<ReviewSourceWorkspace> {
+  reviewSourceTemplate ??= buildReviewSourceTemplate();
+  const template = await reviewSourceTemplate;
+  const cwd = await mkdtemp(
+    path.join(os.tmpdir(), "devcanon-review-artifacts-"),
   );
-  await execFileAsync("git", ["add", "src/review-target.ts"], { cwd });
-  await execFileAsync("git", ["commit", "-m", "feat: add review target"], {
-    cwd,
-  });
-  const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], {
-    cwd,
-  });
-  const reviewHeadSha = stdout.trim();
-  return {
-    cwd,
-    reviewHeadSha,
-    findingsFile: `.ephemeral/topic-${reviewHeadSha}-findings.json`,
-  };
+  try {
+    await cp(template.cwd, cwd, { recursive: true });
+    return { ...template, cwd };
+  } catch (error) {
+    await cleanupTempDir(cwd);
+    throw error;
+  }
 }
 
 async function makePayloadWorkspace() {
@@ -255,6 +280,11 @@ async function commandAvailable(command: string): Promise<boolean> {
 }
 
 describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
+  afterAll(async () => {
+    const template = await reviewSourceTemplate?.catch(() => undefined);
+    if (template !== undefined) await cleanupTempDir(template.cwd);
+  });
+
   it("uses the runtime-bound analysis root and refuses a sealed or wrong root for writing", async () => {
     const { cwd, reviewHeadSha } = await makeReviewSourceWorkspace();
     const priorHelper = path.join(

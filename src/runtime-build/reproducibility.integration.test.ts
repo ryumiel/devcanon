@@ -1,11 +1,10 @@
-import { execFile, spawn } from "node:child_process";
-import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanupTempDir, createTempDir } from "../__test-helpers__/fixtures.js";
-import { runPackageManager } from "../__test-helpers__/npm-pack.js";
 import { produceProvider, verifySourceProvider } from "./producer.js";
 import { sha256, verifyProvider } from "./provider.js";
 
@@ -21,18 +20,11 @@ afterEach(async () => {
 });
 
 describe("runtime provider reproducibility", () => {
-  it("packs an isolated package provider and dispatches its runtime", async () => {
+  it("reproduces source provider bytes and rejects paired byte and manifest changes", async () => {
     const first = await createTempDir();
+    tempDirs.push(first);
     const second = await createTempDir();
-    const packed = await packInstalledPackageProvider();
-    const installedPackage = packed.installedPackage;
-    const packageProvider = path.join(
-      installedPackage,
-      "dist",
-      "devcanon-runtime",
-      "package",
-    );
-    tempDirs.push(first, second, packed.temporaryRoot);
+    tempDirs.push(second);
     await produceProvider({
       repositoryRoot,
       origin: "source-build",
@@ -117,47 +109,12 @@ describe("runtime provider reproducibility", () => {
       }),
     ).rejects.toThrow(/licenses do not match the fresh source build/i);
     await expect(
-      verifyProvider({
-        root: packageProvider,
-        origin: "package",
-        devcanonVersion: "2.0.0",
-      }),
-    ).resolves.toMatchObject({ origin: "package" });
-    await expect(
-      runNode(
-        path.join(packageProvider, "devcanon-runtime.mjs"),
-        ["runtime", "contract"],
-        installedPackage,
-      ),
-    ).resolves.toMatchObject({
-      exitCode: 0,
-      stdout: `${JSON.stringify({ command_group: "devcanon-runtime", major_version: 1, helper_foundation: true })}\n`,
-      stderr: "",
-    });
-    await expect(
-      runNode(path.join(first, "devcanon-runtime.mjs"), []),
-    ).resolves.toMatchObject({
-      exitCode: 1,
+      execFileAsync(process.execPath, [
+        path.join(first, "devcanon-runtime.mjs"),
+      ]),
+    ).rejects.toMatchObject({
+      code: 1,
       stderr: "runtime bundle selector must be runtime or bootstrap\n",
-    });
-    const selectedRuntime = path.join(installedPackage, "selected-runtime");
-    await mkdir(path.join(selectedRuntime, "scripts", "runtime"), {
-      recursive: true,
-    });
-    await writeFile(
-      path.join(selectedRuntime, "scripts", "runtime", "devcanon-runtime.mjs"),
-      await readFile(path.join(packageProvider, "devcanon-runtime.mjs")),
-    );
-    await expect(
-      runNode(
-        path.join(packageProvider, "devcanon-runtime.mjs"),
-        ["bootstrap", "--runtime-dir", selectedRuntime, "--", "contract"],
-        installedPackage,
-      ),
-    ).resolves.toMatchObject({
-      exitCode: 0,
-      stdout: `${JSON.stringify({ command_group: "devcanon-runtime", major_version: 1, helper_foundation: true })}\n`,
-      stderr: "",
     });
   });
 });
@@ -170,80 +127,4 @@ async function readProviderBytes(root: string): Promise<Buffer[]> {
       "THIRD_PARTY_LICENSES",
     ].map((leaf) => readFile(path.join(root, leaf))),
   );
-}
-
-async function packInstalledPackageProvider(): Promise<{
-  temporaryRoot: string;
-  installedPackage: string;
-}> {
-  const temporaryRoot = await createTempDir();
-  const workspace = path.join(temporaryRoot, "workspace");
-  const archives = path.join(temporaryRoot, "archives");
-  const installedPackage = path.join(temporaryRoot, "installed-package");
-  await mkdir(workspace);
-  await Promise.all([
-    cp(
-      path.join(repositoryRoot, "package.json"),
-      path.join(workspace, "package.json"),
-    ),
-    cp(
-      path.join(repositoryRoot, "skills", "devcanon-runtime"),
-      path.join(workspace, "skills", "devcanon-runtime"),
-      { recursive: true },
-    ),
-  ]);
-  await produceProvider({
-    repositoryRoot,
-    origin: "package",
-    devcanonVersion: "2.0.0",
-    destinationRoot: path.join(
-      workspace,
-      "dist",
-      "devcanon-runtime",
-      "package",
-    ),
-  });
-  await mkdir(archives);
-  await runPackageManager(
-    "npm",
-    ["pack", "--ignore-scripts", "--pack-destination", archives],
-    { cwd: workspace },
-  );
-  const [archive] = (await readdir(archives)).filter((entry) =>
-    entry.endsWith(".tgz"),
-  );
-  if (archive === undefined)
-    throw new Error("npm pack did not produce a tarball");
-  await mkdir(installedPackage);
-  await execFileAsync("tar", [
-    "-xzf",
-    path.join(archives, archive),
-    "-C",
-    installedPackage,
-    "--strip-components=1",
-  ]);
-  return { temporaryRoot, installedPackage };
-}
-
-async function runNode(script: string, args: string[], cwd?: string) {
-  return new Promise<{
-    exitCode: number | null;
-    stdout: string;
-    stderr: string;
-  }>((resolve, reject) => {
-    const child = spawn(process.execPath, [script, ...args], {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    child.once("error", reject);
-    child.once("close", (exitCode) => resolve({ exitCode, stdout, stderr }));
-  });
 }

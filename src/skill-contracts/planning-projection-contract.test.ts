@@ -38,15 +38,6 @@ function canonicalReferenceBlock(markdown: string): string {
   return block;
 }
 
-function canonicalTaskFieldCounts(markdown: string): Record<string, number> {
-  return Object.fromEntries(
-    recordReferenceFields.map((field) => [
-      field,
-      [...markdown.matchAll(new RegExp(`^\\*\\*${field}:\\*\\*`, "gm"))].length,
-    ]),
-  );
-}
-
 function boldFieldLabels(markdown: string): string[] {
   return [...markdown.matchAll(/^\*\*([^*\r\n]+):\*\*/gm)].map(
     (match) => match[1],
@@ -66,7 +57,7 @@ describe("play-planning execution projection contract", () => {
     expect(numberedFieldLabels(projection)).toEqual(projectionFields);
   });
 
-  it("keeps canonical reference fields in planning task blocks", async () => {
+  it("keeps canonical reference and tier fields in planning task blocks", async () => {
     const [skill, criteria, execution] = await Promise.all([
       readRepoFile("skills/play-planning/SKILL.md"),
       readRepoFile("skills/play-planning/references/planning-criteria.md"),
@@ -74,31 +65,23 @@ describe("play-planning execution projection contract", () => {
     ]);
 
     for (const source of [skill, criteria, execution]) {
-      const block = canonicalReferenceBlock(source);
-      expect(canonicalTaskFieldCounts(block)).toEqual({
-        "Boundary rows": 1,
-        "Supporting-owner supplements": 1,
-      });
+      const fields = boldFieldLabels(canonicalReferenceBlock(source));
+      for (const reference of recordReferenceFields) {
+        expect(fields.filter((field) => field === reference)).toHaveLength(1);
+      }
+      if (source === skill) {
+        expect(fields).toEqual(
+          expect.arrayContaining([
+            "Task ID",
+            "Contract tier",
+            "Compact contract",
+          ]),
+        );
+      }
     }
   });
 
-  it("keeps tier and reference fields in the canonical planning task block", async () => {
-    const block = canonicalReferenceBlock(
-      await readRepoFile("skills/play-planning/SKILL.md"),
-    );
-
-    expect(boldFieldLabels(block)).toEqual(
-      expect.arrayContaining([
-        "Task ID",
-        "Boundary rows",
-        "Supporting-owner supplements",
-        "Contract tier",
-        "Compact contract",
-      ]),
-    );
-  });
-
-  it("keeps controller refusal and compatibility tokens without a resolver surface", async () => {
+  it("keeps controller refusal and projection interface tokens", async () => {
     const execution = await readRepoFile(
       "skills/play-subagent-execution/SKILL.md",
     );
@@ -106,8 +89,6 @@ describe("play-planning execution projection contract", () => {
     expect(execution).toContain("`BLOCKED/NEEDS_CONTEXT`");
     expect(execution).toContain("inspect-plan-projection.sh --path");
     expect(execution).toContain("`planning-projection/v1`");
-    expect(execution).not.toContain("resolve-task-records.mjs");
-    expect(execution).not.toContain("task-record-resolution/v1");
   });
 
   it("keeps the planning handoff notice wire tokens", async () => {

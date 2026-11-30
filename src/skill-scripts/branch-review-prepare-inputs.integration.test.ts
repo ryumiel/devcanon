@@ -1,9 +1,16 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
 
 const execFileAsync = promisify(execFile);
@@ -23,10 +30,22 @@ async function commandAvailable(command: string): Promise<boolean> {
   }
 }
 
+let baselineWorkspace: string;
+
 async function makeGitWorkspace(): Promise<string> {
   const cwd = await mkdtemp(
     path.join(os.tmpdir(), "devcanon-branch-review-inputs-"),
   );
+  try {
+    await cp(baselineWorkspace, cwd, { recursive: true });
+    return cwd;
+  } catch (error) {
+    await cleanupTempDir(cwd);
+    throw error;
+  }
+}
+
+async function initializeBaseline(cwd: string): Promise<void> {
   await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
   await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
   await execFileAsync("git", ["config", "user.email", "test@example.com"], {
@@ -36,7 +55,6 @@ async function makeGitWorkspace(): Promise<string> {
   await execFileAsync("git", ["add", "README.md"], { cwd });
   await execFileAsync("git", ["commit", "-m", "chore: baseline"], { cwd });
   await execFileAsync("git", ["switch", "-C", "topic"], { cwd });
-  return cwd;
 }
 
 async function commitFile(
@@ -119,6 +137,18 @@ async function writeFailingSupportValidator(cwd: string, message: string) {
 }
 
 describe.skipIf(!jqAvailable)("branch-review prepare inputs helper", () => {
+  beforeAll(async () => {
+    baselineWorkspace = await mkdtemp(
+      path.join(os.tmpdir(), "devcanon-branch-review-baseline-"),
+    );
+    await initializeBaseline(baselineWorkspace);
+  });
+
+  afterAll(async () => {
+    if (baselineWorkspace !== undefined)
+      await cleanupTempDir(baselineWorkspace);
+  });
+
   it("defaults to full branch review without follow-up inputs", async () => {
     const cwd = await makeGitWorkspace();
     try {

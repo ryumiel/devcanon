@@ -16,7 +16,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
 import {
   captureGitEnv,
@@ -176,6 +184,19 @@ async function makeProviderScopeWorkspace(): Promise<{
   const workspace = await makeRiskSignalsWorkspace();
   process.chdir(workspace.cwd);
   return workspace;
+}
+
+async function makeControlledProviderScopeWorkspace() {
+  const workspace = await makeCaptureWorkspace();
+  process.chdir(workspace.cwd);
+  vi.stubEnv("DEVCANON_TEST_GIT_ROOT", workspace.cwd);
+  return workspace;
+}
+
+async function cleanupControlledProviderScopeWorkspace(cwd: string) {
+  vi.unstubAllEnvs();
+  captureGitFixtures.delete(cwd);
+  await cleanupRiskSignalsWorkspace(cwd);
 }
 
 async function buildProviderMultiFileWorkspace(): Promise<{
@@ -870,7 +891,7 @@ async function providerEvidenceFileEntry(
   baseSha: string,
   headSha: string,
   filePath = "src/app.ts",
-  options: { literalPathspecs?: boolean; maxBuffer?: number } = {},
+  options: { literalPathspecs?: boolean } = {},
 ): Promise<JsonObject> {
   const patch = await canonicalGitDiffRaw(
     cwd,
@@ -878,6 +899,13 @@ async function providerEvidenceFileEntry(
     [filePath],
     options,
   );
+  return addedProviderFileEntry(filePath, sha256(patch));
+}
+
+function addedProviderFileEntry(
+  filePath: string,
+  patchSha256: string,
+): JsonObject {
   return {
     path: filePath,
     status: "added",
@@ -885,7 +913,7 @@ async function providerEvidenceFileEntry(
     additions: 1,
     deletions: 0,
     changes: 1,
-    patch_sha256: sha256(patch),
+    patch_sha256: patchSha256,
     patch_available: true,
   };
 }
@@ -979,16 +1007,11 @@ async function providerScopeEvidence(
   baseSha: string,
   headSha: string,
   overrides: JsonObject = {},
-  options: { maxBuffer?: number } = {},
+  fullDiffSha256?: string,
 ): Promise<JsonObject> {
-  const fullDiff = await canonicalGitDiffRaw(
-    cwd,
-    `${baseSha}..${headSha}`,
-    [],
-    {
-      maxBuffer: options.maxBuffer,
-    },
-  );
+  const diffSha256 =
+    fullDiffSha256 ??
+    sha256(await canonicalGitDiffRaw(cwd, `${baseSha}..${headSha}`));
   const hasExplicitFileEntries =
     Object.hasOwn(overrides, "provider_files") &&
     Object.hasOwn(overrides, "local_files");
@@ -1015,8 +1038,8 @@ async function providerScopeEvidence(
     },
     provider_files: fileEntry === null ? [] : [fileEntry],
     local_files: fileEntry === null ? [] : [fileEntry],
-    provider_diff_sha256: sha256(fullDiff),
-    local_diff_sha256: sha256(fullDiff),
+    provider_diff_sha256: diffSha256,
+    local_diff_sha256: diffSha256,
     ...overrides,
   };
 }
@@ -1026,51 +1049,10 @@ async function providerScopeCapture(
   baseSha: string,
   headSha: string,
 ): Promise<JsonObject> {
-  const entry = await providerEvidenceFileEntry(cwd, baseSha, headSha);
-  const patch = await gitRaw(cwd, [
-    "-c",
-    "core.abbrev=40",
-    "-c",
-    "diff.abbrev=40",
-    "-c",
-    "diff.mnemonicPrefix=false",
-    "-c",
-    "diff.indentHeuristic=false",
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-color",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    "--find-renames",
-    "--diff-algorithm=myers",
-    "--unified=3",
-    "--inter-hunk-context=0",
-    `${baseSha}..${headSha}`,
-    "--",
-    "src/app.ts",
-  ]);
-  const providerDiff = await gitRaw(cwd, [
-    "-c",
-    "core.abbrev=40",
-    "-c",
-    "diff.abbrev=40",
-    "-c",
-    "diff.mnemonicPrefix=false",
-    "-c",
-    "diff.indentHeuristic=false",
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-color",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    "--find-renames",
-    "--diff-algorithm=myers",
-    "--unified=3",
-    "--inter-hunk-context=0",
-    `${baseSha}..${headSha}`,
-  ]);
+  // The provider capture fixture has exactly one added file, so its full
+  // diff and file patch are identical.
+  const diff = await canonicalGitDiffRaw(cwd, `${baseSha}..${headSha}`);
+  const encodedDiff = Buffer.from(diff).toString("base64");
   return {
     schema: "pr-review/provider-scope-capture/v1",
     provider: "github",
@@ -1081,18 +1063,18 @@ async function providerScopeCapture(
     evidence_complete: true,
     provider_files: [
       {
-        path: entry.path,
-        status: entry.status,
-        previous_path: entry.previous_path,
-        additions: entry.additions,
-        deletions: entry.deletions,
-        changes: entry.changes,
-        patch_base64: Buffer.from(patch).toString("base64"),
+        path: "src/app.ts",
+        status: "added",
+        previous_path: null,
+        additions: 1,
+        deletions: 0,
+        changes: 1,
+        patch_base64: encodedDiff,
       },
     ],
     provider_diff: {
       dialect: CANONICAL_GIT_DIFF_DIALECT,
-      content_base64: Buffer.from(providerDiff).toString("base64"),
+      content_base64: encodedDiff,
     },
   };
 }
@@ -1393,29 +1375,10 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     expect(gateResultForApprovalTerminalState("invalid")).toBe("blocking");
   });
 
-  it("validates pr-review scope decisions against provider-proven evidence", async () => {
+  it("validates a PR-review scope decision against freshly produced provider evidence", async () => {
     const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
     const evidencePath = providerScopeEvidencePath(headSha);
     try {
-      await writeJson(
-        cwd,
-        evidencePath,
-        await providerScopeEvidence(cwd, baseSha, headSha),
-      );
-      await writeJson(
-        cwd,
-        ".ephemeral/topic-scope-decision.json",
-        await providerScopeDecision(cwd, baseSha, headSha),
-      );
-
-      await expect(
-        runReviewArtifactsCommand(providerScopeArgs(headSha, baseSha)),
-      ).resolves.toEqual({
-        exitCode: 0,
-        stdout: "",
-        stderr: "",
-      });
-
       const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
       await writeJson(
         cwd,
@@ -1448,7 +1411,7 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
       );
       await expect(
         runReviewArtifactsCommand(providerScopeArgs(headSha, baseSha)),
-      ).resolves.toMatchObject({ exitCode: 0 });
+      ).resolves.toEqual({ exitCode: 0, stdout: "", stderr: "" });
     } finally {
       await cleanupRiskSignalsWorkspace(cwd);
     }
@@ -1466,7 +1429,10 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
       const scopePath = ".ephemeral/topic-scope-decision.json";
       for (const [changes, diagnostic] of [
         [
-          { scope_reason_codes: ["private-value"] },
+          {
+            scope_reason_codes: ["private-value"],
+            candidate_narrow_range: null,
+          },
           "scope decision schema mismatch: scope_reason_codes is not allowed for pr-review\n",
         ],
         [
@@ -2389,137 +2355,70 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     },
   );
 
-  it.each([
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-    },
-  ])("rejects NUL finding paths for $command", async ({ args }) => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
-    const findings = {
-      schema: "play-review/findings/v3",
-      findings: [inlineFinding("src/app.ts\0spoof")],
-      carry_forward: [],
-      incomplete_review_routes: [],
-    };
-    try {
-      await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-
-      await expect(
-        runReviewArtifactsCommand(args(headSha, baseSha)),
-      ).resolves.toMatchObject({
-        exitCode: 1,
-        stderr: expect.stringContaining("findings envelope validation failed"),
-      });
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
-  });
-
-  it.each([
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-    },
-  ])("rejects non-NUL invalid finding paths for $command", async ({ args }) => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
-    const findings = {
-      schema: "play-review/findings/v3",
-      findings: [inlineFinding("../src/app.ts")],
-      carry_forward: [],
-      incomplete_review_routes: [],
-    };
-    try {
-      await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-
-      await expect(
-        runReviewArtifactsCommand(args(headSha, baseSha)),
-      ).resolves.toMatchObject({
-        exitCode: 1,
-        stderr: expect.stringContaining("findings envelope validation failed"),
-      });
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
-  });
-
-  it.each([
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-    },
-  ])("rejects invalid UTF-8 findings files for $command", async ({ args }) => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
+  describe("diff anchor findings input", () => {
+    let workspace: Awaited<
+      ReturnType<typeof makeControlledProviderScopeWorkspace>
+    >;
     const findings = {
       schema: "play-review/findings/v3",
       findings: [inlineFinding()],
       carry_forward: [],
       incomplete_review_routes: [],
     };
-    try {
+
+    beforeEach(async () => {
+      workspace = await makeControlledProviderScopeWorkspace();
+      const { cwd, baseSha, headSha } = workspace;
       await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-      await writeApprovedPayloadFiles(cwd, headSha, findings);
-      await writeFile(
-        path.join(cwd, ".ephemeral/topic-findings.json"),
-        Buffer.from([
-          ...Buffer.from(
-            '{"schema":"play-review/findings/v3","findings":[{"path":"src/',
-          ),
-          0xc3,
-          0x28,
-          ...Buffer.from(
-            '.ts","line":1,"start_line":null,"severity":"Blocking","category":"Logic","critic":"VALID","anchor":"natural","why":"why","recommendation":"recommendation","body":"body"}],"carry_forward":[]}',
-          ),
-        ]),
+    });
+
+    afterEach(async () => {
+      if (workspace !== undefined)
+        await cleanupControlledProviderScopeWorkspace(workspace.cwd);
+    });
+
+    const validate = () =>
+      runReviewArtifactsCommand(
+        providerDiffAnchorArgs(workspace.headSha, workspace.baseSha),
+      );
+    const findingsFile = ".ephemeral/topic-findings.json";
+
+    it.each([
+      { name: "a NUL", path: "src/app.ts\0spoof" },
+      { name: "parent traversal", path: "../src/app.ts" },
+    ])("rejects a findings path with $name", async ({ path: filePath }) => {
+      await writeJson(
+        workspace.cwd,
+        findingsFile,
+        createReviewEnvelope(
+          { ...findings, findings: [inlineFinding(filePath)] },
+          workspace.headSha,
+        ),
       );
 
-      await expect(
-        runReviewArtifactsCommand(args(headSha, baseSha)),
-      ).resolves.toMatchObject({
+      await expect(validate()).resolves.toMatchObject({
         exitCode: 1,
-        stderr: expect.stringContaining(
-          "findings envelope JSON validation failed",
-        ),
+        stdout: "",
+        stderr: expect.stringContaining("findings envelope validation failed"),
       });
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
+    });
+
+    it("rejects malformed UTF-8 before validating anchors", async () => {
+      const valid = await readFile(findingsFile);
+      const pathOffset = valid.indexOf("src/app.ts");
+      expect(pathOffset).toBeGreaterThanOrEqual(0);
+      valid[pathOffset + "src/".length] = 0xff;
+      await writeFile(findingsFile, valid);
+
+      await expect(validate()).resolves.toEqual({
+        exitCode: 1,
+        stdout: "",
+        stderr: "findings envelope JSON validation failed\n",
+      });
+    });
   });
 
-  it.each([
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-      poisonName: "local diff config poisoning",
-      poison: async (cwd: string, _baseSha: string, _headSha: string) => {
-        await execFileAsync("git", ["config", "diff.poison.binary", "true"], {
-          cwd,
-        });
-      },
-      stderr: "canonical Git local interpretation hardening failed",
-    },
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-      poisonName: "replacement ref object graph poisoning",
-      poison: async (cwd: string, baseSha: string, headSha: string) => {
-        await execFileAsync("git", ["replace", baseSha, headSha], { cwd });
-      },
-      stderr: "canonical Git object graph hardening failed",
-    },
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-      poisonName: "graft file object graph poisoning",
-      poison: async (cwd: string, baseSha: string, headSha: string) => {
-        await writeFile(
-          path.join(cwd, ".git", "info", "grafts"),
-          `${headSha} ${baseSha}\n`,
-        );
-      },
-      stderr: "canonical Git object graph hardening failed",
-    },
-  ])("rejects $poisonName for $command", async ({ args, poison, stderr }) => {
+  it("propagates the shared scope validator's Git configuration refusal from validate-diff-anchors", async () => {
     const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
     const findings = {
       schema: "play-review/findings/v3",
@@ -2529,14 +2428,18 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     };
     try {
       await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-      await writeApprovedPayloadFiles(cwd, headSha, findings);
-      await poison(cwd, baseSha, headSha);
+      await execFileAsync("git", ["config", "diff.poison.binary", "true"], {
+        cwd,
+      });
 
       await expect(
-        runReviewArtifactsCommand(args(headSha, baseSha)),
+        runReviewArtifactsCommand(providerDiffAnchorArgs(headSha, baseSha)),
       ).resolves.toMatchObject({
         exitCode: 1,
-        stderr: expect.stringContaining(stderr),
+        stdout: "",
+        stderr: expect.stringContaining(
+          "canonical Git local interpretation hardening failed",
+        ),
       });
     } finally {
       await cleanupRiskSignalsWorkspace(cwd);
@@ -2622,13 +2525,17 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     const evidencePath = providerScopeEvidencePath(headSha);
     const largeDiffBuffer = 96 * 1024 * 1024;
     try {
-      const fileEntry = await providerEvidenceFileEntry(
+      // This commit adds only large.txt, so one Git diff supplies both digests.
+      const diff = await canonicalGitDiffRaw(
         cwd,
-        baseSha,
-        headSha,
-        "large.txt",
-        { maxBuffer: largeDiffBuffer },
+        `${baseSha}..${headSha}`,
+        [],
+        {
+          maxBuffer: largeDiffBuffer,
+        },
       );
+      const diffSha256 = sha256(diff);
+      const fileEntry = addedProviderFileEntry("large.txt", diffSha256);
       await writeJson(
         cwd,
         evidencePath,
@@ -2640,7 +2547,7 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
             provider_files: [fileEntry],
             local_files: [fileEntry],
           },
-          { maxBuffer: largeDiffBuffer },
+          diffSha256,
         ),
       );
       await writeJson(
@@ -2674,6 +2581,21 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
           schema: "pr-review/provider-scope-evidence/v1",
         }),
       stderr: "provider evidence schema mismatch",
+    },
+    {
+      name: "evidence digest mismatch",
+      scope: async (cwd: string, baseSha: string, headSha: string) => {
+        const scope = await providerScopeDecision(cwd, baseSha, headSha);
+        return {
+          ...scope,
+          artifacts: {
+            ...(scope.artifacts as JsonObject),
+            provider_scope_evidence_sha256: "0".repeat(64),
+          },
+        };
+      },
+      evidence: providerScopeEvidence,
+      stderr: "provider scope evidence digest mismatch",
     },
     {
       name: "moving full range",
@@ -3006,143 +2928,124 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     }
   });
 
-  it("preserves the existing evidence and exact capture when atomic publication is interrupted", async () => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
-    const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
-    const evidencePath = providerScopeEvidencePath(headSha);
-    const originalEvidence = "existing evidence\n";
-    try {
-      await writeJson(
-        cwd,
+  describe("provider evidence publication and capture custody", () => {
+    let cwd: string | undefined;
+    let capturePath: string;
+    let evidencePath: string;
+    let originalCapture: string;
+    let writeArgs: string[];
+
+    beforeEach(async () => {
+      const workspace = await makeControlledProviderScopeWorkspace();
+      const { baseSha, headSha } = workspace;
+      cwd = workspace.cwd;
+      capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
+      evidencePath = providerScopeEvidencePath(headSha);
+      writeArgs = [
+        "write",
+        "--head-sha",
+        headSha,
+        "--capture-file",
         capturePath,
-        await providerScopeCapture(cwd, baseSha, headSha),
-      );
-      await writeFile(path.join(cwd, evidencePath), originalEvidence);
+      ];
+      const capture = await providerScopeCapture(cwd, baseSha, headSha);
+      originalCapture = JSON.stringify(capture, null, 2);
+      await writeFile(capturePath, originalCapture);
+    });
+
+    afterEach(async () => {
+      if (cwd !== undefined) {
+        await cleanupControlledProviderScopeWorkspace(cwd);
+        cwd = undefined;
+      }
+    });
+
+    it("preserves the existing evidence and exact capture when atomic publication is interrupted", async () => {
+      const originalEvidence = "existing evidence\n";
+      await writeFile(evidencePath, originalEvidence);
 
       await expect(
-        runPrReviewProviderScopeEvidenceCommand(
-          ["write", "--head-sha", headSha, "--capture-file", capturePath],
-          {
-            publish: async () => {
-              throw new Error("atomic publication interrupted");
-            },
+        runPrReviewProviderScopeEvidenceCommand(writeArgs, {
+          publish: async () => {
+            throw new Error("atomic publication interrupted");
           },
-        ),
+        }),
       ).resolves.toEqual({
         exitCode: 1,
         stdout: "",
         stderr: "atomic publication interrupted\n",
       });
-      await expect(
-        readFile(path.join(cwd, evidencePath), "utf8"),
-      ).resolves.toBe(originalEvidence);
-      await expect(
-        readFile(path.join(cwd, capturePath), "utf8"),
-      ).resolves.toContain("provider-scope-capture/v1");
-      await expect(readdir(path.join(cwd, ".ephemeral"))).resolves.toEqual([
+      await expect(readFile(evidencePath, "utf8")).resolves.toBe(
+        originalEvidence,
+      );
+      await expect(readFile(capturePath, "utf8")).resolves.toBe(
+        originalCapture,
+      );
+      await expect(readdir(".ephemeral")).resolves.toEqual([
         path.basename(capturePath),
         path.basename(evidencePath),
       ]);
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
-  });
+    });
 
-  it("removes only the written candidate and preserves capture when final validation fails", async () => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
-    const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
-    const evidencePath = providerScopeEvidencePath(headSha);
-    try {
-      await writeJson(
-        cwd,
-        capturePath,
-        await providerScopeCapture(cwd, baseSha, headSha),
-      );
+    it("removes only the written candidate and preserves capture when final validation fails", async () => {
       await expect(
-        runPrReviewProviderScopeEvidenceCommand(
-          ["write", "--head-sha", headSha, "--capture-file", capturePath],
-          {
-            validate: async () => {
-              throw new Error("written evidence validation failed");
-            },
+        runPrReviewProviderScopeEvidenceCommand(writeArgs, {
+          validate: async () => {
+            throw new Error("written evidence validation failed");
           },
-        ),
+        }),
       ).resolves.toEqual({
         exitCode: 1,
         stdout: "",
         stderr: "written evidence validation failed\n",
       });
-      await expect(
-        readFile(path.join(cwd, evidencePath), "utf8"),
-      ).rejects.toMatchObject({
+      await expect(readFile(evidencePath, "utf8")).rejects.toMatchObject({
         code: "ENOENT",
       });
-      await expect(
-        readFile(path.join(cwd, capturePath), "utf8"),
-      ).resolves.toContain("provider-scope-capture/v1");
-      await expect(readdir(path.join(cwd, ".ephemeral"))).resolves.toEqual([
+      await expect(readFile(capturePath, "utf8")).resolves.toBe(
+        originalCapture,
+      );
+      await expect(readdir(".ephemeral")).resolves.toEqual([
         path.basename(capturePath),
       ]);
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
-  });
+    });
 
-  it("preserves validated evidence and capture when capture deletion fails, then retries", async () => {
-    const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
-    const capturePath = `.ephemeral/topic-${headSha}-provider-scope-capture.json`;
-    const evidencePath = providerScopeEvidencePath(headSha);
-    try {
-      await writeJson(
-        cwd,
-        capturePath,
-        await providerScopeCapture(cwd, baseSha, headSha),
-      );
+    it("preserves validated evidence and capture when capture deletion fails, then retries", async () => {
       await expect(
-        runPrReviewProviderScopeEvidenceCommand(
-          ["write", "--head-sha", headSha, "--capture-file", capturePath],
-          {
-            remove: async (file) => {
-              if (file === capturePath) {
-                throw new Error("capture deletion interrupted");
-              }
-              await rm(file, { force: true });
-            },
+        runPrReviewProviderScopeEvidenceCommand(writeArgs, {
+          remove: async (file) => {
+            if (file === capturePath) {
+              throw new Error("capture deletion interrupted");
+            }
+            await rm(file, { force: true });
           },
-        ),
+        }),
       ).resolves.toEqual({
         exitCode: 1,
         stdout: "",
         stderr:
           "provider scope capture deletion failed after evidence publication\n",
       });
+      const publishedEvidence = await readFile(evidencePath, "utf8");
+      expect(publishedEvidence).toContain(PROVIDER_EVIDENCE_SCHEMA);
+      await expect(readFile(capturePath, "utf8")).resolves.toBe(
+        originalCapture,
+      );
+
       await expect(
-        readFile(path.join(cwd, evidencePath), "utf8"),
-      ).resolves.toContain(PROVIDER_EVIDENCE_SCHEMA);
-      await expect(
-        readFile(path.join(cwd, capturePath), "utf8"),
-      ).resolves.toContain("provider-scope-capture/v1");
-      await expect(
-        runPrReviewProviderScopeEvidenceCommand([
-          "write",
-          "--head-sha",
-          headSha,
-          "--capture-file",
-          capturePath,
-        ]),
+        runPrReviewProviderScopeEvidenceCommand(writeArgs),
       ).resolves.toEqual({
         exitCode: 0,
         stdout: `${evidencePath}\n`,
         stderr: "",
       });
-      await expect(
-        readFile(path.join(cwd, capturePath), "utf8"),
-      ).rejects.toMatchObject({
+      await expect(readFile(capturePath, "utf8")).rejects.toMatchObject({
         code: "ENOENT",
       });
-    } finally {
-      await cleanupRiskSignalsWorkspace(cwd);
-    }
+      await expect(readFile(evidencePath, "utf8")).resolves.toBe(
+        publishedEvidence,
+      );
+    });
   });
 
   it("validates canonical risk-signals artifacts without stdout", async () => {
@@ -3359,6 +3262,122 @@ async function writeCaptureText(text: string): Promise<string> {
   await writeFile(file, text);
   return file;
 }
+
+describe("PR-review scope notice runtime", () => {
+  const fullScope = {
+    mode: "follow-up",
+    is_followup_narrow: false,
+    changed_files: [],
+  };
+
+  let cwd: string;
+  let file: string;
+
+  beforeEach(async () => {
+    cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-scope-notice-"));
+    file = path.join(cwd, "scope.json");
+  });
+
+  afterEach(async () => {
+    await cleanupTempDir(cwd);
+  });
+
+  const renderNotice = () =>
+    runPrReviewProviderScopeEvidenceCommand([
+      "render-scope-notice",
+      "--scope-decision-file",
+      file,
+    ]);
+
+  it.each([
+    {
+      mode: "initial",
+      narrow: false,
+      selection: "full",
+      changed: ["src/app.ts", "docs/guide.md"],
+    },
+    {
+      mode: "follow-up",
+      narrow: false,
+      selection: "full",
+      changed: ["src/app.ts"],
+    },
+    {
+      mode: "follow-up",
+      narrow: true,
+      selection: "narrow",
+      changed: ["src/app.ts", "src/other.ts"],
+    },
+  ])(
+    "reports $mode/$selection without exposing changed-file text",
+    async ({ mode, narrow, selection, changed }) => {
+      const changedFiles = [
+        ...changed,
+        "src/$() ; untrusted changed-file text.md",
+      ];
+      await writeFile(
+        file,
+        JSON.stringify({
+          mode,
+          is_followup_narrow: narrow,
+          changed_files: changedFiles,
+        }),
+      );
+      await expect(renderNotice()).resolves.toEqual({
+        exitCode: 0,
+        stdout: `PR review scope: mode=${mode}, selection=${selection}, selected files=${changedFiles.length}. Review is continuing.\n`,
+        stderr: "",
+      });
+    },
+  );
+
+  it("rejects missing, unreadable and malformed files", async () => {
+    const rejected = {
+      exitCode: 1,
+      stdout: "",
+      stderr: "scope decision is unreadable or malformed\n",
+    };
+    await expect(renderNotice()).resolves.toEqual(rejected);
+    await mkdir(file);
+    await expect(renderNotice()).resolves.toEqual(rejected);
+    await rm(file, { recursive: true });
+    await writeFile(file, "{");
+    await expect(renderNotice()).resolves.toEqual(rejected);
+  });
+
+  it.each([
+    { name: "unknown mode", artifact: { ...fullScope, mode: "other" } },
+    {
+      name: "narrow initial review",
+      artifact: { ...fullScope, mode: "initial", is_followup_narrow: true },
+    },
+    {
+      name: "non-boolean selection",
+      artifact: { ...fullScope, is_followup_narrow: "false" },
+    },
+    {
+      name: "non-array files",
+      artifact: { ...fullScope, changed_files: "src/app.ts" },
+    },
+    { name: "non-string file", artifact: { ...fullScope, changed_files: [1] } },
+    { name: "missing mode", artifact: { ...fullScope, mode: undefined } },
+    {
+      name: "missing selection",
+      artifact: { ...fullScope, is_followup_narrow: undefined },
+    },
+    {
+      name: "missing files",
+      artifact: { ...fullScope, changed_files: undefined },
+    },
+  ])("rejects $name without printing a notice", async ({ artifact }) => {
+    await writeFile(file, JSON.stringify(artifact));
+    await expect(renderNotice()).resolves.toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr: "scope decision schema validation failed\n",
+    });
+  });
+});
 
 describe("provider scope capture scratch subcommands", () => {
   it("keeps adjacent large file identities distinct and accepts legacy safe IDs", () => {
