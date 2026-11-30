@@ -1430,11 +1430,43 @@ describe.skipIf(!jqAvailable)(
       }
     });
 
+    it("rejects multiple approved records and non-hex identity fields before reading payloads", async () => {
+      const cwd = await makeReviewWorkspace();
+      try {
+        await writeInputs(cwd);
+        const approval = await writeFrozenApprovalFixture(cwd);
+        const validate = () =>
+          runHelper(cwd, "validate-approved-review", {
+            APPROVED_REVIEW_FILE: approvedReviewFile,
+          });
+        const malformed = [
+          `${JSON.stringify(approval)}\n${JSON.stringify(approval)}\n`,
+          JSON.stringify({
+            ...approval,
+            findings_sha256: `${approval.findings_sha256.slice(0, -1)}\n`,
+          }),
+        ];
+        for (const value of malformed) {
+          await writeFile(path.join(cwd, approvedReviewFile), value);
+          await expect(validate()).rejects.toMatchObject({
+            stdout: "",
+            stderr: expect.stringContaining(
+              `approved review schema mismatch: ${approvedReviewFile}`,
+            ),
+          });
+        }
+      } finally {
+        await cleanupTempDir(cwd);
+      }
+    });
+
     it("rejects byte drift independently for each artifact bound to the approval", async () => {
       const cwd = await makeReviewWorkspace();
       try {
         await writeInputs(cwd);
         await writeFrozenApprovalFixture(cwd);
+        const approvalPath = path.join(cwd, approvedReviewFile);
+        const approved = await readFile(approvalPath);
         const boundArtifacts = [
           ["findings", findingsFile],
           ["review body", reviewBodyFile],
@@ -1453,10 +1485,12 @@ describe.skipIf(!jqAvailable)(
               APPROVED_REVIEW_FILE: approvedReviewFile,
             }),
           ).rejects.toMatchObject({
+            stdout: "",
             stderr: expect.stringContaining(
               `${label} digest mismatch: ${file}`,
             ),
           });
+          await expect(readFile(approvalPath)).resolves.toEqual(approved);
           await writeFile(artifactPath, original);
         }
       } finally {

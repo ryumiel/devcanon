@@ -529,25 +529,32 @@ assert_payload_shape() {
   }
 }
 
-assert_approved_schema() {
+read_approved_identity() {
   local file="$1"
   require_jq
-  jq -e '
-    def hex_sha256: type == "string" and test("^[0-9a-f]{64}$");
-    def head_sha: type == "string" and test("^[0-9a-f]{40}$");
-    type == "object"
-    and .schema == "pr-review/approved-review/v1"
-    and (.review_head_sha | head_sha)
-    and (.findings_file | type == "string")
-    and (.review_body_file | type == "string")
-    and (.review_payload_file | type == "string")
-    and (.scope_decision_file | type == "string")
-    and (.findings_sha256 | hex_sha256)
-    and (.review_body_sha256 | hex_sha256)
-    and (.review_payload_sha256 | hex_sha256)
-    and (.scope_decision_sha256 | hex_sha256)
-    and (.payload | type == "object")
-  ' "$file" >/dev/null || {
+  # Return only the fixed-width hex fields so Bash can split the validated row.
+  jq -ejs '
+    def hex($width): type == "string" and length == $width and (test("[^0-9a-f]") | not);
+    def approved_review:
+      type == "object"
+      and .schema == "pr-review/approved-review/v1"
+      and (.review_head_sha | hex(40))
+      and (.findings_file | type == "string")
+      and (.review_body_file | type == "string")
+      and (.review_payload_file | type == "string")
+      and (.scope_decision_file | type == "string")
+      and (.findings_sha256 | hex(64))
+      and (.review_body_sha256 | hex(64))
+      and (.review_payload_sha256 | hex(64))
+      and (.scope_decision_sha256 | hex(64))
+      and (.payload | type == "object");
+    if length == 1 and (.[0] | approved_review) then
+      .[0] | [
+        .review_head_sha, .findings_sha256, .review_body_sha256,
+        .review_payload_sha256, .scope_decision_sha256
+      ] | join(" ")
+    else empty end
+  ' "$file" || {
     echo "approved review schema mismatch: $file" >&2
     exit 1
   }
@@ -707,6 +714,7 @@ validate_digest() {
 }
 
 validate_approved_review() {
+  local approved_identity
   local review_head_sha
   local findings_file
   local review_body_file
@@ -723,9 +731,8 @@ validate_approved_review() {
   require_env APPROVED_REVIEW_FILE
   validate_approved_path_shape "$APPROVED_REVIEW_FILE"
   assert_readable_file "approved review file" "$APPROVED_REVIEW_FILE"
-  assert_approved_schema "$APPROVED_REVIEW_FILE"
-
-  review_head_sha="$(jq -r '.review_head_sha' "$APPROVED_REVIEW_FILE")"
+  approved_identity="$(read_approved_identity "$APPROVED_REVIEW_FILE")"
+  IFS=" " read -r review_head_sha findings_sha256 review_body_sha256 payload_sha256 scope_decision_sha256 <<< "$approved_identity"
   [ "$HEAD_SHA" = "$review_head_sha" ] || {
     echo "review head mismatch: approved $review_head_sha, current $HEAD_SHA" >&2
     exit 1
@@ -736,10 +743,6 @@ validate_approved_review() {
   review_body_file="$(jq -r '.review_body_file' "$APPROVED_REVIEW_FILE")"
   payload_file="$(jq -r '.review_payload_file' "$APPROVED_REVIEW_FILE")"
   scope_decision_file="$(jq -r '.scope_decision_file // ""' "$APPROVED_REVIEW_FILE")"
-  findings_sha256="$(jq -r '.findings_sha256' "$APPROVED_REVIEW_FILE")"
-  review_body_sha256="$(jq -r '.review_body_sha256' "$APPROVED_REVIEW_FILE")"
-  payload_sha256="$(jq -r '.review_payload_sha256' "$APPROVED_REVIEW_FILE")"
-  scope_decision_sha256="$(jq -r '.scope_decision_sha256 // ""' "$APPROVED_REVIEW_FILE")"
   review_event="$(jq -r '.payload.event' "$APPROVED_REVIEW_FILE")"
 
   validate_findings_path_shape "$findings_file" "$review_head_sha"
