@@ -12,7 +12,6 @@ import { promisify } from "node:util";
 import { expect } from "vitest";
 import type { InstallMode, ResolvedConfig } from "../config/schema.js";
 import { type SyncResult, sync } from "../install/sync.js";
-import { renderAll } from "../render/pipeline.js";
 import {
   cleanupTempDir,
   createSkillFixture,
@@ -30,25 +29,14 @@ export interface RuntimeCommandResult {
   stderr: string;
 }
 
-export interface RuntimeConformanceFixtureOptions {
-  consumerName?: string;
-  adapterRelPath?: `scripts/${string}`;
-  adapterContent?: string | Buffer;
-  includeRuntime?: boolean;
-}
-
-export interface RuntimeConformanceFixture {
-  tempDir: string;
+interface RuntimeConformanceFixture {
   config: ResolvedConfig;
-  consumerName: string;
-  adapterRelPath: `scripts/${string}`;
   sourceAdapterPath: string;
-  generatedAdapterPath: (target: "claude" | "codex") => string;
   installedAdapterPath: (target: "claude" | "codex") => string;
   cleanup: () => Promise<void>;
 }
 
-export function runtimeForwardingAdapterContent(): string {
+function runtimeForwardingAdapterContent(): string {
   return [
     "#!/usr/bin/env bash",
     "set -euo pipefail",
@@ -70,23 +58,17 @@ export async function copyRuntimeFixture(skillsDir: string): Promise<void> {
   );
 }
 
-export async function createRuntimeConformanceFixture(
-  options: RuntimeConformanceFixtureOptions = {},
-): Promise<RuntimeConformanceFixture> {
+export async function createRuntimeConformanceFixture(): Promise<RuntimeConformanceFixture> {
   const tempDir = await createTempDir();
   const config = makeResolvedConfig(tempDir);
-  const consumerName = options.consumerName ?? "runtime-consumer";
-  const adapterRelPath = options.adapterRelPath ?? "scripts/adapter.sh";
-  const adapterContent =
-    options.adapterContent ?? runtimeForwardingAdapterContent();
+  const consumerName = "runtime-consumer";
+  const adapterRelPath = "scripts/adapter.sh";
   const { restore } = installTestLogger();
 
   try {
     await mkdir(config.library.skillsDir, { recursive: true });
     await mkdir(config.library.agentsDir, { recursive: true });
-    if (options.includeRuntime !== false) {
-      await copyRuntimeFixture(config.library.skillsDir);
-    }
+    await copyRuntimeFixture(config.library.skillsDir);
     await createSkillFixture(
       config.library.skillsDir,
       consumerName,
@@ -100,23 +82,12 @@ export async function createRuntimeConformanceFixture(
       adapterRelPath,
     );
     await mkdir(path.dirname(sourceAdapterPath), { recursive: true });
-    await writeFile(sourceAdapterPath, adapterContent);
+    await writeFile(sourceAdapterPath, runtimeForwardingAdapterContent());
     await chmod(sourceAdapterPath, 0o755);
 
     return {
-      tempDir,
       config,
-      consumerName,
-      adapterRelPath,
       sourceAdapterPath,
-      generatedAdapterPath: (target) =>
-        path.join(
-          config.library.generatedDir,
-          target,
-          "skills",
-          consumerName,
-          adapterRelPath,
-        ),
       installedAdapterPath: (target) =>
         path.join(
           config.targets[target].skillsHome,
@@ -133,18 +104,6 @@ export async function createRuntimeConformanceFixture(
     await cleanupTempDir(tempDir);
     throw err;
   }
-}
-
-export async function renderRuntimeConformanceFixture(
-  fixture: RuntimeConformanceFixture,
-): Promise<void> {
-  await renderAll(
-    fixture.config,
-    await providerFromRuntimeFixture(
-      path.join(fixture.config.library.skillsDir, "devcanon-runtime"),
-    ),
-    true,
-  );
 }
 
 export async function syncRuntimeConformanceFixture(

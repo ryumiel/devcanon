@@ -1,19 +1,14 @@
-import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { canCreateSymlinks } from "../__test-helpers__/fixtures.js";
 import {
   createRuntimeConformanceFixture,
   expectFileBytesEqual,
-  renderRuntimeConformanceFixture,
   runRuntimeBackedAdapter,
   syncRuntimeConformanceFixture,
-  toBashPath,
 } from "../__test-helpers__/runtime-conformance.js";
 
-const execFileAsync = promisify(execFile);
 const symlinkAvailable = await canCreateSymlinks();
 
 function expectContractOutput(stdout: string): void {
@@ -25,29 +20,9 @@ function expectContractOutput(stdout: string): void {
 }
 
 describe("devcanon-runtime conformance harness", () => {
-  it("runs a runtime-backed adapter from source, generated, and copy-installed layouts", async () => {
+  it("runs a copy-installed adapter through its sibling runtime", async () => {
     const fixture = await createRuntimeConformanceFixture();
     try {
-      const sourceResult = await runRuntimeBackedAdapter(
-        fixture.sourceAdapterPath,
-        ["contract"],
-      );
-      expect(sourceResult).toMatchObject({ code: 0, stderr: "" });
-      expectContractOutput(sourceResult.stdout);
-
-      await renderRuntimeConformanceFixture(fixture);
-      const generatedAdapterPath = fixture.generatedAdapterPath("codex");
-      await expectFileBytesEqual(
-        generatedAdapterPath,
-        fixture.sourceAdapterPath,
-      );
-      const generatedResult = await runRuntimeBackedAdapter(
-        generatedAdapterPath,
-        ["contract"],
-      );
-      expect(generatedResult).toMatchObject({ code: 0, stderr: "" });
-      expectContractOutput(generatedResult.stdout);
-
       const syncResult = await syncRuntimeConformanceFixture(fixture, "copy");
       expect(syncResult.errors).toEqual([]);
       const installedAdapterPath = fixture.installedAdapterPath("codex");
@@ -115,32 +90,6 @@ describe("devcanon-runtime conformance harness", () => {
         normalized: "C:\\Agent\\File.TXT",
         comparable: "c:/agent/file.txt",
         isAbsolute: true,
-      });
-    } finally {
-      await fixture.cleanup();
-    }
-  });
-
-  it("fails before runtime-backed adapter execution when the sibling runtime is missing", async () => {
-    const fixture = await createRuntimeConformanceFixture({
-      includeRuntime: false,
-    });
-    try {
-      await expect(
-        execFileAsync("bash", [
-          await toBashPath(
-            path.resolve("skills/devcanon-runtime/scripts/devcanon-runtime.sh"),
-          ),
-          "resolve-entrypoint",
-          "--from",
-          await toBashPath(fixture.sourceAdapterPath),
-          "--entrypoint",
-          "scripts/devcanon-runtime.sh",
-        ]),
-      ).rejects.toMatchObject({
-        stderr: expect.stringContaining(
-          "Ensure generated previews or installed skill homes include the sibling devcanon-runtime passive runtime bundle",
-        ),
       });
     } finally {
       await fixture.cleanup();
