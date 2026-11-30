@@ -9,6 +9,7 @@ type MarkdownNode = {
   alt?: string | null;
   url?: string;
   identifier?: string;
+  position?: { start: { offset?: number } };
   children?: readonly MarkdownNode[];
 };
 
@@ -17,18 +18,38 @@ function* markdownNodes(node: MarkdownNode): Generator<MarkdownNode> {
   for (const child of node.children ?? []) yield* markdownNodes(child);
 }
 
-export function markdownLinkTargets(markdown: string): string[] {
+export function markdownLinkTargets(
+  markdown: string,
+  beforeHeading?: string,
+): string[] {
   const nodes = [...markdownNodes(fromMarkdown(markdown))];
-  const definitions = new Map(
-    nodes
-      .filter(({ type }) => type === "definition")
-      .map(({ identifier, url }) => [identifier, url]),
-  );
+  const definitions = new Map<string, string>();
+  for (const { type, identifier, url } of nodes) {
+    if (
+      type === "definition" &&
+      identifier &&
+      url !== undefined &&
+      !definitions.has(identifier)
+    ) {
+      definitions.set(identifier, url);
+    }
+  }
+  const end =
+    beforeHeading === undefined
+      ? markdown.length
+      : nodes.find(
+          (node) =>
+            node.type === "heading" && headingAnchor(node) === beforeHeading,
+        )?.position?.start.offset;
+  if (end === undefined)
+    throw new Error(`Missing Markdown heading anchor: ${beforeHeading}`);
+
   return nodes
+    .filter((node) => (node.position?.start.offset ?? markdown.length) < end)
     .map(({ type, url, identifier }) =>
       type === "link"
         ? url
-        : type === "linkReference"
+        : type === "linkReference" && identifier
           ? definitions.get(identifier)
           : undefined,
     )
@@ -41,25 +62,49 @@ function headingText(node: MarkdownNode): string {
   );
 }
 
+function headingAnchor(node: MarkdownNode): string {
+  return headingText(node)
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
+    .replaceAll(" ", "-");
+}
+
 export function markdownAnchorIds(markdown: string): Set<string> {
   const anchors = new Set<string>();
   for (const node of markdownNodes(fromMarkdown(markdown))) {
     if (node.type === "heading") {
-      const base = headingText(node)
-        .toLowerCase()
-        .trim()
-        .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
-        .replaceAll(" ", "-");
+      const base = headingAnchor(node);
       let anchor = base;
       for (let suffix = 1; anchors.has(anchor); suffix++) {
         anchor = `${base}-${suffix}`;
       }
       anchors.add(anchor);
     } else if (node.type === "html") {
-      for (const [, anchor] of (node.value ?? "").matchAll(
-        /\b(?:id|name)=["']([^"']+)["']/giu,
+      const html = (node.value ?? "")
+        .replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
+        .replace(
+          /<(script|style|textarea|title)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/giu,
+          "",
+        );
+      for (const [, tag, attributes] of html.matchAll(
+        /<([a-z][\w:-]*)((?:[^"'<>]|"[^"]*"|'[^']*')*)>/giu,
       )) {
-        anchors.add(anchor);
+        for (const [
+          ,
+          attribute,
+          doubleQuoted,
+          singleQuoted,
+          bare,
+        ] of attributes.matchAll(
+          /\s+([^\s=/'"<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=`<>]+)))?/gu,
+        )) {
+          const name = attribute.toLowerCase();
+          if (name !== "id" && !(name === "name" && tag.toLowerCase() === "a"))
+            continue;
+          const target = doubleQuoted ?? singleQuoted ?? bare;
+          if (target) anchors.add(target);
+        }
       }
     }
   }

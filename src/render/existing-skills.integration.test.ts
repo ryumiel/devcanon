@@ -418,15 +418,11 @@ describe("shipped skill rendering", () => {
       );
       const skill = "issue-priming-workflow";
       for (const target of TARGETS) {
-        const entry = getSkillOutput(outputs, skill, target).content;
-        const firstSpecialistPhase = entry.indexOf(
-          "## Phase 2: Complexity Gate",
+        const { body } = parseFrontmatter(
+          getSkillOutput(outputs, skill, target).content,
         );
-        expect(firstSpecialistPhase).toBeGreaterThan(-1);
-        const links = markdownLinkTargets(parseFrontmatter(entry).body);
-        const commonPath = markdownLinkTargets(
-          parseFrontmatter(entry.slice(0, firstSpecialistPhase)).body,
-        );
+        const links = markdownLinkTargets(body);
+        const commonPath = markdownLinkTargets(body, "phase-2-complexity-gate");
         for (const [file, anchor] of procedures) {
           const reference = `references/${file}`;
           expect(links).toContain(`${reference}${anchor}`);
