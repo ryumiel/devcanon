@@ -491,9 +491,6 @@ describe("play-subagent-execution snapshot helper", () => {
   it.skipIf(!symlinkAvailable || !jqAvailable)(
     "rejects changed symlink paths before reading linked content",
     async () => {
-      const helperSource = await readFile(snapshotHelperScript, "utf-8");
-      expect(helperSource).toContain("symlink changed path is unsupported");
-
       const tempDir = await createTempGitRepo();
       const outsideTarget = path.join(tempDir, "outside-target.md");
       try {

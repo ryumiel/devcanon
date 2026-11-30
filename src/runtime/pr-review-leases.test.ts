@@ -14,6 +14,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
+import { parseCLI } from "vitest/node";
+import { runPackageManager } from "../__test-helpers__/npm-pack.js";
 import { createPrReviewLeaseFixtures } from "../__test-helpers__/pr-review-lease-fixtures.js";
 import * as artifacts from "./artifacts.js";
 import { type PrReviewLease, reducePrReviewLease } from "./pr-review-leases.js";
@@ -122,25 +124,38 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
   const packageJson = JSON.parse(
     await readFile(path.join(repositoryRoot, "package.json"), "utf8"),
   ) as { scripts?: Record<string, string> };
-  const laneFiles = [
-    "src/__test-helpers__/pr-review-command-harness.test.ts",
-    "src/__test-helpers__/pr-review-process-protocol.test.ts",
-    "src/__test-helpers__/pr-review-root-identity.test.ts",
-    "src/__test-helpers__/pr-review-process-lifecycle.test.ts",
-    "src/runtime/pr-review-leases.test.ts",
-    "src/runtime/pr-review-manifests.test.ts",
-    "src/runtime/source-immutability.test.ts",
-  ];
-  const selector =
-    "PR-review command harness|pr-review process protocol|pr-review root identity|pr-review process lifecycle|(?:rejects stale or mismatched gated result evidence: (?:stale-timestamp|presentation-mismatch)|requires explicit provider evidence input for adapter scope validation|rejects noncanonical retained fingerprint path (?:\\.\\./outside|/absolute) before verify or cleanup deletion)$";
-
-  expect(packageJson.scripts?.["test:ci:windows:pr-review"]).toBe(
-    [
-      "node scripts/run-vitest.mjs run --project unit --testTimeout 12000 --no-file-parallelism",
-      ...laneFiles,
-      `--testNamePattern "${selector}"`,
-    ].join(" "),
+  const lane = "test:ci:windows:pr-review";
+  const probeRoot = await commandHarness.createScratchRoot();
+  await mkdir(path.join(probeRoot, "scripts"));
+  await writeFile(
+    path.join(probeRoot, "package.json"),
+    JSON.stringify({
+      private: true,
+      scripts: { [lane]: packageJson.scripts?.[lane] },
+    }),
   );
+  await writeFile(
+    path.join(probeRoot, "scripts/run-vitest.mjs"),
+    'console.log("PROBE_ARGS " + JSON.stringify(process.argv.slice(2)));\n',
+  );
+  const { stdout } = await runPackageManager("pnpm", ["run", lane], {
+    cwd: probeRoot,
+    timeout: 10_000,
+  });
+  const invocation = stdout
+    .split(/\r?\n/u)
+    .find((line) => line.startsWith("PROBE_ARGS "));
+  expect(invocation, "Windows lane calls the test runner").toBeDefined();
+  const [command, ...runnerArgs] = JSON.parse(
+    invocation?.slice("PROBE_ARGS ".length) ?? "[]",
+  ) as string[];
+  expect(command).toBe("run");
+  expect(parseCLI(["vitest", "run", ...runnerArgs]).options).toMatchObject({
+    project: ["unit"],
+    testTimeout: 12_000,
+    fileParallelism: false,
+  });
+
   const rootIdentitySource = await readFile(
     path.join(
       repositoryRoot,
@@ -236,96 +251,44 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
   };
   const sortInventory = (inventory: LaneTestInventory[]) =>
     [...inventory].sort(compareInventory);
-  // Collection checks real Vitest title selection. A single worker avoids
-  // paying for a fresh process and module loading for each collected file.
-  const collection = await commandHarness.run(
-    process.execPath,
-    [
-      path.join(repositoryRoot, "node_modules/vitest/vitest.mjs"),
-      "list",
-      "--project",
-      "unit",
-      "--json",
-      "--no-file-parallelism",
-      "--pool",
-      "threads",
-      "--poolOptions.threads.singleThread",
-      ...laneFiles,
-      "--testNamePattern",
-      selector,
-    ],
-    { cwd: repositoryRoot, deadlineMs: windowsLaneCollectionDeadlineMs },
-  );
-  expect(collection.exitCode, collection.stderr).toBe(0);
-  expect(collection.stderr).toBe("");
-  const inventory = JSON.parse(collection.stdout) as LaneTestInventory[];
-  const collectedInventory = sortInventory(
-    inventory.map(({ file, name, projectName }) => ({
+  // Collect the effective lane, then compare complete suites with the
+  // unfiltered Vitest inventory so ordinary test titles can be edited.
+  const collect = async (args: string[]): Promise<LaneTestInventory[]> => {
+    const collection = await commandHarness.run(
+      process.execPath,
+      [
+        path.join(repositoryRoot, "node_modules/vitest/vitest.mjs"),
+        "list",
+        "--json",
+        "--pool",
+        "threads",
+        "--poolOptions.threads.singleThread",
+        ...args,
+      ],
+      { cwd: repositoryRoot, deadlineMs: windowsLaneCollectionDeadlineMs },
+    );
+    expect(collection.exitCode, collection.stderr).toBe(0);
+    expect(collection.stderr).toBe("");
+    const inventory = JSON.parse(collection.stdout) as LaneTestInventory[];
+    return inventory.map(({ file, ...entry }) => ({
+      ...entry,
       file: path.relative(repositoryRoot, file).split(path.sep).join("/"),
-      name,
-      projectName,
-    })),
-  );
-  const expectedTitlesByFile = {
-    "src/__test-helpers__/pr-review-command-harness.test.ts": [
-      "PR-review command harness process ownership > does not report an outer rejection already delivered before its deadline",
-      "PR-review command harness process ownership > preserves child deadline comparison guards before child start",
-      "PR-review command harness process ownership > preserves constructor deadline comparison guards",
-      "PR-review command harness process ownership > preserves output overflow when delayed Windows cleanup crosses the deadline",
-      "PR-review command harness process ownership > preserves output overflow when simulated Windows cleanup also fails",
-      "PR-review command harness process ownership > reports a failed Windows fallback before a non-closing child is released",
-      "PR-review command harness process ownership > reports bounded taskkill diagnostics after a simulated Windows direct-child fallback",
-      "PR-review command harness process ownership > retains a late outer-operation rejection until drain",
-      "PR-review command harness process ownership > terminates a child whose output exceeds the bounded buffer",
-      "PR-review command harness process ownership > terminates an over-deadline child and drains it through close",
-      "PR-review command harness process ownership > uses the 4500ms normal deadline for outer operations",
-      "PR-review command harness seeded workspaces > copies immutable history into independent short registered worktrees",
-      "PR-review command harness seeded workspaces > fails fast when a generated suffix exceeds the path budget",
-      "PR-review command harness seeded workspaces > prunes a registered worktree whose .git marker is missing",
-      "PR-review command harness seeded workspaces > prunes a registered worktree whose directory is missing",
-      "PR-review command harness seeded workspaces > removes a healthy registered worktree before its case root",
-      "PR-review command harness seeded workspaces > skips Git removal for an already-unregistered worktree",
-      "PR-review command harness seeded workspaces > skips Git removal for an unregistered worktree with a stale regular .git marker",
-      "PR-review command harness seeded workspaces > surfaces Git cleanup failures after removing the case root",
-      "PR-review command harness seeded workspaces > tracks outer work and restores exact cwd and environment state",
-      "PR-review command harness source seeds > provides committed, unborn, and no-ephemeral independent copies",
-    ],
-    "src/__test-helpers__/pr-review-process-lifecycle.test.ts": [
-      "pr-review process lifecycle > attempts root termination after the shared deadline phase",
-      "pr-review process lifecycle > caps and redacts incremental output overflow evidence",
-      "pr-review process lifecycle > enforces every finite request boundary with exact and plus-one cases",
-      "pr-review process lifecycle > observes a normal root-process exit",
-      "pr-review process lifecycle > preserves a changed, aliased, or unsafe generated root",
-      "pr-review process lifecycle > records a real spawn failure without claiming the root process spawned",
-      "pr-review process lifecycle > records cooperative cancellation acknowledgement",
-      "pr-review process lifecycle > records protocol failure and a false root kill without overstating cleanup",
-      "pr-review process lifecycle > redacts across chunks before the retained-byte boundary",
-      "pr-review process lifecycle > rejects a forged generated-root object even when its path is helper-created",
-      "pr-review process lifecycle > removes a safe helper-created generated root after root close",
-      "pr-review process lifecycle > reports an incomplete root observation without claiming descendant absence",
-      "pr-review process lifecycle > restores controller cwd before generated-root disposition",
-      "pr-review process lifecycle > restores harness-owned global state",
-      "pr-review process lifecycle > uses a synchronous request snapshot after launch begins",
-    ],
-    "src/__test-helpers__/pr-review-process-protocol.test.ts": [
-      "pr-review process protocol > enforces the exact byte boundary before copying sender payload bytes",
-      "pr-review process protocol > fails closed at EOF and checks terminal state before inspecting later input",
-      "pr-review process protocol > is invariant to coalescing and commits an accepted prefix exactly once",
-      "pr-review process protocol > keeps exact-limit and malformed-suffix outcomes invariant across frame partitions",
-      "pr-review process protocol > rejects malformed JSON messages before framing them as lifecycle evidence",
-      "pr-review process protocol > round trips each checked-in closed V1 message through raw-byte framing",
-      "pr-review process protocol > uses intrinsic byte-view metadata and rejects non-ArrayBuffer and Proxy views",
-    ],
-    "src/__test-helpers__/pr-review-root-identity.test.ts": [
-      "pr-review root identity > accepts only a component-contained generated-root working directory and detects replacement",
-      "pr-review root identity > enrolls distinct logical, normalized, physical, and stable directory identity",
-      process.platform === "win32"
-        ? "pr-review root identity > enrolls a real Windows executable and rejects a wrong extension"
-        : "pr-review root identity > enrolls only a POSIX executable regular file and rejects a non-executable alias",
-      "pr-review root identity > fails closed for raw symlink-plus-dot-dot components before normalization",
-      "pr-review root identity > preserves exact three-way redaction variants for a physical parent alias",
-      "pr-review root identity > uses only Windows-equivalent volume comparison and preserves original spellings",
-    ],
+    }));
+  };
+  const fullSuiteFiles = [
+    "src/__test-helpers__/pr-review-command-harness.test.ts",
+    "src/__test-helpers__/pr-review-process-protocol.test.ts",
+    "src/__test-helpers__/pr-review-root-identity.test.ts",
+    "src/__test-helpers__/pr-review-process-lifecycle.test.ts",
+  ];
+  const collectedInventory = await collect(runnerArgs);
+  const completeSuites = await collect([
+    "--project",
+    "unit",
+    "--no-file-parallelism",
+    ...fullSuiteFiles,
+  ]);
+  const targetedTests = {
     "src/runtime/pr-review-leases.test.ts": [
       "pr-review lease read-status > rejects stale or mismatched gated result evidence: presentation-mismatch",
       "pr-review lease read-status > rejects stale or mismatched gated result evidence: stale-timestamp",
@@ -338,14 +301,15 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
       "source-immutability runtime > rejects noncanonical retained fingerprint path /absolute before verify or cleanup deletion",
     ],
   };
-  const expectedCollectedInventory = Object.entries(
-    expectedTitlesByFile,
-  ).flatMap(([file, titles]) =>
-    titles.map((name) => ({ file, name, projectName: "unit" })),
+  const expectedTargetedTests = Object.entries(targetedTests).flatMap(
+    ([file, titles]) =>
+      titles.map((name) => ({ file, name, projectName: "unit" })),
   );
 
   expect(collectedInventory).toHaveLength(54);
-  expect(collectedInventory).toEqual(sortInventory(expectedCollectedInventory));
+  expect(sortInventory(collectedInventory)).toEqual(
+    sortInventory([...completeSuites, ...expectedTargetedTests]),
+  );
 }, 45_000);
 
 function createLease(): PrReviewLease {

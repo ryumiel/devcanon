@@ -78,36 +78,89 @@ async function populateIsolatedCheckout(checkout: string): Promise<void> {
 
 describe("runtime build checker", () => {
   it("prepares the runtime before each independently invoked project test", async () => {
-    const packageJson = JSON.parse(
-      await readFile(path.resolve("package.json"), "utf8"),
-    ) as { scripts?: Record<string, string> };
-
-    expect(packageJson.scripts?.["test:prepare-runtime"]).toBe(
-      "pnpm run build:runtime",
+    const { scripts } = JSON.parse(
+      await readFile(path.join(repositoryRoot, "package.json"), "utf8"),
+    ) as { scripts: Record<string, string> };
+    const invocations = {
+      test: ["run"],
+      "test:unit": ["run", "--project", "unit"],
+      "test:integration:posix": ["run", "--project", "integration-posix"],
+      "test:integration:runtime-build": [
+        "run",
+        "--project",
+        "integration-runtime-build",
+      ],
+      "test:integration:render-install": [
+        "run",
+        "--project",
+        "integration-render-install",
+      ],
+      "test:integration:windows": [
+        "run",
+        "--project",
+        "integration-windows-helper",
+      ],
+      "test:watch": [],
+      "test:coverage": ["run", "--coverage"],
+      "test:unit:windows": [
+        "run",
+        "--project",
+        "unit",
+        "--no-file-parallelism",
+      ],
+    };
+    const sandbox = await mkdtemp(
+      path.join(os.tmpdir(), "devcanon-test-dispatch-"),
     );
-    expect(packageJson.scripts?.test).toBe(
-      "pnpm run test:prepare-runtime && node scripts/run-vitest.mjs run",
-    );
-    for (const [scriptName, project] of Object.entries({
-      "test:unit": "unit",
-      "test:integration:posix": "integration-posix",
-      "test:integration:runtime-build": "integration-runtime-build",
-      "test:integration:render-install": "integration-render-install",
-      "test:integration:windows": "integration-windows-helper",
-    })) {
-      expect(packageJson.scripts?.[scriptName]).toBe(
-        `pnpm run test:prepare-runtime && node scripts/run-vitest.mjs run --project ${project}`,
+    try {
+      const entrypoints = Object.fromEntries(
+        Object.keys(invocations).map((name) => [name, scripts[name]]),
       );
+      await mkdir(path.join(sandbox, "scripts"));
+      await writeFile(
+        path.join(sandbox, "package.json"),
+        JSON.stringify({
+          private: true,
+          scripts: {
+            ...entrypoints,
+            "test:prepare-runtime": scripts["test:prepare-runtime"],
+            "build:runtime": "node scripts/prepare.mjs",
+          },
+        }),
+      );
+      await writeFile(
+        path.join(sandbox, "scripts/prepare.mjs"),
+        'console.log("PROBE_PREPARED"); if (process.env.PROBE_PREP_FAILURE) process.exit(17);\n',
+      );
+      await writeFile(
+        path.join(sandbox, "scripts/run-vitest.mjs"),
+        'console.log("PROBE_VITEST " + JSON.stringify(process.argv.slice(2)));\n',
+      );
+
+      for (const [name, args] of Object.entries(invocations)) {
+        const { stdout } = await runPackageManager("pnpm", ["run", name], {
+          cwd: sandbox,
+          timeout: 10_000,
+        });
+        expect(
+          stdout.split(/\r?\n/u).filter((line) => line.startsWith("PROBE_")),
+          name,
+        ).toEqual(["PROBE_PREPARED", `PROBE_VITEST ${JSON.stringify(args)}`]);
+      }
+      await expect(
+        runPackageManager("pnpm", ["run", "test:integration:runtime-build"], {
+          cwd: sandbox,
+          env: { ...process.env, PROBE_PREP_FAILURE: "1" },
+          timeout: 10_000,
+        }),
+      ).rejects.toMatchObject({
+        stdout: expect.stringMatching(
+          /(?:^|\r?\n)PROBE_PREPARED\r?\n(?![\s\S]*^PROBE_VITEST )/mu,
+        ),
+      });
+    } finally {
+      await rm(sandbox, { recursive: true, force: true });
     }
-    expect(packageJson.scripts?.["test:watch"]).toBe(
-      "pnpm run test:prepare-runtime && node scripts/run-vitest.mjs",
-    );
-    expect(packageJson.scripts?.["test:coverage"]).toBe(
-      "pnpm run test:prepare-runtime && node scripts/run-vitest.mjs run --coverage",
-    );
-    expect(packageJson.scripts?.["test:unit:windows"]).toBe(
-      "pnpm run test:prepare-runtime && node scripts/run-vitest.mjs run --project unit --no-file-parallelism",
-    );
   });
 
   it("verifies the derived three-leaf source sibling without a node_modules closure", async () => {

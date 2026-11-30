@@ -1,14 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`renderClaudeAgent > renders a sample agent to Claude markdown format (snapshot) 1`] = `
-"---
-name: test-agent
-description: "A test agent for unit testing."
-tools: Read, Grep, Bash
-model: "claude-sonnet-4-6"
----
-
-Follow these steps:
+{
+  "body": "Follow these steps:
 
 ## Step One
 
@@ -21,5 +15,12 @@ Do the second thing.
 ## Skills
 
 - **test-skill** (\`~/.claude/skills/test-skill\`)
-"
+",
+  "frontmatter": {
+    "description": "A test agent for unit testing.",
+    "model": "claude-sonnet-4-6",
+    "name": "test-agent",
+    "tools": "Read, Grep, Bash",
+  },
+}
 `;

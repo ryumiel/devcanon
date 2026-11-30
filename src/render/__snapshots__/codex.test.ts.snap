@@ -1,12 +1,9 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`renderCodexAgent > renders a sample agent to Codex TOML format (snapshot) 1`] = `
-"name = "test-agent"
-description = "A test agent for unit testing."
-sandbox_mode = "read-only"
-
-developer_instructions = """
-Follow these steps:
+{
+  "description": "A test agent for unit testing.",
+  "developer_instructions": "Follow these steps:
 
 ## Step One
 
@@ -19,6 +16,8 @@ Do the second thing.
 ## Skills
 
 - **test-skill** (\`~/.agents/skills/test-skill\`)
-"""
-"
+",
+  "name": "test-agent",
+  "sandbox_mode": "read-only",
+}
 `;

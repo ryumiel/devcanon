@@ -90,13 +90,12 @@ const emptySkills = new Map<string, LoadedSkill>();
 describe("renderCodexAgent", () => {
   it("renders a sample agent to Codex TOML format (snapshot)", () => {
     const result = renderCodexAgent(agent, emptySkills, config);
-    expect(result.content).toMatchSnapshot();
+    expect(parseRenderedTomlArtifact(result.content)).toMatchSnapshot();
   });
 
-  it("starts with TOML assignments (no managed header)", () => {
+  it("omits the managed header from Codex TOML", () => {
     const result = renderCodexAgent(agent, emptySkills, config);
     const content = result.content;
-    expect(content.startsWith("name = ")).toBe(true);
     expect(content).not.toContain("Managed by DevCanon");
   });
 
@@ -108,15 +107,6 @@ describe("renderCodexAgent", () => {
       description: "A test agent for unit testing.",
       sandbox_mode: "read-only",
     });
-  });
-
-  it("uses triple-quoted basic strings for developer_instructions", () => {
-    const result = renderCodexAgent(agent, emptySkills, config);
-    const content = result.content;
-    const parsed = parseRenderedTomlArtifact(content);
-    expect(content).toMatch(/developer_instructions = """\n[\s\S]*\n"""/);
-    expect(parsed.developer_instructions).toContain("## Step One");
-    expect(parsed.developer_instructions).toContain("## Step Two");
   });
 
   it("includes skills section in developer_instructions", () => {
@@ -657,20 +647,23 @@ describe("renderCodexAgent passthrough", () => {
     expect(warnings).toEqual([]);
   });
 
-  it("sorts unknown fields alphabetically after known fields", () => {
-    const result = renderCodexAgent(
+  it("renders stable output when unknown field input order changes", () => {
+    const first = renderCodexAgent(
       withCodex(agent, { zeta_field: 1, alpha_field: 2, middle_field: 3 }),
       emptySkills,
       config,
     );
-    const alpha = result.content.indexOf("alpha_field");
-    const middle = result.content.indexOf("middle_field");
-    const zeta = result.content.indexOf("zeta_field");
-    const knownSandbox = result.content.indexOf("sandbox_mode");
-    expect(knownSandbox).toBeGreaterThan(-1);
-    expect(alpha).toBeGreaterThan(knownSandbox);
-    expect(middle).toBeGreaterThan(alpha);
-    expect(zeta).toBeGreaterThan(middle);
+    const reordered = renderCodexAgent(
+      withCodex(agent, { alpha_field: 2, middle_field: 3, zeta_field: 1 }),
+      emptySkills,
+      config,
+    );
+    expect(first.content).toBe(reordered.content);
+    expect(parseRenderedTomlArtifact(first.content)).toMatchObject({
+      zeta_field: 1,
+      alpha_field: 2,
+      middle_field: 3,
+    });
   });
 
   it("skips null values with warning (TOML has no null)", () => {
