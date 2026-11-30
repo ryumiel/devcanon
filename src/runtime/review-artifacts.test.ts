@@ -3311,6 +3311,122 @@ async function writeCaptureText(text: string): Promise<string> {
   return file;
 }
 
+describe("PR-review scope notice runtime", () => {
+  const fullScope = {
+    mode: "follow-up",
+    is_followup_narrow: false,
+    changed_files: [],
+  };
+
+  let cwd: string;
+  let file: string;
+
+  beforeEach(async () => {
+    cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-scope-notice-"));
+    file = path.join(cwd, "scope.json");
+  });
+
+  afterEach(async () => {
+    await cleanupTempDir(cwd);
+  });
+
+  const renderNotice = () =>
+    runPrReviewProviderScopeEvidenceCommand([
+      "render-scope-notice",
+      "--scope-decision-file",
+      file,
+    ]);
+
+  it.each([
+    {
+      mode: "initial",
+      narrow: false,
+      selection: "full",
+      changed: ["src/app.ts", "docs/guide.md"],
+    },
+    {
+      mode: "follow-up",
+      narrow: false,
+      selection: "full",
+      changed: ["src/app.ts"],
+    },
+    {
+      mode: "follow-up",
+      narrow: true,
+      selection: "narrow",
+      changed: ["src/app.ts", "src/other.ts"],
+    },
+  ])(
+    "reports $mode/$selection without exposing changed-file text",
+    async ({ mode, narrow, selection, changed }) => {
+      const changedFiles = [
+        ...changed,
+        "src/$() ; untrusted changed-file text.md",
+      ];
+      await writeFile(
+        file,
+        JSON.stringify({
+          mode,
+          is_followup_narrow: narrow,
+          changed_files: changedFiles,
+        }),
+      );
+      await expect(renderNotice()).resolves.toEqual({
+        exitCode: 0,
+        stdout: `PR review scope: mode=${mode}, selection=${selection}, selected files=${changedFiles.length}. Review is continuing.\n`,
+        stderr: "",
+      });
+    },
+  );
+
+  it("rejects missing, unreadable and malformed files", async () => {
+    const rejected = {
+      exitCode: 1,
+      stdout: "",
+      stderr: "scope decision is unreadable or malformed\n",
+    };
+    await expect(renderNotice()).resolves.toEqual(rejected);
+    await mkdir(file);
+    await expect(renderNotice()).resolves.toEqual(rejected);
+    await rm(file, { recursive: true });
+    await writeFile(file, "{");
+    await expect(renderNotice()).resolves.toEqual(rejected);
+  });
+
+  it.each([
+    { name: "unknown mode", artifact: { ...fullScope, mode: "other" } },
+    {
+      name: "narrow initial review",
+      artifact: { ...fullScope, mode: "initial", is_followup_narrow: true },
+    },
+    {
+      name: "non-boolean selection",
+      artifact: { ...fullScope, is_followup_narrow: "false" },
+    },
+    {
+      name: "non-array files",
+      artifact: { ...fullScope, changed_files: "src/app.ts" },
+    },
+    { name: "non-string file", artifact: { ...fullScope, changed_files: [1] } },
+    { name: "missing mode", artifact: { ...fullScope, mode: undefined } },
+    {
+      name: "missing selection",
+      artifact: { ...fullScope, is_followup_narrow: undefined },
+    },
+    {
+      name: "missing files",
+      artifact: { ...fullScope, changed_files: undefined },
+    },
+  ])("rejects $name without printing a notice", async ({ artifact }) => {
+    await writeFile(file, JSON.stringify(artifact));
+    await expect(renderNotice()).resolves.toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr: "scope decision schema validation failed\n",
+    });
+  });
+});
+
 describe("provider scope capture scratch subcommands", () => {
   it("keeps adjacent large file identities distinct and accepts legacy safe IDs", () => {
     const stat = { dev: 42n, ino: 9_007_199_254_740_993n };

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFile,
   chmod,
   link,
   mkdir,
@@ -361,7 +362,31 @@ describe("play-subagent-execution snapshot helper", () => {
           { path: "binary.bin", status: "A", blob: binary, binary: true },
           { path: "invalid-utf8.invalid", status: "A", blob: invalidUtf8 },
         ]);
+        await appendFile(
+          bashEnv,
+          [
+            "jq() {",
+            '  local remaining=("$@")',
+            '  while [ "$#" -ge 3 ]; do',
+            '    if [ "$1" = --rawfile ] && [ "$2" = content ]; then',
+            '      wc -c < "$3" >> git-fixture/jq-content-sizes',
+            "    fi",
+            "    shift",
+            "  done",
+            '  command jq "${remaining[@]}"',
+            "}",
+            "",
+          ].join("\n"),
+        );
         await runSnapshotHelper(cwd, baseSha, { BASH_ENV: bashEnv });
+        const contentSizes = (
+          await readFile(path.join(cwd, "git-fixture/jq-content-sizes"), "utf8")
+        )
+          .trim()
+          .split(/\s+/u)
+          .map(Number);
+        expect(contentSizes).toContain(threshold.length);
+        expect(contentSizes).not.toContain(large.length);
         const snapshot = await readSnapshot<{ files: unknown[] }>(cwd, headSha);
         expect(snapshot.files).toEqual([
           {
@@ -1086,105 +1111,6 @@ exit 1
     30_000,
   );
 
-  it.skipIf(process.platform === "win32" || !jqAvailable)(
-    "skips large Git-text files before jq rawfile content transport",
-    async () => {
-      const tempDir = await createTempGitRepo();
-      try {
-        await writeFile(path.join(tempDir, "baseline.md"), "old\n");
-        await execFileAsync("git", ["add", "."], { cwd: tempDir });
-        await execFileAsync("git", ["commit", "-m", "chore: baseline"], {
-          cwd: tempDir,
-        });
-        const { stdout: baseStdout } = await execFileAsync(
-          "git",
-          ["rev-parse", "HEAD"],
-          {
-            cwd: tempDir,
-          },
-        );
-
-        const largeContent = "x".repeat(64001);
-        await writeFile(path.join(tempDir, "large.txt"), largeContent);
-        await execFileAsync("git", ["add", "large.txt"], { cwd: tempDir });
-        await execFileAsync("git", ["commit", "-m", "feat: add large text"], {
-          cwd: tempDir,
-        });
-        const { stdout: headStdout } = await execFileAsync(
-          "git",
-          ["rev-parse", "HEAD"],
-          {
-            cwd: tempDir,
-          },
-        );
-        const snapshotFile = `.ephemeral/snapshot-${headStdout.trim()}.json`;
-
-        const fakeBin = path.join(tempDir, "fake-bin");
-        await mkdir(fakeBin);
-        const hasherCommand = (await commandAvailable("shasum"))
-          ? "shasum"
-          : "sha256sum";
-        const requiredCommands = [
-          "bash",
-          "dirname",
-          "git",
-          "awk",
-          "wc",
-          "tr",
-          "grep",
-          "cat",
-          "base64",
-          "mktemp",
-          "rm",
-          "mkdir",
-          "mv",
-          hasherCommand,
-        ];
-        for (const command of requiredCommands) {
-          await writeCommandWrapper(fakeBin, command);
-        }
-        const jqWrapper = path.join(fakeBin, "jq");
-        await writeFile(
-          jqWrapper,
-          `#!/bin/sh\nprev=\nfor arg in "$@"; do\n  if [ "$prev" = "--rawfile" ] && [ "$arg" = "content" ]; then\n    echo "unexpected jq --rawfile content" >&2\n    exit 99\n  fi\n  prev=$arg\ndone\nexec ${shellSingleQuote(await commandPath("jq"))} "$@"\n`,
-          { mode: 0o755 },
-        );
-        await chmod(jqWrapper, 0o755);
-
-        await execFileAsync(
-          await nodeExecutablePath("bash"),
-          [snapshotHelperScript],
-          {
-            cwd: tempDir,
-            env: {
-              ...process.env,
-              BASE_SHA: baseStdout.trim(),
-              PATH: fakeBin,
-              SNAPSHOT_TASK_ID: "Task 1",
-            },
-          },
-        );
-
-        const snapshot = JSON.parse(
-          await readFile(path.join(tempDir, snapshotFile), "utf-8"),
-        ) as {
-          files: Array<{ path: string; skipped?: string; content?: string }>;
-        };
-        expect(snapshot.files).toContainEqual(
-          expect.objectContaining({
-            path: "large.txt",
-            skipped: "size>64KB",
-          }),
-        );
-        expect(
-          snapshot.files.find((file) => file.path === "large.txt"),
-        ).not.toHaveProperty("content");
-      } finally {
-        await cleanupTempDir(tempDir);
-      }
-    },
-    30_000,
-  );
   it.skipIf(process.platform === "win32" || !jqAvailable)(
     "uses sha256sum when shasum is unavailable",
     async () => {
