@@ -54,14 +54,6 @@ async function commandAvailable(command: string): Promise<boolean> {
   }
 }
 
-async function nodeExecutablePath(command: string): Promise<string> {
-  if (process.platform !== "win32") {
-    return commandPath(command);
-  }
-  const { stdout } = await execFileAsync("where", [command]);
-  return stdout.split(/\r?\n/)[0].trim();
-}
-
 function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
@@ -73,7 +65,6 @@ async function writeCommandWrapper(binDir: string, command: string) {
     `#!/bin/sh\nexec ${shellSingleQuote(await commandPath(command))} "$@"\n`,
     { mode: 0o755 },
   );
-  await chmod(wrapperPath, 0o755);
 }
 
 async function initializeGitRepo(cwd: string): Promise<void> {
@@ -1112,142 +1103,93 @@ exit 1
   );
 
   it.skipIf(process.platform === "win32" || !jqAvailable)(
-    "uses sha256sum when shasum is unavailable",
+    "passes the selected blob to sha256sum when shasum is unavailable",
     async () => {
-      const tempDir = await createTempGitRepo();
+      const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-snapshot-"));
       try {
-        await writeFile(path.join(tempDir, "file.md"), "old\n");
-        await execFileAsync("git", ["add", "."], { cwd: tempDir });
-        await execFileAsync("git", ["commit", "-m", "chore: baseline"], {
-          cwd: tempDir,
-        });
-        const { stdout: baseStdout } = await execFileAsync(
-          "git",
-          ["rev-parse", "HEAD"],
-          {
-            cwd: tempDir,
-          },
+        const content = "new\n";
+        const { baseSha, headSha, bashEnv } = await snapshotGitFixture(cwd, [
+          { path: "file.md", status: "M", blob: content },
+        ]);
+        const bin = path.join(cwd, "fake-bin");
+        await mkdir(bin);
+        await Promise.all(
+          [
+            "dirname",
+            "jq",
+            "awk",
+            "wc",
+            "tr",
+            "grep",
+            "cat",
+            "base64",
+            "mktemp",
+            "rm",
+            "mkdir",
+            "mv",
+          ].map((command) => writeCommandWrapper(bin, command)),
         );
-        await writeFile(path.join(tempDir, "file.md"), "new\n");
-        await execFileAsync("git", ["add", "."], { cwd: tempDir });
-        await execFileAsync("git", ["commit", "-m", "feat: update file"], {
-          cwd: tempDir,
-        });
-        const { stdout: headStdout } = await execFileAsync(
-          "git",
-          ["rev-parse", "HEAD"],
-          {
-            cwd: tempDir,
-          },
-        );
-        const snapshotFile = `.ephemeral/snapshot-${headStdout.trim()}.json`;
-
-        const fakeBin = path.join(tempDir, "fake-bin");
-        await mkdir(fakeBin);
-        const requiredCommands = [
-          "bash",
-          "dirname",
-          "git",
-          "jq",
-          "awk",
-          "wc",
-          "tr",
-          "grep",
-          "cat",
-          "base64",
-          "mktemp",
-          "rm",
-          "mkdir",
-          "mv",
-        ];
-        for (const command of requiredCommands) {
-          await writeCommandWrapper(fakeBin, command);
-        }
-        const fallbackHasher = path.join(fakeBin, "sha256sum");
         await writeFile(
-          fallbackHasher,
-          "#!/bin/sh\ncat >/dev/null\nprintf 'fallback-sha256  -\\n'\n",
+          path.join(bin, "sha256sum"),
+          "#!/bin/sh\ncat > git-fixture/hashed-content\nprintf 'fallback-sha256  -\n'\n",
           { mode: 0o755 },
         );
-        await chmod(fallbackHasher, 0o755);
 
-        await execFileAsync(
-          await nodeExecutablePath("bash"),
-          [snapshotHelperScript],
-          {
-            cwd: tempDir,
-            env: {
-              ...process.env,
-              BASE_SHA: baseStdout.trim(),
-              PATH: fakeBin,
-              SNAPSHOT_TASK_ID: "Task 1",
-            },
+        await execFileAsync(await commandPath("bash"), [snapshotHelperScript], {
+          cwd,
+          env: {
+            ...process.env,
+            BASE_SHA: baseSha,
+            BASH_ENV: bashEnv,
+            PATH: bin,
+            SNAPSHOT_TASK_ID: "Task 1",
           },
-        );
+        });
 
-        const snapshot = JSON.parse(
-          await readFile(path.join(tempDir, snapshotFile), "utf-8"),
-        ) as { files: Array<{ path: string; sha256: string }> };
+        const snapshot = await readSnapshot<{
+          files: Array<{ path: string; sha256: string }>;
+        }>(cwd, headSha);
         expect(snapshot.files).toContainEqual(
           expect.objectContaining({
             path: "file.md",
             sha256: "fallback-sha256",
           }),
         );
+        await expect(
+          readFile(path.join(cwd, "git-fixture/hashed-content"), "utf8"),
+        ).resolves.toBe(content);
       } finally {
-        await cleanupTempDir(tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,
   );
 
   it.skipIf(process.platform === "win32")(
-    "fails closed when jq is unavailable",
+    "fails before reading Git inputs when jq is unavailable",
     async () => {
-      const tempDir = await createTempGitRepo();
+      const cwd = await mkdtemp(path.join(os.tmpdir(), "devcanon-snapshot-"));
       try {
-        const fakeBin = path.join(tempDir, "fake-bin");
-        await mkdir(fakeBin);
-        const requiredExceptJq = [
-          "bash",
-          "dirname",
-          "git",
-          "awk",
-          "wc",
-          "tr",
-          "grep",
-          "cat",
-          "base64",
-          "mktemp",
-          "rm",
-          "mkdir",
-          "mv",
-        ];
-        for (const command of requiredExceptJq) {
-          await writeCommandWrapper(fakeBin, command);
-        }
-
         await expect(
-          execFileAsync(
-            await nodeExecutablePath("bash"),
-            [snapshotHelperScript],
-            {
-              cwd: tempDir,
-              env: {
-                ...process.env,
-                BASE_SHA: "0000000000000000000000000000000000000000",
-                PATH: fakeBin,
-                SNAPSHOT_TASK_ID: "Task 1",
-              },
+          execFileAsync(await commandPath("bash"), [snapshotHelperScript], {
+            cwd,
+            env: {
+              ...process.env,
+              BASE_SHA: "0".repeat(40),
+              BASH_ENV: "",
+              PATH: cwd,
+              SNAPSHOT_TASK_ID: "Task 1",
             },
-          ),
+          }),
         ).rejects.toMatchObject({
+          code: 1,
+          stdout: "",
           stderr: expect.stringContaining(
             "jq is required to write implementer/snapshot/v1",
           ),
         });
       } finally {
-        await cleanupTempDir(tempDir);
+        await cleanupTempDir(cwd);
       }
     },
     30_000,

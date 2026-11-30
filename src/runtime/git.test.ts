@@ -40,40 +40,22 @@ describe("runtime Git utilities", () => {
     );
   });
 
-  it("keeps raw stdout callers bounded by their explicit buffer limit", async () => {
+  it("honors an explicit raw stdout cap while the streaming digest reads the same blob", async () => {
     await runGit(["init", "--initial-branch=main"], { cwd: tempDir });
-    await runGit(["config", "user.name", "Test User"], { cwd: tempDir });
-    await runGit(["config", "user.email", "test@example.com"], {
-      cwd: tempDir,
-    });
-    await writeFile(path.join(tempDir, "large.txt"), `${"x".repeat(2048)}\n`);
-    await runGit(["add", "large.txt"], { cwd: tempDir });
-    await runGit(["commit", "-m", "test: large file"], { cwd: tempDir });
-
-    await expect(
-      runGitRaw(["show", "HEAD:large.txt"], {
-        cwd: tempDir,
-        maxBuffer: 1024,
-      }),
-    ).rejects.toThrow();
-  });
-
-  it("hashes stdout without applying the raw stdout buffer limit", async () => {
-    await runGit(["init", "--initial-branch=main"], { cwd: tempDir });
-    await runGit(["config", "user.name", "Test User"], { cwd: tempDir });
-    await runGit(["config", "user.email", "test@example.com"], {
-      cwd: tempDir,
-    });
     const content = `${"x".repeat(2048)}\n`;
     await writeFile(path.join(tempDir, "large.txt"), content);
-    await runGit(["add", "large.txt"], { cwd: tempDir });
-    await runGit(["commit", "-m", "test: large file"], { cwd: tempDir });
+    const blob = (
+      await runGit(["hash-object", "-w", "large.txt"], {
+        cwd: tempDir,
+      })
+    ).stdout.trim();
+    const args = ["cat-file", "blob", blob];
 
     await expect(
-      runGitStdoutSha256(["show", "HEAD:large.txt"], {
-        cwd: tempDir,
-        stderrMaxBuffer: 1024,
-      }),
+      runGitRaw(args, { cwd: tempDir, maxBuffer: 1024 }),
+    ).rejects.toMatchObject({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+    await expect(
+      runGitStdoutSha256(args, { cwd: tempDir, stderrMaxBuffer: 1024 }),
     ).resolves.toMatchObject({
       stdoutSha256: createHash("sha256").update(content).digest("hex"),
     });

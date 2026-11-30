@@ -2418,40 +2418,7 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     });
   });
 
-  it.each([
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-      poisonName: "local diff config poisoning",
-      poison: async (cwd: string, _baseSha: string, _headSha: string) => {
-        await execFileAsync("git", ["config", "diff.poison.binary", "true"], {
-          cwd,
-        });
-      },
-      stderr: "canonical Git local interpretation hardening failed",
-    },
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-      poisonName: "replacement ref object graph poisoning",
-      poison: async (cwd: string, baseSha: string, headSha: string) => {
-        await execFileAsync("git", ["replace", baseSha, headSha], { cwd });
-      },
-      stderr: "canonical Git object graph hardening failed",
-    },
-    {
-      command: "validate-diff-anchors",
-      args: providerDiffAnchorArgs,
-      poisonName: "graft file object graph poisoning",
-      poison: async (cwd: string, baseSha: string, headSha: string) => {
-        await writeFile(
-          path.join(cwd, ".git", "info", "grafts"),
-          `${headSha} ${baseSha}\n`,
-        );
-      },
-      stderr: "canonical Git object graph hardening failed",
-    },
-  ])("rejects $poisonName for $command", async ({ args, poison, stderr }) => {
+  it("propagates the shared scope validator's Git configuration refusal from validate-diff-anchors", async () => {
     const { cwd, baseSha, headSha } = await makeProviderScopeWorkspace();
     const findings = {
       schema: "play-review/findings/v3",
@@ -2461,13 +2428,18 @@ describe.skipIf(isWindows)("review artifact runtime reducers", () => {
     };
     try {
       await writeProviderScopeAndFindings(cwd, baseSha, headSha, findings);
-      await poison(cwd, baseSha, headSha);
+      await execFileAsync("git", ["config", "diff.poison.binary", "true"], {
+        cwd,
+      });
 
       await expect(
-        runReviewArtifactsCommand(args(headSha, baseSha)),
+        runReviewArtifactsCommand(providerDiffAnchorArgs(headSha, baseSha)),
       ).resolves.toMatchObject({
         exitCode: 1,
-        stderr: expect.stringContaining(stderr),
+        stdout: "",
+        stderr: expect.stringContaining(
+          "canonical Git local interpretation hardening failed",
+        ),
       });
     } finally {
       await cleanupRiskSignalsWorkspace(cwd);
