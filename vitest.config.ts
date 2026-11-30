@@ -43,6 +43,7 @@ export default defineConfig({
   test: {
     globals: false,
     maxWorkers: process.env.CI ? undefined : 2,
+    passWithNoTests: false,
     testTimeout: unitTestTimeout,
     hookTimeout: unitTestTimeout,
     teardownTimeout,

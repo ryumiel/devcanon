@@ -58,8 +58,8 @@ cover CLI and installed-layout behavior at their own boundaries.
 
 The runtime build and package integration project owns the isolated build
 checker, packed CLI acceptance, and provider reproducibility tests. The unit
-and POSIX integration projects use Vitest's default sharding. Empty test-file
-selections fail the run.
+and POSIX integration projects use Vitest's default sharding. By default,
+`vitest run` exits unsuccessfully when its selection contains no test files.
 
 ---
 
