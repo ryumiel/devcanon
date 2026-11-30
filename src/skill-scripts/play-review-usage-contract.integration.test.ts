@@ -25,19 +25,19 @@ describe("review-artifacts usage contract", () => {
 
     expect(powershellBlock).not.toContain("<operation>");
     expect(powershellBlock).toMatch(
-      /\$env:HEAD_SHA[ \t]*=[ \t]*"<review-head-sha>"/u,
+      /\$env:HEAD_SHA[ \t]*=[ \t]*(["'])<review-head-sha>\1/u,
     );
     expect(powershellBlock).toMatch(
-      /\$env:FINDINGS_FILE[ \t]*=[ \t]*"\.ephemeral\/<branch>-<review-head-sha>-findings\.json"/u,
+      /\$env:FINDINGS_FILE[ \t]*=[ \t]*(["'])\.ephemeral\/<branch>-<review-head-sha>-findings\.json\1/u,
     );
     expect(powershellBlock).toMatch(
-      /\$env:JUDGMENT_REQUIRED_FINDING_INDEXES[ \t]*=[ \t]*"0,2"/u,
+      /\$env:JUDGMENT_REQUIRED_FINDING_INDEXES[ \t]*=[ \t]*(["'])0,2\1/u,
     );
     const operations = [
       ...powershellBlock.matchAll(
-        /&[ \t]*\$VerifiedBash[ \t]+\(Join-Path[ \t]+\$PlayReviewDir[ \t]+"scripts\/review-artifacts\.sh"\)[ \t]+([^\s]+)/gu,
+        /&[ \t]*\$VerifiedBash[ \t]+\([ \t]*Join-Path[ \t]+\$PlayReviewDir[ \t]+(["'])scripts\/review-artifacts\.sh\1[ \t]*\)[ \t]+([^\s]+)/gu,
       ),
-    ].map((match) => match[1]);
+    ].map((match) => match[2]);
     expect(operations).toEqual(
       expect.arrayContaining(["validate-findings", "prepare-judgment-nits"]),
     );

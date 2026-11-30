@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { parseCLI } from "vitest/node";
 import { parse as parseYaml } from "yaml";
 import {
   copyPackageSource,
@@ -142,10 +143,19 @@ describe("runtime build checker", () => {
           cwd: sandbox,
           timeout: 10_000,
         });
-        expect(
-          stdout.split(/\r?\n/u).filter((line) => line.startsWith("PROBE_")),
-          name,
-        ).toEqual(["PROBE_PREPARED", `PROBE_VITEST ${JSON.stringify(args)}`]);
+        const events = stdout
+          .split(/\r?\n/u)
+          .filter((line) => line.startsWith("PROBE_"));
+        expect(events, name).toHaveLength(2);
+        expect(events[0], name).toBe("PROBE_PREPARED");
+        const invocationPrefix = "PROBE_VITEST ";
+        expect(events[1]?.startsWith(invocationPrefix), name).toBe(true);
+        const runnerArgs = JSON.parse(
+          events[1]?.slice(invocationPrefix.length) ?? "[]",
+        ) as string[];
+        expect(parseCLI(["vitest", ...runnerArgs]), name).toEqual(
+          parseCLI(["vitest", ...args]),
+        );
       }
       await expect(
         runPackageManager("pnpm", ["run", "test:integration:runtime-build"], {

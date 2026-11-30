@@ -1,6 +1,17 @@
 import { access, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 
+/** Reads named model bindings from skill prose and fenced dispatch examples. */
+export function modelBindingAssignments(
+  markdown: string,
+): Array<[string, string]> {
+  return [
+    ...markdown.matchAll(
+      /\b([A-Z][A-Z0-9_]*_MODEL)`?\s*=\s*(["'`])([^\r\n"'`]+)\2/gu,
+    ),
+  ].map(([, binding, , value]) => [binding, value]);
+}
+
 const INVENTORY_HEADING = "Complete Skill Inventory";
 const ROUTES_HEADING = "Direct-Child Route Inventory";
 const ESCALATION_ADOPTION_HEADING = "Capability Escalation Adoption Inventory";

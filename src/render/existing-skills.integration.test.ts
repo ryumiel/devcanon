@@ -1,13 +1,18 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
-import { readAgentRoutingPolicyOwner } from "../__test-helpers__/agent-routing-policy.js";
+import {
+  modelBindingAssignments,
+  readAgentRoutingPolicyOwner,
+} from "../__test-helpers__/agent-routing-policy.js";
 import { providerFromRuntimeFixture } from "../__test-helpers__/fixtures.js";
 import {
   getSkillOutput,
   listRelativeFiles,
+  parseRenderedTomlArtifact,
   parseRenderedYamlArtifact,
 } from "../__test-helpers__/render.js";
 import { loadConfig } from "../config/load.js";
@@ -56,6 +61,30 @@ function expectNoForbiddenRouteModelTokens(content: string): void {
   expect(content).not.toMatch(/\{\{model(?:-codex)?:/u);
   expect(content).not.toMatch(
     /\b(?:model|[A-Z_]+_MODEL)`?\s*[=:]\s*modelProfiles\.[\w.]+/u,
+  );
+}
+
+type HeadingTextNode = {
+  type: string;
+  value?: string;
+  children?: readonly HeadingTextNode[];
+};
+
+function headingText(node: HeadingTextNode): string {
+  return node.value ?? node.children?.map(headingText).join("") ?? "";
+}
+
+function headingIds(markdown: string): Set<string> {
+  return new Set(
+    fromMarkdown(markdown)
+      .children.filter((node) => node.type === "heading")
+      .map((node) =>
+        headingText(node)
+          .toLowerCase()
+          .trim()
+          .replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "")
+          .replaceAll(" ", "-"),
+      ),
   );
 }
 
@@ -198,36 +227,35 @@ describe("shipped skill rendering", () => {
     config.modelProfiles.efficient.codex = "custom-efficient-model";
     config.modelProfiles.implementation.codex = "custom-implementation-model";
     const { outputs } = await renderAll(config, false, true);
+    const modelBindings = new Map(
+      Object.entries(config.modelProfiles).map(([profile, model]) => [
+        `{{model-codex:${profile}}}`,
+        model.codex,
+      ]),
+    );
+    let bindingCount = 0;
     for (const skill of routeOwners) {
       const source = await readFile(
         path.join(config.library.skillsDir, skill, "SKILL.md"),
         "utf8",
       );
-      const bindings = [
-        ...source.matchAll(
-          /\b([A-Z][A-Z_]*_MODEL)`?\s*=\s*["`]\{\{model-codex:(efficient|balanced|frontier|implementation)\}\}["`]/gu,
-        ),
-      ];
-      for (const [_, binding, profile] of bindings) {
-        const model =
-          config.modelProfiles[profile as keyof typeof config.modelProfiles]
-            .codex;
-        for (const target of TARGETS) {
-          const { body } = parseFrontmatter(
-            getSkillOutput(outputs, skill, target).content,
-          );
-          const assignment = normalizeContractText(body).replace(
-            /\s*=\s*/gu,
-            " = ",
-          );
+      const bindings = modelBindingAssignments(source).filter(([, value]) =>
+        modelBindings.has(value),
+      );
+      bindingCount += bindings.length;
+      for (const target of TARGETS) {
+        const rendered = modelBindingAssignments(
+          parseFrontmatter(getSkillOutput(outputs, skill, target).content).body,
+        );
+        for (const [binding, token] of bindings) {
           expect(
-            assignment.includes(`${binding} = "${model}"`) ||
-              assignment.includes(`\`${binding}\` = \`${model}\``),
+            rendered,
             `${target} ${skill} resolves ${binding}`,
-          ).toBe(true);
+          ).toContainEqual([binding, modelBindings.get(token)]);
         }
       }
     }
+    expect(bindingCount).toBeGreaterThan(0);
 
     for (const target of TARGETS) {
       const { body } = parseFrontmatter(
@@ -331,24 +359,30 @@ describe("shipped skill rendering", () => {
     config.modelProfiles.balanced.codex = "custom-balanced-model";
     const { outputs } = await renderAll(config, false, true);
     for (const target of TARGETS) {
-      const execution = normalizeContractText(
-        getSkillOutput(outputs, "play-subagent-execution", target).content,
-      );
-      const merge = normalizeContractText(
-        getSkillOutput(outputs, "pr-merge", target).content,
-      );
-      const research = normalizeContractText(
-        getSkillOutput(outputs, "issue-priming-workflow", target).content,
-      );
-      expect(execution).toContain(
-        `\`DEFAULT_IMPLEMENTATION_MODEL\` = \`${config.modelProfiles.implementation.codex}\``,
-      );
-      expect(merge).toContain(
-        `\`CI_JUDGMENT_FIX_MODEL\` = \`${config.modelProfiles.implementation.codex}\``,
-      );
-      expect(research).toContain(
-        "`INTERNAL_RESEARCH_MODEL` = `custom-balanced-model`",
-      );
+      const bindings = [
+        [
+          "play-subagent-execution",
+          "DEFAULT_IMPLEMENTATION_MODEL",
+          config.modelProfiles.implementation.codex,
+        ],
+        [
+          "pr-merge",
+          "CI_JUDGMENT_FIX_MODEL",
+          config.modelProfiles.implementation.codex,
+        ],
+        [
+          "issue-priming-workflow",
+          "INTERNAL_RESEARCH_MODEL",
+          config.modelProfiles.balanced.codex,
+        ],
+      ];
+      for (const [skill, binding, model] of bindings) {
+        const rendered = getSkillOutput(outputs, skill, target).content;
+        expect(modelBindingAssignments(rendered)).toContainEqual([
+          binding,
+          model,
+        ]);
+      }
     }
     const implementer = outputs.find(
       (output) =>
@@ -356,10 +390,10 @@ describe("shipped skill rendering", () => {
         output.name === "implementer" &&
         output.target === "codex",
     );
-    expect(implementer?.content).toContain(
-      `model = "${config.modelProfiles.implementation.codex}"`,
+    expect(implementer).toBeDefined();
+    expect(parseRenderedTomlArtifact(implementer?.content ?? "").model).toBe(
+      config.modelProfiles.implementation.codex,
     );
-    expect(implementer?.content).not.toContain("custom-balanced-model");
   });
 
   it("preserves the PR-review scope notice command block for both targets", async () => {
@@ -426,6 +460,12 @@ describe("shipped skill rendering", () => {
             ),
           ]);
           expect(installed).toBe(source);
+          if (anchor) {
+            expect(
+              headingIds(installed),
+              `${target} ${reference}${anchor}`,
+            ).toContain(anchor.slice(1));
+          }
         }
       }
     } finally {

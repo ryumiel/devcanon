@@ -639,6 +639,10 @@ async function writeProviderFetchHarness(root: string) {
       "    printf '.ephemeral/stub-scope-decision.json\\n'",
       "    ;;",
       "  validate-scope-decision)",
+      '    capture="$(cat "$CAPTURE_USED")"',
+      '    [ "$BASE_REF" = "$EXPECTED_PROVIDER_BASE" ] || exit 93',
+      '    [ "$PROVIDER_SCOPE_EVIDENCE_FILE" = "${capture%-capture.json}-evidence.json" ] || exit 94',
+      '    [ -f "$PROVIDER_SCOPE_EVIDENCE_FILE" ] || exit 95',
       "    ;;",
       "  *)",
       '    printf "unexpected helper command: %s\\n" "$1" >&2',
@@ -654,7 +658,8 @@ async function writeProviderFetchHarness(root: string) {
       "#!/usr/bin/env bash",
       "set -uo pipefail",
       await documentedBindScopeDecisionArtifact(),
-      "bind_scope_decision_artifact",
+      'bind_scope_decision_artifact || exit "$?"',
+      'printf "%s\\n" "$REVIEW_SCOPE_BASE_REF" "$FULL_PR_DIFF_RANGE" > "$SCOPE_SELECTION"',
       "",
     ].join("\n"),
   );
@@ -680,6 +685,7 @@ async function runDocumentedProviderFetch(
   const materializeCalls = path.join(root, "materialize-calls");
   const helperCalls = path.join(root, "helper-calls");
   const captureUsed = path.join(root, "capture-used");
+  const scopeSelection = path.join(root, "scope-selection");
   await writeFile(bindingFile, `${bindings.join("\n")}\n`);
   await mkdir(path.join(root, ".ephemeral"), { recursive: true });
   return {
@@ -703,6 +709,8 @@ async function runDocumentedProviderFetch(
         MATERIALIZE_CALLS: materializeCalls,
         HELPER_CALLS: helperCalls,
         CAPTURE_USED: captureUsed,
+        SCOPE_SELECTION: scopeSelection,
+        EXPECTED_PROVIDER_BASE: baseSha,
         MATERIALIZE_MODE: materializer,
         ...(failClassifierRead ? { CLASSIFIER_EXIT: "3" } : {}),
       },
@@ -712,6 +720,7 @@ async function runDocumentedProviderFetch(
     materializeCalls,
     helperCalls,
     captureUsed,
+    scopeSelection,
   };
 }
 
@@ -908,6 +917,9 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
       ]);
 
       await expect(run.result).resolves.toMatchObject({ stderr: "" });
+      await expect(readFile(run.scopeSelection, "utf8")).resolves.toBe(
+        `${baseSha}\n${baseSha}..${headSha}\n`,
+      );
       await expect(readFile(run.bindingCount, "utf8")).resolves.toBe("4\n");
       const helperCalls = (await readFile(run.helperCalls, "utf8"))
         .trim()
@@ -936,6 +948,44 @@ describe.skipIf(!jqAvailable)("documented provider capture retries", () => {
           entry.startsWith("provider-scope-capture."),
         ),
       ).toEqual([]);
+    } finally {
+      await cleanupTempDir(cwd);
+      await cleanupTempDir(root);
+    }
+  });
+
+  it("cleans private capture scratch when the documented materializer fails", async () => {
+    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
+    const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-provider-"));
+    const binding = JSON.stringify({
+      number: 390,
+      baseRefOid: baseSha,
+      headRefOid: headSha,
+    });
+    try {
+      const run = await runDocumentedProviderFetch(
+        cwd,
+        baseSha,
+        root,
+        [binding, binding],
+        "fail",
+      );
+
+      await expect(run.result).rejects.toMatchObject({ code: 1 });
+      const temporaryCapture = (
+        await readFile(run.materializeCalls, "utf8")
+      ).trim();
+      expect(temporaryCapture).toMatch(/capture\.json$/u);
+      await expect(
+        lstat(path.resolve(cwd, path.dirname(temporaryCapture))),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readdir(path.join(cwd, ".ephemeral"))).resolves.toEqual([]);
+      await expect(readFile(run.captureUsed, "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(readFile(run.scopeSelection, "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     } finally {
       await cleanupTempDir(cwd);
       await cleanupTempDir(root);

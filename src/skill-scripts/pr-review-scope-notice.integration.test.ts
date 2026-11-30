@@ -13,12 +13,18 @@ const helperScript = path.join(
   "skills/pr-review/scripts/prior-thread-artifacts.sh",
 );
 const source = await readFile(sourceSkill, "utf8");
-const scopeNotice = parseMarkdownStructure(source)
+const scopeNoticeRange = parseMarkdownStructure(source)
   .blockCodeRanges()
-  .map(({ start, end }) => source.slice(start, end))
-  .find((block) => block.includes("render-scope-notice"));
-if (!scopeNotice) throw new Error("Missing documented scope notice block");
-const scopeNoticeCommands = scopeNotice.trimEnd().split(/\r?\n/u).slice(1, -1);
+  .find(({ start, end }) =>
+    source.slice(start, end).includes("render-scope-notice"),
+  );
+if (!scopeNoticeRange) throw new Error("Missing documented scope notice block");
+const scopeNoticeBlockEnd = scopeNoticeRange.end;
+const scopeNoticeCommands = source
+  .slice(scopeNoticeRange.start, scopeNoticeBlockEnd)
+  .trimEnd()
+  .split(/\r?\n/u)
+  .slice(1, -1);
 
 const createdRoots: string[] = [];
 
@@ -175,6 +181,18 @@ describe("pr-review Phase 4 scope notice", () => {
       expect(result.status).not.toBe(0);
       expect(result.stdout).toBe("");
       expect(result.stdout).not.toContain("PLAY_REVIEW_CONTINUATION");
+    }
+  });
+
+  it("places the scope notice before the manifest-backed handoff inputs", () => {
+    const fields = [
+      ...source.matchAll(
+        /^[ \t]*[-+*][ \t]+`(working_directory|full_pr_diff_range)`[ \t]*=/gmu,
+      ),
+    ];
+    for (const field of ["working_directory", "full_pr_diff_range"]) {
+      const location = fields.find((match) => match[1] === field)?.index ?? -1;
+      expect(location, field).toBeGreaterThan(scopeNoticeBlockEnd);
     }
   });
 

@@ -2,6 +2,7 @@ import { lstat, readdir } from "node:fs/promises";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
+  modelBindingAssignments,
   parseAgentRoutingPolicyOwner,
   readAgentRoutingPolicyOwner,
   readAgentSemanticRoleOwner,
@@ -462,11 +463,10 @@ describe("agent routing and mutation policy owner", () => {
             ? "implementation"
             : capability;
       const placeholder = `{{model-codex:${profile}}}`;
-      expect(source?.replace(/\s+/gu, " ")).toContain(
-        role === "reviewer"
-          ? `${model} = "${placeholder}"`
-          : `\`${model}\` = \`${placeholder}\``,
-      );
+      expect(modelBindingAssignments(source ?? "")).toContainEqual([
+        model,
+        placeholder,
+      ]);
       expect(config.modelProfiles[profile].codex).toMatch(/\S/);
       const procedureFile = ISSUE_PRIMING_SPAWN_PROCEDURES.get(id);
       const procedure = procedureFile
