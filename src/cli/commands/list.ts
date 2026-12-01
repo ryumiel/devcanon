@@ -6,6 +6,7 @@ import { loadAndValidateSkills } from "../../validate/skills.js";
 
 interface ListOptions {
   target?: string;
+  descriptions?: boolean;
 }
 
 export async function listAction(
@@ -41,7 +42,10 @@ export async function listAction(
   if (skills.length > 0) {
     logger.info("Skills:");
     for (const skill of skills) {
-      logger.info(`  ${skill.name}`);
+      const label = options.descriptions
+        ? `${skill.name}: ${skill.source.description}`
+        : skill.name;
+      logger.info(`  ${label}`);
       if (skill.subdirs.length > 0)
         logger.verbose(`    subdirs: ${skill.subdirs.join(", ")}`);
     }
@@ -62,7 +66,11 @@ export async function listAction(
 
   if (globalOpts.json) {
     logger.json({
-      skills: skills.map((s) => ({ name: s.name, subdirs: s.subdirs })),
+      skills: skills.map((skill) => ({
+        name: skill.name,
+        subdirs: skill.subdirs,
+        ...(options.descriptions && { description: skill.source.description }),
+      })),
       agents: agents.map((a) => ({
         name: a.name,
         description: a.source.description,

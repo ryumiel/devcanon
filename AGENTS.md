@@ -181,7 +181,7 @@ For module responsibilities, dependency rules, and data flow, see
 | `uninstall`         | Remove installed managed outputs recorded in the manifest       |
 | `diff`              | Show differences between generated and installed outputs        |
 | `doctor`            | Inspect environment health                                      |
-| `list`              | List known skills and agents                                    |
+| `list`              | List known skills and agents with optional skill descriptions   |
 | `github-push-relay` | Serve signed GitHub notices or inspect delivery receipts        |
 
 ---

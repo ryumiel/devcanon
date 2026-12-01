@@ -91,6 +91,39 @@ describe("listAction", () => {
     ).toBe(true);
   });
 
+  it.each([false, true])(
+    "lists authored descriptions when requested (%s)",
+    async (descriptions) => {
+      await createSkillFixture(skillsDir, "catalog-example", undefined, [
+        "scripts",
+      ]);
+      const { testLogger, restore } = installTestLogger();
+      try {
+        await listAction(
+          { descriptions },
+          { parent: { opts: () => ({ config: configPath, json: true }) } },
+        );
+      } finally {
+        restore();
+      }
+      expect(testLogger.infos).toContain(
+        descriptions ? "  catalog-example: A test skill." : "  catalog-example",
+      );
+      expect(testLogger.jsons).toEqual([
+        {
+          skills: [
+            {
+              name: "catalog-example",
+              subdirs: ["scripts"],
+              ...(descriptions && { description: "A test skill." }),
+            },
+          ],
+          agents: [],
+        },
+      ]);
+    },
+  );
+
   it.each(["fast", " balanced"])(
     "rejects active model token key %s even with advisory diagnostics disabled",
     async (modelKey) => {

@@ -120,6 +120,7 @@ export function createCliProgram(
     .command("list")
     .description("List known skills and agents")
     .option("--target <target>", "claude or codex")
+    .option("--descriptions", "include authored skill descriptions")
     .action(listAction);
   program.command(
     "github-push-relay",
