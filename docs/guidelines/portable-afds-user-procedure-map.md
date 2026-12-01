@@ -201,6 +201,12 @@ Use this path for concrete failures and findings. Fix the failure when
 expectations are unchanged; update the owning artifact when the expected
 behavior or verification expectation changes.
 
+For example, a report that the Original button downloads a revised invoice
+belongs with an open issue tracking that same file-selection failure, even if
+its title differs. A report about the same button label wrapping describes a
+separate failure. If the user only asks for corrected label text to paste,
+return the text.
+
 ### Review Existing Work
 
 ```mermaid
