@@ -459,5 +459,11 @@ Checks:
 List known skills and agents.
 
 ```bash
-devcanon list
+devcanon list [--descriptions]
+devcanon --json list [--descriptions]
 ```
+
+Pass `--descriptions` to display each skill name with its authored description.
+In JSON mode, the option adds `description` to each skill object alongside
+`name` and `subdirs`. The default skill listing stays compact. Agent entries
+include their descriptions in both modes.
