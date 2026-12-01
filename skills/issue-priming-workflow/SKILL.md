@@ -191,12 +191,15 @@ should carry only:
 - unresolved blockers, if any
 - next required gate or action
 
-When an Issue is the handoff to a new session, refresh its current status
-before handing it over. Replace superseded next steps and reconcile the
+When an Issue is the handoff to a new session and the owner has authority
+to edit its body, refresh the body before handing it over. Replace superseded next steps and reconcile the
 acceptance checklist with verified results. If an earlier failure is useful
 evidence, label when it occurred and what later check resolved it. State in
 the Issue what is complete and who owns any remaining action, or that the
 assigned work is complete. Link supporting evidence for the current revision.
+If body edits are outside the assignment, deliver the verified handoff text
+and identify the role that can apply it. A local-only assignment can finish
+at its agreed endpoint.
 
 Subagent prompts should receive the repository root plus artifact paths and
 read from disk unless a downstream skill names a narrower inline-content
