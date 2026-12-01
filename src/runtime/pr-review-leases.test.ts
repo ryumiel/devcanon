@@ -79,7 +79,6 @@ const resultDigest =
   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const refreshedResultDigest =
   "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-const windowsLaneCollectionDeadlineMs = 4_800;
 
 type GatedStatusWorkspace = Awaited<
   ReturnType<typeof makeGatedStatusWorkspace>
@@ -240,18 +239,9 @@ it("selects the exact issue-578 Windows PR-review lane", async () => {
   // Collect the effective lane, then compare complete suites with the
   // unfiltered Vitest inventory so ordinary test titles can be edited.
   const collect = async (args: string[]): Promise<LaneTestInventory[]> => {
-    const collection = await commandHarness.run(
-      process.execPath,
-      [
-        path.join(repositoryRoot, "node_modules/vitest/vitest.mjs"),
-        "list",
-        "--json",
-        "--pool",
-        "threads",
-        "--poolOptions.threads.singleThread",
-        ...args,
-      ],
-      { cwd: repositoryRoot, deadlineMs: windowsLaneCollectionDeadlineMs },
+    const collection = await commandHarness.listVitestTests(
+      repositoryRoot,
+      args,
     );
     expect(collection.exitCode, collection.stderr).toBe(0);
     expect(collection.stderr).toBe("");
