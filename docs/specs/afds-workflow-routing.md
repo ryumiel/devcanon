@@ -470,6 +470,14 @@ continued-execution proof. Reconcile through supported results or bounded
 observations, distinguish unknown from positively pending or confirmed refusal,
 and permit retry only after a terminal result and authorized remedy.
 
+A coordinator updating existing ledger items can apply the reconciled
+decisions for one observation together against a verified snapshot digest.
+Concurrent or stale changes require renewed reconciliation. A status projection
+is read-only. At PR registration, compare the relay base, monitored workflow
+and owner host with verified requirements. Preserve an unknown required-check
+set explicitly and use owner or host evidence to establish processing after
+queue admission.
+
 Retain local artifacts only for named active consumers or explicit workflow
 requirements with usable references and release conditions. Stable copies and
 GitHub delivery evidence may satisfy actual requirements; preserve the controller

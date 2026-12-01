@@ -404,6 +404,19 @@ it. Missing or mismatched keys wait or require manual action.
 Unknown provider states are reported as waiting rather than coerced into GitHub
 or Linear terminology.
 
+For each eligible handoff, identify the next effect, actor, original approval
+reference, remaining gate and condition that invalidates the binding. When
+a dependency releases a slot, route an independently ready successor within
+retained authority. Refer unresolved design to the delegated decision owner;
+escalate missing, revoked, expanded or explicitly reserved authority.
+
+For cross-host proof, carry the candidate reference, claim, responsible host,
+blocked delivery stage and release condition. The consumer defines acceptance.
+Record focused finding verification separately from full candidate review.
+Finish checkout writers before capturing review inputs. Carry prior findings
+and the reason for a changed plan into a new review. On closeout, report slot
+release, archival and checkout removal independently with any remaining owner.
+
 ## Covered Same-Owner Delivery
 
 Use same-owner continuation as the ordinary path when the controller-established
