@@ -252,6 +252,34 @@ export class PrReviewCommandHarness {
         `child deadline must be between 1 and 4999ms: ${deadlineMs}`,
       );
     }
+    return this.runWithDeadline(command, args, options, deadlineMs);
+  }
+
+  listVitestTests(repositoryRoot: string, args: readonly string[]) {
+    // Collection starts a new Vitest instance and transforms the test modules.
+    // Both sequential inventories must fit inside the selector test's 45s budget.
+    return this.runWithDeadline(
+      process.execPath,
+      [
+        path.join(repositoryRoot, "node_modules/vitest/vitest.mjs"),
+        "list",
+        "--json",
+        "--pool",
+        "threads",
+        "--poolOptions.threads.singleThread",
+        ...args,
+      ],
+      { cwd: repositoryRoot },
+      12_000,
+    );
+  }
+
+  private async runWithDeadline(
+    command: string,
+    args: readonly string[],
+    options: HarnessCommandOptions,
+    deadlineMs: number,
+  ): Promise<HarnessCommandResult> {
     const outputLimitBytes =
       options.outputLimitBytes ?? DEFAULT_OUTPUT_LIMIT_BYTES;
     const acceptedExitCodes = options.acceptedExitCodes ?? [0];
