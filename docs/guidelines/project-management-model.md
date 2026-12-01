@@ -119,8 +119,9 @@ For example, an issue may request matching changes to a preview and its
 published output while the publisher must preserve a consumer contract. Ask
 the contract owner whether the published format may change and the product
 owner whether a preview-only result is useful and acceptable on its own.
-Those questions can proceed together. While preview-only acceptance is
-undecided, reproduce the behavior or try alternatives in an isolated
+Those questions can proceed together. If the contract owner permits the
+requested change, the jointly requested work can proceed. While that change
+is blocked and preview-only acceptance is undecided, reproduce the behavior or try alternatives in an isolated
 experiment and preserve product behavior on both paths. If the product
 owner accepts the preview independently, implement and verify that portion
 under the existing assignment. Record the accepted outcome and the open
