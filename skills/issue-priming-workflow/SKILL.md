@@ -191,6 +191,13 @@ should carry only:
 - unresolved blockers, if any
 - next required gate or action
 
+When an Issue is the handoff to a new session, refresh its current status
+before handing it over. Replace superseded next steps and reconcile the
+acceptance checklist with verified results. If an earlier failure is useful
+evidence, label when it occurred and what later check resolved it. State in
+the Issue what is complete and who owns any remaining action, or that the
+assigned work is complete. Link supporting evidence for the current revision.
+
 Subagent prompts should receive the repository root plus artifact paths and
 read from disk unless a downstream skill names a narrower inline-content
 boundary. Do not copy issue bodies, comment evidence, research briefs, designs,
@@ -411,9 +418,11 @@ question leaves the work prepared and grants no authority.
 A selected endpoint does not change `payload.mode`, grant merge authority, or
 bypass a genuine gate. At a user-facing yield, state what finished, what
 happens next, and who needs to act.
-If a later publication decision remains open, state the candidate status and
-ask for that decision. If authority covers publication and current gates pass,
-continue.
+Report a downstream decision as pending only when the user requested that
+action or the assigned outcome requires it. For a local-only fix, report the
+verified result. If the user also requested publication and its authorization
+is unresolved, report the candidate status and who can authorize publication.
+If authority covers publication and current gates pass, continue.
 
 ## Auto-Route Continuation Boundary
 
