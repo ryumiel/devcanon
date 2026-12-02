@@ -343,8 +343,9 @@ export function IssueDetail({
             {item.state && <Copy small>Ledger issue state · {item.state}</Copy>}
             {item.wait && meta.last?.state === "closed" && (
               <Copy>
-                GitHub reports this issue closed. The ledger still records a
-                wait.
+                At {dateLabel(meta.last.observedAt)}, GitHub listed this issue
+                as closed. At {dateLabel(ledger.last!.observedAt)}, the
+                coordination ledger listed a wait.
               </Copy>
             )}
           </>
