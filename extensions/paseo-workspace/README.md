@@ -1,10 +1,16 @@
 # DevCanon workspace for Paseo
 
-Open **DevCanon** from the Paseo sidebar, select a GitHub repository and
-issue number, then open the issue on GitHub or the existing owner
-conversation in Paseo. A project can also link to an existing Main Discussion.
+Open **DevCanon** from the Paseo sidebar to see which issue needs a decision,
+who asked and where to reply. A single configured project opens directly.
+With multiple projects, select a repository. Its overview groups current
+requests, issue work, project conversations and source availability.
+Open an issue for its tracker, owner, handoff and evidence. Select **DevCanon** in the sidebar to return to the project or issue you opened
+the conversation from. On a narrow screen, open the native menu first.
+Paseo 0.18.2 can replace the browser history entry when opening an agent,
+so browser Back can lead to an earlier Paseo screen.
 
-The extension uses operator-maintained references on one Paseo host. GitHub
+The extension joins explicit conversation references, the configured coordination
+ledger and native Paseo permission requests on one host. GitHub
 supplies the title and open/closed state beside each configured number. The
 source link opens the full issue. Paseo checks
 the configured host and agent on the first lookup and again when you open the
@@ -38,7 +44,19 @@ extension.
 
 ## Configure projects and existing conversations
 
-1. Open **DevCanon → Open configuration → Register issue or change owner**.
+Open **DevCanon → Open configuration → Register a project or bind conversations**.
+Enter the GitHub repository slug and select **Register project** to create an
+empty project. To link its existing Main Discussion or batch coordinator,
+select the repository, choose the role, select a verified host conversation
+by its title, directory and ID, then select **Save conversation binding**.
+
+After registering an issue, use the same picker for **Issue verifier** or
+**Focused discussion**. Select the issue number and confirm the handoff in the
+displayed issue or comment. For a newly linked focused discussion, enter its
+purpose and originating question. A corrected session binding preserves the
+recorded handoff and its observation time.
+
+1. For an issue owner, open **Register issue or change owner**.
    The settings cog under **Settings → Plugins → DevCanon** opens the same editor.
 2. Select a configured repository or enter its GitHub `owner/repository` slug.
    Select a configured issue or enter its positive issue number.
@@ -84,7 +102,7 @@ including Main Discussion. Authorized clients of this host share the settings.
 - Use the GitHub `owner/repository` slug and the issue number from the source
   link. Configure each repository once and each issue number once per
   repository. Issue numbers may repeat across repositories.
-- To configure Main Discussion, add `mainDiscussion` at the project level
+- In the JSON editor, Main Discussion uses `mainDiscussion` at the project level
   using the same two-field binding. Omit `owner` or `mainDiscussion`
   when no binding is established. Use `"issues": []` for a project with no
   tracked issues.
@@ -95,17 +113,41 @@ including Main Discussion. Authorized clients of this host share the settings.
 The daemon reads public GitHub issue metadata without credentials. Private
 issues, rate limits, lookup failures, pull requests and identity mismatches
 show **GitHub details unavailable**. Select the row to use its configured
-source link and owner. Reopen the project to fetch details again. Navigation and refresh read
+source link and owner. Refresh the project to fetch details again. Navigation and refresh read
 Paseo state and open links. They do not submit work, change GitHub or the ledger,
 or create conversations.
 
+## Connect live workflow sources
+
+Use **Open configuration → Connect coordination ledger** and paste the canonical
+path to the batch's `ledger.json` on the selected host. **Save and check ledger**
+reports how many configured issues match. The coordinator owns the ledger
+and can publish or retire decision requests there. The project reads that
+file again on refresh and checks the request before opening a conversation.
+See the [ledger setup and request format](ledger.md).
+
+Paseo 0.18.2 exposes pending permissions on a freshly fetched agent. The
+overview checks bound sessions, including a delegated verifier when configured.
+A permission opens the session where it arose. The first refresh that finds
+a previously pending session clear shows an acknowledgement. The next clear
+refresh removes it. Recorded results and their next actions remain available
+throughout. Inspect the session or result artifact for the outcome.
+
+Use the [handoff configuration guide](context.md) for a focused discussion,
+a verifier, a dated investigation result or its return destination. Each
+operator-supplied note keeps its original source and observation time.
+
 ## Verify the installation
 
-1. With the existing #1008 configuration in place, use the guided picker
-   to bind #1010 to its independently confirmed owner. Cancel once, reopen,
-   then explicitly save. Check that #1008 and Main Discussion are preserved.
-   Open #1010's owner and compare the destination with the handoff.
-2. Compare the titles and states of open #1010 and closed #1008 in the project
+The [isolated demonstration](demo/README.md) exercises the reviewed scenarios
+with a separate Paseo home and existing fixture sessions. The coordinator
+can then check the installed host against its actual project and bindings.
+
+1. In an isolated host with one configured issue, use the guided picker
+   to bind a second issue to its independently confirmed owner. Cancel once, reopen,
+   then explicitly save. Check that the first issue and Main Discussion are preserved.
+   Open the second issue's owner and compare the destination with the handoff.
+2. Compare the titles and states of an open and a closed issue in the project
    list with GitHub. Repeat at a narrow width. Include a PR or unavailable
    number and verify that its source link and configured owner remain usable.
 3. Return to the plugin and open a configured issue with no owner. Confirm its

@@ -6,12 +6,23 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { ConfigurationScreen } from "./client/configuration.tsx";
 import { WorkspaceScreen } from "./client/workspace.tsx";
 
-function WorkspaceItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+import { takeSessionReturn } from "./client/session-return.ts";
+
+function WorkspaceItem({
+  host,
+  currentScreen,
+  openScreen,
+}: PluginSidebarItemProps) {
   return (
     <SidebarRow
       icon="FolderGit2"
       active={currentScreen?.screenId === "workspace"}
-      onPress={() => openScreen({ screenId: "workspace" })}
+      onPress={() =>
+        openScreen({
+          screenId: "workspace",
+          params: takeSessionReturn(host.id),
+        })
+      }
     />
   );
 }

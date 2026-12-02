@@ -2,6 +2,9 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import { HandoffSetup } from "./handoff-setup.tsx";
+import { ProjectSetup } from "./project-setup.tsx";
+import { LedgerSetup } from "./ledger-setup.tsx";
 import { BindOwner } from "./bind-owner.tsx";
 import { configuration, workspaceSettings } from "../shared/settings.ts";
 
@@ -55,8 +58,33 @@ function ConfigurationEditor({
   const saved =
     settings.status === "ready" ? settings.values : { projects: [] };
 
-  const [mode, setMode] = useState<"menu" | "binding" | "json">("menu");
+  const [mode, setMode] = useState<
+    "menu" | "binding" | "ledger" | "project" | "handoff" | "json"
+  >("menu");
   const [notice, setNotice] = useState("");
+  const editors = {
+    project: ProjectSetup,
+    ledger: LedgerSetup,
+    handoff: HandoffSetup,
+  };
+  if (
+    (mode === "project" || mode === "ledger" || mode === "handoff") &&
+    settings.status === "ready"
+  ) {
+    const Editor = editors[mode];
+    return (
+      <Editor
+        host={host}
+        theme={theme}
+        settings={settings}
+        finish={(message) => {
+          setNotice(message);
+          setMode("menu");
+          if (!message) void settings.reload();
+        }}
+      />
+    );
+  }
   if (mode === "binding" && settings.status === "ready") {
     return (
       <BindOwner
@@ -80,10 +108,31 @@ function ConfigurationEditor({
         {notice && <Text style={{ color: colors.foreground }}>{notice}</Text>}
         <Pressable
           accessibilityRole="button"
+          onPress={() => setMode("handoff")}
+        >
+          <Text style={{ color: colors.foreground }}>
+            Record an investigation handoff
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setMode("project")}
+        >
+          <Text style={{ color: colors.foreground }}>
+            Register a project or bind conversations
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
           onPress={() => setMode("binding")}
         >
           <Text style={{ color: colors.foreground }}>
             Register issue or change owner
+          </Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => setMode("ledger")}>
+          <Text style={{ color: colors.foreground }}>
+            Connect coordination ledger
           </Text>
         </Pressable>
         <Pressable accessibilityRole="button" onPress={() => setMode("json")}>
@@ -126,7 +175,9 @@ function ConfigurationEditor({
       </Text>
       <Text style={{ color: colors.foreground }}>
         Paste the project configuration JSON. Use the Paseo host and agent IDs
-        for each existing conversation.
+        for each existing conversation. To connect a coordination ledger, set
+        the project’s ledgerPath to the canonical absolute path of its
+        ledger.json under .ephemeral on this host.
       </Text>
       {settings.status === "invalid" && (
         <Text accessibilityRole="alert" style={{ color: colors.foreground }}>

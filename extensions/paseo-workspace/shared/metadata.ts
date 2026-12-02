@@ -10,6 +10,9 @@ import {
 const details = z.object({
   title: z.string().trim().min(1),
   state: z.enum(["open", "closed"]),
+  scope: z.string().max(801).optional(),
+  author: z.string().max(100).optional(),
+  observedAt: z.iso.datetime(),
 });
 export const issueMetadata = defineRpc({
   name: "issue.metadata",
@@ -49,7 +52,15 @@ export async function readMetadata(
       issue.html_url?.toLowerCase() !== githubUrl(repository, number)
     )
       return null;
-    const result = details.safeParse(issue);
+    const body = typeof issue.body === "string" ? issue.body.trim() : "";
+    const result = details.safeParse({
+      title: issue.title,
+      state: issue.state,
+      scope: body.length > 800 ? body.slice(0, 800) + "…" : body || undefined,
+      author:
+        typeof issue.user?.login === "string" ? issue.user.login : undefined,
+      observedAt: new Date().toISOString(),
+    });
     return result.success ? result.data : null;
   } catch {
     return null;

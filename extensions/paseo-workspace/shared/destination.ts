@@ -1,9 +1,20 @@
 import type { Binding } from "./settings.ts";
 
-type AgentReader = (binding: Binding) => Promise<{
+type AddressedAgent = {
   address: Binding;
   agent: { id: string; archivedAt?: string | null };
-} | null>;
+};
+
+type AgentReader = (binding: Binding) => Promise<AddressedAgent | null>;
+
+export function matchesDestination(binding: Binding, observed: AddressedAgent) {
+  return (
+    observed.address.serverId === binding.serverId &&
+    observed.address.agentId === binding.agentId &&
+    observed.agent.id === binding.agentId &&
+    observed.agent.archivedAt == null
+  );
+}
 
 export async function verifyDestination(
   binding: Binding,
@@ -16,12 +27,7 @@ export async function verifyDestination(
 
   try {
     const observed = await read(binding);
-    if (
-      observed?.address.serverId === binding.serverId &&
-      observed.address.agentId === binding.agentId &&
-      observed.agent.id === binding.agentId &&
-      observed.agent.archivedAt == null
-    ) {
+    if (observed && matchesDestination(binding, observed)) {
       return "verified";
     }
   } catch {

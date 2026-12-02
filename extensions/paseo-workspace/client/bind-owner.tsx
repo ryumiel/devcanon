@@ -17,7 +17,7 @@ import {
 import { verifyDestination } from "../shared/destination.ts";
 import { readAgent } from "./read-agent.ts";
 
-function Choice({
+export function Choice({
   label,
   press,
   disabled,
@@ -33,14 +33,19 @@ function Choice({
       accessibilityRole="button"
       disabled={disabled}
       onPress={press}
-      style={{ paddingVertical: 8, opacity: disabled ? 0.5 : 1 }}
+      style={{
+        minHeight: 44,
+        justifyContent: "center",
+        paddingVertical: 8,
+        opacity: disabled ? 0.5 : 1,
+      }}
     >
       <Text style={{ color }}>{label}</Text>
     </Pressable>
   );
 }
 
-function Candidate({
+export function Candidate({
   agent,
   selected,
   choose,

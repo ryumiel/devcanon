@@ -33,9 +33,22 @@ while its host is offline. A fresh client needs the host to load its settings.
 Reloading and navigation must leave the agent inventory, conversations,
 GitHub, and the coordination ledger unchanged.
 
-The remaining scenarios describe the broader workspace design. Use the
-[extension guide](../../extensions/paseo-workspace/README.md#verify-the-installation)
-for this slice's acceptance.
+## Project overview and authoritative decisions
+
+On a host with one configured project, the sidebar opens its overview
+directly, including when returning from an owner conversation. The project
+groups human attention, issue rows, discussion destinations and source
+observations. At narrow widths the same actions remain available.
+
+A coordinator may publish a structured, issue-bound decision request in
+the selected coordination ledger. Read the question and its originating
+Paseo binding from that record. Recheck the source and destination on open.
+A removed, replaced, expired or resolved request loses its action. A bare
+wait reason, issue-body excerpt or saved handoff note supplies context only.
+A failed refresh exposes uncertainty and the time of the last observation.
+
+Use the [extension guide](../../extensions/paseo-workspace/README.md#verify-the-installation)
+for installation acceptance and isolated demonstration instructions.
 
 ## Acceptance scenarios
 

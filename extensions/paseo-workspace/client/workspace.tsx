@@ -2,283 +2,30 @@ import type {
   PluginScreenParams,
   PluginScreenProps,
 } from "@getpaseo/plugin/client";
-import { useRpc, useHosts, useSettings } from "@getpaseo/plugin/client";
-import { ExternalLink } from "@getpaseo/plugin/client/ui";
+import { useHosts, useSettings } from "@getpaseo/plugin/client";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { ScrollView, Text, View } from "react-native";
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
-import { verifyDestination } from "../shared/destination.ts";
-import type { Binding, Project } from "../shared/settings.ts";
-import { githubUrl, workspaceSettings } from "../shared/settings.ts";
+  githubUrl,
+  workspaceSettings,
+  type Project,
+} from "../shared/settings.ts";
+import { Attention } from "./attention.tsx";
+import { IssueDetail, IssueRow } from "./issue-detail.tsx";
+import {
+  Action,
+  Copy,
+  dateLabel,
+  paper,
+  Panel,
+  SourceLink,
+  Title,
+} from "./overview-ui.tsx";
+import { Conversation, Routes, type Detail } from "./project-actions.tsx";
+import { Data, useProjectSource } from "./project-source.ts";
 
-import { issueMetadata } from "../shared/metadata.ts";
-import { readAgent } from "./read-agent.ts";
-
-function IssueRow({
-  repository,
-  number,
-  online,
-  colors,
-  onPress,
-}: {
-  repository: string;
-  number: number;
-  online: boolean;
-  colors: Colors;
-  onPress: () => void;
-}) {
-  const lookup = useRpc(issueMetadata);
-  const [caption, setCaption] = useState("Loading GitHub details…");
-  useEffect(() => {
-    let current = true;
-    if (online) {
-      setCaption("Loading GitHub details…");
-      void lookup({ repository, number }).then(
-        (result) => {
-          if (current)
-            setCaption(
-              result
-                ? `${result.state} · ${result.title}`
-                : "GitHub details unavailable",
-            );
-        },
-        () => {
-          if (current) setCaption("GitHub details unavailable");
-        },
-      );
-    }
-    return () => {
-      current = false;
-    };
-  }, [lookup, repository, number, online]);
-  return (
-    <Action
-      colors={colors}
-      onPress={onPress}
-      label={`#${number} · ${online ? caption : "GitHub details unavailable"}`}
-    />
-  );
-}
-
-type Colors = PluginScreenProps["theme"]["colors"];
-type Navigation = PluginScreenProps["navigation"];
-
-function Action({
-  label,
-  onPress,
-  colors,
-}: {
-  label: string;
-  onPress: () => void;
-  colors: Colors;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      style={{
-        alignSelf: "flex-start",
-        minHeight: 44,
-        padding: 12,
-        borderRadius: 6,
-        backgroundColor: colors.accent,
-      }}
-    >
-      <Text style={{ color: colors.accentForeground }}>{label}</Text>
-    </Pressable>
-  );
-}
-
-function Heading({ children, colors }: { children: string; colors: Colors }) {
-  return (
-    <Text
-      accessibilityRole="header"
-      style={{ fontSize: 20, fontWeight: "600", color: colors.foreground }}
-    >
-      {children}
-    </Text>
-  );
-}
-
-function Description({
-  children,
-  colors,
-}: {
-  children: string;
-  colors: Colors;
-}) {
-  return <Text style={{ color: colors.foregroundMuted }}>{children}</Text>;
-}
-
-function TrackerLink({
-  href,
-  label,
-  colors,
-}: {
-  href: string;
-  label: string;
-  colors: Colors;
-}) {
-  return (
-    <ExternalLink href={href}>
-      <Text
-        style={{ color: colors.foreground, textDecorationLine: "underline" }}
-      >
-        {label}
-      </Text>
-    </ExternalLink>
-  );
-}
-
-function Conversation({
-  binding,
-  hostId,
-  online,
-  label,
-  navigation,
-  colors,
-}: {
-  binding?: Binding;
-  hostId: string;
-  online: boolean;
-  label: string;
-  navigation: Navigation;
-  colors: Colors;
-}) {
-  if (!binding)
-    return (
-      <Description
-        colors={colors}
-      >{`${label} unavailable: no binding configured.`}</Description>
-    );
-  if (binding.serverId !== hostId) {
-    return (
-      <Description
-        colors={colors}
-      >{`${label} unavailable: binding belongs to a different host.`}</Description>
-    );
-  }
-  if (!online)
-    return (
-      <Description
-        colors={colors}
-      >{`${label} unavailable: host is offline.`}</Description>
-    );
-  if (!navigation)
-    return (
-      <Description
-        colors={colors}
-      >{`${label} navigation is unavailable in this client.`}</Description>
-    );
-
-  return (
-    <VerifiedConversation
-      key={JSON.stringify([binding.serverId, binding.agentId])}
-      serverId={binding.serverId}
-      agentId={binding.agentId}
-      label={label}
-      navigation={navigation}
-      colors={colors}
-    />
-  );
-}
-
-function VerifiedConversation({
-  serverId,
-  agentId,
-  label,
-  navigation,
-  colors,
-}: Binding & {
-  label: string;
-  navigation: NonNullable<Navigation>;
-  colors: Colors;
-}) {
-  const [status, setStatus] = useState<"checking" | "verified" | "unverified">(
-    "checking",
-  );
-  const pending = useRef(false);
-  const lifetime = useRef<AbortController>(null);
-
-  useLayoutEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    pending.current = false;
-    return () => controller.abort();
-  }, [serverId, agentId]);
-
-  const check = useCallback(
-    async (open: boolean) => {
-      const signal = lifetime.current?.signal;
-      if (!signal || signal.aborted || pending.current) return;
-      pending.current = true;
-      setStatus("checking");
-      const binding = { serverId, agentId };
-      const verified = await verifyDestination(
-        binding,
-        serverId,
-        true,
-        readAgent,
-      );
-      if (signal.aborted) return;
-      pending.current = false;
-      if (verified !== "verified") {
-        setStatus("unverified");
-        return;
-      }
-      try {
-        if (open) {
-          navigation.openAgent({
-            ...binding,
-            focusHost: navigation.supportsFocusHost,
-          });
-        }
-        setStatus("verified");
-      } catch {
-        setStatus("unverified");
-      }
-    },
-    [agentId, navigation, serverId],
-  );
-
-  useEffect(() => {
-    void check(false);
-  }, [check]);
-
-  if (status === "checking") {
-    return (
-      <Description
-        colors={colors}
-      >{`Checking ${label.toLowerCase()}…`}</Description>
-    );
-  }
-  if (status === "unverified") {
-    return (
-      <View style={{ gap: 8 }}>
-        <Description
-          colors={colors}
-        >{`${label} unavailable: Paseo could not verify the configured conversation.`}</Description>
-        <Action
-          label={`Check ${label.toLowerCase()} again`}
-          onPress={() => void check(false)}
-          colors={colors}
-        />
-      </View>
-    );
-  }
-  return (
-    <Action
-      label={`Open ${label.toLowerCase()}`}
-      onPress={() => void check(true)}
-      colors={colors}
-    />
-  );
-}
+import { rememberSessionReturn } from "./session-return.ts";
+import { rememberOpener, useRouteFocus } from "./route-focus.ts";
 
 type WorkspaceProps = PluginScreenProps & {
   openConfiguration: () => void;
@@ -286,160 +33,401 @@ type WorkspaceProps = PluginScreenProps & {
 };
 
 export function WorkspaceScreen(props: WorkspaceProps) {
-  return <SelectedHostWorkspace key={props.host.id} {...props} />;
+  return <HostWorkspace key={props.host.id} {...props} />;
 }
-
-function SelectedHostWorkspace({
-  host,
-  theme,
-  layout,
-  params,
-  navigation,
-  openConfiguration,
-  openSelection,
-}: WorkspaceProps) {
+function HostWorkspace(props: WorkspaceProps) {
+  const { host, layout, params, openConfiguration, openSelection } = props;
   const settings = useSettings(workspaceSettings);
-  const hosts = useHosts();
-  const online = hosts.some(
-    ({ serverId, status }) => serverId === host.id && status === "online",
+  const online = useHosts().some(
+    (h) => h.serverId === host.id && h.status === "online",
   );
-  const observed = useRef<readonly Project[]>(null);
-  const ready = settings.status === "ready" ? settings.values.projects : null;
+  const observed = useRef<{ projects: Project[]; revision: string } | null>(
+    null,
+  );
+  const ready = settings.status === "ready" ? settings : null;
   useLayoutEffect(() => {
-    if (ready || settings.status === "invalid") observed.current = ready;
+    if (ready)
+      observed.current = {
+        projects: ready.values.projects,
+        revision: String(ready.revision),
+      };
+    if (settings.status === "invalid") observed.current = null;
   }, [ready, settings.status]);
   const projects =
-    ready ??
-    (!online && settings.status !== "invalid" ? observed.current : null);
-  const colors = theme.colors;
-  const project = projects?.find(
-    ({ repository }) => repository === params.repository,
-  );
-  const issue = project?.issues.find(
-    ({ number }) => String(number) === params.issue,
-  );
-  const availability = {
-    hostId: host.id,
-    online: online && ready !== null,
-    navigation,
-    colors,
-  };
-
+    ready?.values.projects ??
+    (!online && settings.status !== "invalid"
+      ? observed.current?.projects
+      : null);
+  const revision = ready
+    ? String(ready.revision)
+    : (observed.current?.revision ?? "");
+  const project =
+    projects?.find((p) => p.repository === params.repository) ??
+    (!params.repository && !params.projects && projects?.length === 1
+      ? projects[0]
+      : undefined);
+  const [width, setWidth] = useState(layout.compact ? 390 : 900);
+  const compact = width <= 740;
+  const listKey = JSON.stringify([host.id, "projects"]);
+  const listRoot = useRef<View>(null);
+  useRouteFocus(listKey, !!projects && !project, listRoot);
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.surface0 }}
-      contentContainerStyle={{ padding: layout.compact ? 16 : 28 }}
+      style={{ flex: 1, backgroundColor: paper }}
+      onLayout={(e) => {
+        const w = e.nativeEvent.layout.width;
+        if (w > 0) setWidth(w);
+      }}
     >
       <View
-        style={{ width: "100%", maxWidth: 720, alignSelf: "center", gap: 16 }}
+        style={{
+          backgroundColor: "#193632",
+          paddingVertical: 12,
+          paddingHorizontal: compact ? 16 : 28,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
+          <Text
+            style={{
+              color: "#193632",
+              backgroundColor: "#c4e8ac",
+              borderRadius: 6,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+              fontWeight: "800",
+              fontSize: 18,
+            }}
+          >
+            D
+          </Text>
+          <Text style={{ fontWeight: "700", fontSize: 18, color: "#ffffff" }}>
+            DevCanon
+          </Text>
+        </View>
+        <Text
+          numberOfLines={1}
+          style={{ color: "#d1ded8", fontSize: 12, flexShrink: 1 }}
+        >
+          {host.label}
+        </Text>
+      </View>
+      <View
+        ref={listRoot}
+        style={{
+          width: "100%",
+          maxWidth: 1120,
+          alignSelf: "center",
+          padding: compact ? 16 : 28,
+          paddingBottom: 48,
+          gap: 14,
+        }}
       >
         {!online && projects && (
-          <Description colors={colors}>
-            Host offline. Showing the last loaded GitHub links.
-          </Description>
+          <Copy small>Host offline. Showing last observed sources.</Copy>
         )}
         {!projects ? (
-          <>
-            <Description colors={colors}>
+          <Panel>
+            <Title hero compact={compact}>
+              Workspace
+            </Title>
+            <Copy>
               {settings.status === "loading"
                 ? "Loading configuration…"
                 : "Workspace configuration is unavailable."}
-            </Description>
+            </Copy>
             {settings.status !== "loading" && (
-              <Action
-                label="Open configuration"
-                colors={colors}
-                onPress={openConfiguration}
-              />
+              <Action label="Open configuration" onPress={openConfiguration} />
             )}
-          </>
-        ) : !project ? (
-          <>
-            <Heading colors={colors}>Projects</Heading>
-            {projects.map(({ repository }) => (
-              <Action
-                key={repository}
-                label={repository}
-                colors={colors}
-                onPress={() => openSelection({ repository })}
-              />
-            ))}
-            {projects.length === 0 && (
-              <Description colors={colors}>
-                No GitHub projects configured.
-              </Description>
-            )}
-            {online && (
-              <Action
-                label="Open configuration"
-                colors={colors}
-                onPress={openConfiguration}
-              />
-            )}
-          </>
-        ) : issue ? (
-          <>
-            <Action
-              label="Back to project"
-              colors={colors}
-              onPress={() => openSelection({ repository: project.repository })}
-            />
-            <Heading
-              colors={colors}
-            >{`${project.repository} #${issue.number}`}</Heading>
-            <TrackerLink
-              href={githubUrl(project.repository, issue.number)}
-              label="Open issue on GitHub"
-              colors={colors}
-            />
-            <Conversation
-              key={`${project.repository}#${issue.number}:${settings.status === "ready" ? settings.revision : ""}`}
-              binding={issue.owner}
-              label="Owner"
-              {...availability}
-            />
-          </>
+          </Panel>
+        ) : project ? (
+          <ProjectWorkspace
+            key={JSON.stringify([
+              project.repository,
+              revision,
+              params.returnVisit,
+            ])}
+            {...props}
+            project={project}
+            online={online && !!ready}
+            revision={revision}
+            compact={compact}
+          />
         ) : (
           <>
-            <Action
-              label="Back to projects"
-              colors={colors}
-              onPress={() => openSelection({})}
-            />
-            <Heading colors={colors}>{project.repository}</Heading>
-            <TrackerLink
-              href={githubUrl(project.repository)}
-              label="Open repository on GitHub"
-              colors={colors}
-            />
-            <Conversation
-              key={`${project.repository}:${settings.status === "ready" ? settings.revision : ""}`}
-              binding={project.mainDiscussion}
-              label="Main Discussion"
-              {...availability}
-            />
-            <Heading colors={colors}>Issues</Heading>
-            {project.issues.length === 0 && (
-              <Description colors={colors}>No issues configured.</Description>
-            )}
-            {project.issues.map(({ number }) => (
-              <IssueRow
-                key={githubUrl(project.repository, number)}
-                number={number}
-                repository={project.repository}
-                online={availability.online}
-                colors={colors}
-                onPress={() =>
-                  openSelection({
-                    repository: project.repository,
-                    issue: String(number),
-                  })
-                }
+            <Title hero compact={compact}>
+              Projects
+            </Title>
+            <Panel>
+              {projects.length === 0 && (
+                <Copy>No GitHub projects configured.</Copy>
+              )}
+              {projects.map((p) => (
+                <Action
+                  key={p.repository}
+                  id={"project-" + p.repository}
+                  label={p.repository}
+                  arrow
+                  onPress={() => {
+                    rememberOpener(listKey, "project-" + p.repository);
+                    openSelection({ repository: p.repository });
+                  }}
+                />
+              ))}
+            </Panel>
+            {online && (
+              <Action
+                primary
+                label="Open configuration"
+                onPress={openConfiguration}
               />
-            ))}
+            )}
           </>
         )}
       </View>
     </ScrollView>
+  );
+}
+
+function ProjectWorkspace({
+  project,
+  online,
+  revision,
+  host,
+  params,
+  compact,
+  openSelection,
+  openConfiguration,
+  navigation,
+}: WorkspaceProps & {
+  project: Project;
+  online: boolean;
+  revision: string;
+  compact: boolean;
+}) {
+  const [refresh, setRefresh] = useState(0);
+  const data = useProjectSource(project, host, online, revision, refresh);
+  const issue = project.issues.find((i) => String(i.number) === params.issue);
+  const detail: Detail =
+    params.detail === "focused" || params.detail === "evidence"
+      ? params.detail
+      : "issue";
+  const routeKey = JSON.stringify([
+    host.id,
+    project.repository,
+    issue?.number,
+    issue ? detail : "project",
+  ]);
+  const repo = project.repository;
+  const back = useCallback(() => {
+    const previous = params.from;
+    if (!issue) openSelection({ projects: "all" });
+    else if (
+      detail !== "issue" &&
+      (previous === "issue" || previous === "focused")
+    ) {
+      const dest: PluginScreenParams = {
+        repository: repo,
+        issue: String(issue.number),
+      };
+      if (previous === "focused") {
+        dest.detail = "focused";
+        dest.from = params.focusFrom === "project" ? "project" : "issue";
+      }
+      openSelection(dest);
+    } else openSelection({ repository: repo });
+  }, [detail, issue, openSelection, params.from, params.focusFrom, repo]);
+  // Screen callbacks may be recreated by the host as it observes changes.
+  const backRef = useRef(back);
+  backRef.current = back;
+  const stableBack = useCallback(() => backRef.current(), []);
+  const contentRoot = useRef<View>(null);
+  useRouteFocus(routeKey, true, contentRoot, stableBack, params.returnFocus);
+  const remember = (id: string) => rememberOpener(routeKey, id);
+  const visit = (number: number, target: Detail, opener: string) => {
+    remember(opener);
+    const dest: PluginScreenParams = {
+      repository: repo,
+      issue: String(number),
+    };
+    if (target !== "issue") {
+      dest.detail = target;
+      dest.from = issue ? detail : "project";
+      if (detail === "focused" && params.from) dest.focusFrom = params.from;
+    }
+    openSelection(dest);
+  };
+  const reload = () => setRefresh((n) => n + 1);
+  return (
+    <Data.Provider value={data}>
+      <Routes.Provider
+        value={{
+          navigation,
+          visit,
+          remember: (opener) => {
+            remember(opener);
+            rememberSessionReturn(
+              host.id,
+              { ...params, repository: repo },
+              opener,
+            );
+          },
+          reload,
+        }}
+      >
+        <View ref={contentRoot} style={{ gap: 14 }}>
+          <View
+            style={{
+              flexDirection: compact || issue ? "column" : "row",
+              alignItems: compact || issue ? "stretch" : "center",
+              justifyContent: "space-between",
+              gap: 4,
+            }}
+          >
+            {!issue && (
+              <View style={{ gap: 4, marginBottom: 8 }}>
+                <Copy small strong>
+                  {repo}
+                </Copy>
+                <Title hero compact={compact}>
+                  {repo.split("/")[1]}
+                </Title>
+              </View>
+            )}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <Action
+                label={
+                  issue
+                    ? detail !== "issue" && params.from === "focused"
+                      ? "Back to focused discussion"
+                      : detail !== "issue" && params.from === "issue"
+                        ? "Back to issue"
+                        : "Back to project"
+                    : "All projects"
+                }
+                onPress={back}
+              />
+              <Action label="Refresh sources" onPress={reload} />
+            </View>
+          </View>
+          {issue ? (
+            <IssueDetail detail={detail} issue={issue} compact={compact} />
+          ) : (
+            <>
+              <View
+                style={{
+                  flexDirection: compact ? "column" : "row",
+                  alignItems: compact ? "stretch" : "flex-start",
+                  gap: 18,
+                }}
+              >
+                <View
+                  style={{
+                    flex: compact ? undefined : 1,
+                    minWidth: 0,
+                    gap: 16,
+                  }}
+                >
+                  <Attention />
+                  <Panel>
+                    <Title>
+                      {project.ledgerPath ? "Batch workflow" : "Project issues"}
+                    </Title>
+                    {project.issues.length === 0 && (
+                      <Copy small>No issues configured.</Copy>
+                    )}
+                    {project.issues.map((i) => (
+                      <IssueRow key={i.number} issue={i} compact={compact} />
+                    ))}
+                  </Panel>
+                </View>
+                <View
+                  style={{
+                    width: compact ? "100%" : 248,
+                    minWidth: 0,
+                    gap: 16,
+                  }}
+                >
+                  <Panel>
+                    <Title>Project conversations</Title>
+                    <Conversation
+                      role="Main Discussion"
+                      binding={project.mainDiscussion}
+                      id="project-main"
+                    />
+                    {(project.coordinator || project.ledgerPath) && (
+                      <Conversation
+                        role="Coordinator"
+                        binding={project.coordinator}
+                        id="project-coordinator"
+                      />
+                    )}
+                    {project.issues
+                      .filter((i) => i.context?.focused)
+                      .map((i) => (
+                        <Action
+                          key={i.number}
+                          id={"project-focus-" + i.number}
+                          arrow
+                          label={`Focused discussion · #${i.number}`}
+                          onPress={() =>
+                            visit(
+                              i.number,
+                              "focused",
+                              "project-focus-" + i.number,
+                            )
+                          }
+                        />
+                      ))}
+                  </Panel>
+                  <Panel>
+                    <Title>Sources</Title>
+                    <Copy small>GitHub · {repo}</Copy>
+                    <Copy small>
+                      Paseo · {host.label} · {online ? "connected" : "offline"}
+                    </Copy>
+                    <Copy small>
+                      {project.ledgerPath
+                        ? `Coordination ledger · ${data.ledger.status}`
+                        : "No coordination ledger configured."}
+                    </Copy>
+                    {data.ledger.last && (
+                      <Copy small>
+                        Ledger last observed{" "}
+                        {dateLabel(data.ledger.last.observedAt)}
+                        {data.ledger.last.modifiedAt
+                          ? ` · file modified ${dateLabel(data.ledger.last.modifiedAt)}`
+                          : ""}
+                      </Copy>
+                    )}
+                    <SourceLink
+                      label="Open repository on GitHub"
+                      url={githubUrl(repo)}
+                    />
+                    {online && (
+                      <Action
+                        label="Open configuration"
+                        onPress={openConfiguration}
+                      />
+                    )}
+                  </Panel>
+                </View>
+              </View>
+            </>
+          )}
+        </View>
+      </Routes.Provider>
+    </Data.Provider>
   );
 }
