@@ -929,7 +929,7 @@ function requireSameHandoff(
   }
 }
 
-async function validateFreshHandoff(
+export async function validateFreshHandoff(
   root: string,
   handoff: string | undefined,
 ): Promise<void> {

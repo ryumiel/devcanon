@@ -1,24 +1,10 @@
 import * as fs from "node:fs/promises";
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as cleanupGit from "./cleanup-git.js";
-import {
-  canonicalPath,
-  collectWorktrees,
-  git,
-  revParse,
-  showRefExists,
-} from "./cleanup-git.js";
+import { canonicalPath } from "./cleanup-git.js";
 import { runGitWorkspaceCleanupCommand } from "./git-workspace-cleanup.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -36,43 +22,6 @@ afterEach(async () => {
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
 });
-async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "target-cleanup-"));
-  roots.push(root);
-  const repo = path.join(root, "primary");
-  await mkdir(repo);
-  await git(["init", "--initial-branch=main"], repo);
-  await writeFile(path.join(repo, "file"), "delivered\n");
-  await git(["add", "."], repo);
-  await git(
-    [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "commit",
-      "-m",
-      "initial",
-    ],
-    repo,
-  );
-  const head = await revParse(repo, "HEAD");
-  await git(["update-ref", "refs/remotes/origin/main", head], repo);
-  const target = path.join(root, "selected worktree");
-  await git(["worktree", "add", "-b", "feature/selected", target], repo);
-  const args = [
-    "--repo",
-    repo,
-    "--worktree",
-    target,
-    "--branch",
-    "feature/selected",
-    "--expected-head",
-    head,
-  ];
-  return { root, repo, target, head, args };
-}
-
 async function controlledTarget() {
   const root = await fs.realpath(
     await mkdtemp(path.join(os.tmpdir(), "target-cleanup-")),
@@ -256,51 +205,6 @@ describe("targeted local cleanup", () => {
     );
   });
 
-  it("rejects a missing expected commit without lazy-fetching from a promisor", async () => {
-    const { root, repo } = await fixture();
-    await git(["config", "uploadpack.allowFilter", "true"], repo);
-    const partial = path.join(root, "partial");
-    await git(
-      ["clone", "--filter=blob:none", pathToFileURL(repo).href, partial],
-      root,
-    );
-    await writeFile(path.join(repo, "file"), "remote-only commit");
-    await git(
-      [
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-am",
-        "remote update",
-      ],
-      repo,
-    );
-    const missing = await revParse(repo, "HEAD");
-    const packs = path.join(partial, ".git", "objects", "pack");
-    const before = (await readdir(packs)).sort();
-    const result = await runGitWorkspaceCleanupCommand([
-      "--repo",
-      partial,
-      "--worktree",
-      path.join(root, "absent"),
-      "--branch",
-      "feature/missing",
-      "--expected-head",
-      missing,
-      "--dry-run",
-    ]);
-    expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain("expected HEAD is not a commit");
-    expect((await readdir(packs)).sort()).toEqual(before);
-    // Positive control: the same object lookup without suppression really fetches it.
-    expect(
-      (await git(["cat-file", "-t", missing], partial)).stdout.trim(),
-    ).toBe("commit");
-    expect((await readdir(packs)).sort()).not.toEqual(before);
-  });
-
   it("retries branch deletion after all checkout parent directories disappear", async () => {
     const fixture = await controlledTarget();
     await rm(fixture.target, { recursive: true });
@@ -337,63 +241,6 @@ describe("targeted local cleanup", () => {
     }
     expect(remove).not.toHaveBeenCalled();
     expect(command).not.toHaveBeenCalled();
-  });
-
-  it("previews without index, refs or registration writes and removes only selected local resources", async () => {
-    const { root, repo, target, head, args } = await fixture();
-    const other = path.join(root, "active");
-    await git(["worktree", "add", "-b", "other", other], repo);
-    await writeFile(path.join(other, "untracked"), "keep");
-    await git(
-      ["update-ref", "refs/remotes/origin/feature/selected", head],
-      repo,
-    );
-    // A missing origin makes accidental fetch fail; stale registrations must not be pruned.
-    const stale = path.join(root, "stale");
-    await git(["worktree", "add", "-b", "stale", stale], repo);
-    await rm(stale, { recursive: true });
-    const [indexPath, refs, registrations] = await Promise.all([
-      git(["rev-parse", "--git-path", "index"], target).then(({ stdout }) =>
-        stdout.trim(),
-      ),
-      git(["show-ref"], repo).then(({ stdout }) => stdout),
-      git(["worktree", "list", "--porcelain"], repo).then(
-        ({ stdout }) => stdout,
-      ),
-    ]);
-    const indexBefore = await readFile(indexPath);
-    const preview = await runGitWorkspaceCleanupCommand(args);
-    expect(preview.exitCode).toBe(0);
-    expect(preview.stdout).toContain("WORKTREE_STATUS=eligible");
-    const [indexAfter, refsAfter, registrationsAfter] = await Promise.all([
-      readFile(indexPath),
-      git(["show-ref"], repo),
-      git(["worktree", "list", "--porcelain"], repo),
-    ]);
-    expect(indexAfter).toEqual(indexBefore);
-    expect(refsAfter.stdout).toBe(refs);
-    expect(registrationsAfter.stdout).toBe(registrations);
-    const result = await runGitWorkspaceCleanupCommand([...args, "--execute"]);
-    expect(result.stdout).toContain("WORKTREE_STATUS=removed");
-    expect(result.stdout).toContain("BRANCH_STATUS=removed");
-    expect(result.exitCode).toBe(0);
-    const [removed, mainHead, originHead, otherData, remaining] =
-      await Promise.all([
-        canonicalPath(target),
-        revParse(repo, "HEAD"),
-        revParse(repo, "refs/remotes/origin/feature/selected"),
-        readFile(path.join(other, "untracked"), "utf8"),
-        collectWorktrees(repo, true),
-      ]);
-    expect(removed).toBeNull();
-    expect(mainHead).toBe(head);
-    expect(originHead).toBe(head);
-    expect(otherData).toBe("keep");
-    expect(remaining.map((entry) => entry.branch)).toEqual([
-      "main",
-      "other",
-      "stale",
-    ]);
   });
 
   it.each([

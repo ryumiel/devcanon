@@ -1575,11 +1575,6 @@ describe("pr-review lease command validation", () => {
       expect(pathResult.exitCode).toBe(0);
       const leaseFile = pathResult.stdout.trim();
       process.env.LEASE_FILE = leaseFile;
-      await writeLeaseCommandState({
-        state: "created",
-        updatedAt: "2026-06-11T00:00:00Z",
-      });
-
       await writeResultArtifact(
         worktree,
         physicalWorktree,
@@ -1588,11 +1583,16 @@ describe("pr-review lease command validation", () => {
         "preview-current",
       );
       process.env.RESULT_FILE = resultFile;
-      await writeLeaseCommandState({
-        state: "reviewed",
-        updatedAt: "2026-06-11T00:01:00Z",
-      });
-      const firstDigest = await sha256File(path.join(worktree, resultFile));
+      const resultPath = path.join(worktree, resultFile);
+      const firstDigest = await sha256File(resultPath);
+      const reviewed = reviewedCommandLease(
+        leaseFile,
+        physicalWorktree,
+        identityFromLeaseFile(leaseFile, physicalWorktree).worktreeDigest,
+        resultFile,
+        firstDigest,
+      );
+      await writeFile(path.join(primary, leaseFile), JSON.stringify(reviewed));
 
       process.env.PRESENTED_AT = "2026-06-11T00:02:00Z";
       process.env.PRESENTATION_STATUS = "preview-current";
@@ -1610,14 +1610,10 @@ describe("pr-review lease command validation", () => {
         firstGate.updated_at,
       );
 
-      await writeResultArtifact(
-        worktree,
-        physicalWorktree,
-        resultFile,
-        reviewHead,
-        "edited",
-      );
-      const secondDigest = await sha256File(path.join(worktree, resultFile));
+      const result = JSON.parse(await readFile(resultPath, "utf8"));
+      result.presentation.status = "edited";
+      await writeFile(resultPath, `${JSON.stringify(result, null, 2)}\n`);
+      const secondDigest = await sha256File(resultPath);
       expect(secondDigest).not.toBe(firstDigest);
       process.env.PRESENTED_AT = "2026-06-11T00:03:00Z";
       process.env.PRESENTATION_STATUS = "edited";

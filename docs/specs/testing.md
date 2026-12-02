@@ -238,6 +238,18 @@ behavior could regress while the structural or public tokens remain present,
 add executable coverage at the owning runtime or public wrapper instead of
 expanding source-text assertions.
 
+For cleanup, retain real Git integration coverage when an assertion depends on
+index bytes, reflogs, registered worktrees, or checkout-private submodule data.
+Build the references and objects the operation actually reads. A local custody
+check only needs a remote transport fixture when fetch or push is part of the
+contract. Run physical Git custody cases in an integration project on the
+platforms they support. Keep policy permutations at the component boundary.
+
+For retained artifacts, vary the field or file under test and keep the rest of
+the input valid. Check that rejected inputs preserve user-owned bytes. When
+testing a presentation edit, reuse the original evidence files so the test can
+attribute a new digest to the edited result.
+
 Each new regression test names the concrete failure, normative owner, primary
 test layer, and the gap in existing coverage. Use the smallest owner-derived
 assertion that would fail for that regression; improve the owner or choose a
