@@ -21,6 +21,7 @@ import {
 } from "vitest";
 import { PrReviewCommandHarness } from "../__test-helpers__/pr-review-command-harness.js";
 import {
+  completeIndexEntryState,
   runSourceImmutabilityCommand as runSourceImmutabilityRuntimeCommand,
   validateFreshHandoff,
 } from "./source-immutability.js";
@@ -260,7 +261,7 @@ describe("source-immutability runtime", () => {
     "detects the $name index-entry flag without file-byte changes",
     async ({ args }) => {
       const cwd = await fixture();
-      const baseline = await capture(cwd);
+      const beforeIndex = await completeIndexEntryState(cwd);
       const beforeContent = await readFile(path.join(cwd, "tracked.txt"));
       const beforeHead = (await git(cwd, "rev-parse", "HEAD")).trim();
 
@@ -270,7 +271,7 @@ describe("source-immutability runtime", () => {
         beforeContent,
       );
       expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(beforeHead);
-      await expectChanged(cwd, baseline);
+      expect(await completeIndexEntryState(cwd)).not.toEqual(beforeIndex);
     },
   );
 
