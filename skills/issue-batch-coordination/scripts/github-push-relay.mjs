@@ -77,6 +77,14 @@ function verdict(body) {
   ];
 }
 
+export function registeredLocalOwner(item, coordinator) {
+  return (
+    item.owner_host_id === "local" &&
+    matches(uuid, item.owner_thread_id) &&
+    item.owner_thread_id !== coordinator
+  );
+}
+
 export class Relay {
   constructor({ config, database, ledger, secret, gitHub, send }) {
     this.config = validateConfig(config);
@@ -201,9 +209,7 @@ export class Relay {
       ).length !== 1 ||
       (linked.size === 1 && !linked.has(issue)) ||
       item.source_state !== "OPEN" ||
-      item.owner_host_id !== "local" ||
-      !matches(uuid, item.owner_thread_id) ||
-      item.owner_thread_id === this.config.coordinator_thread ||
+      !registeredLocalOwner(item, this.config.coordinator_thread) ||
       item.branch_name !== pull.headRefName ||
       (item.pr_identifier != null && item.pr_identifier !== expectedPr) ||
       (!lifecycle && !waits.has(item.wait_reason))

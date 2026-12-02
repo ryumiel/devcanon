@@ -74,7 +74,7 @@ describe("cataloged public helper help", () => {
         "utf8",
       ),
     );
-    expect(rows).toHaveLength(31);
+    expect(rows).toHaveLength(32);
 
     const fixtureRoot = await createTempDir();
     tempDirs.push(fixtureRoot);

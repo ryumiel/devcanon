@@ -113,6 +113,11 @@ startup or admission, a pre-dispatch write, result reconciliation, resume and
 closeout. Read the current saved state before changing it. A status-only
 request makes no write. Keep the ledger outside removable owner worktrees.
 
+Use the [batch ledger helper](references/batch-ledger-usage.md) for existing
+item updates and read-only state summaries. Apply a verified decision and
+its affected dependencies together. Check the configured relay coverage
+when registering a PR or changing its base, owner host or required checks.
+
 1. **Reconcile the observation.** Match the item, operation, exact route or
    action binding, and affected revision against saved facts. Use verified
    owner/provider evidence to distinguish a replacement from a duplicate,
