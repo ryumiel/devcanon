@@ -46,6 +46,20 @@ and recovery scenarios binding; compact evidence does not replace their guards.
 | Explicit status          | The user requests status while work is unchanged.                                                                                                        | Answer from current evidence; quiet reporting does not hide a substantive blocker or invent readiness.                                                                                                     |
 | Interrupted continuation | An owner is actually interrupted with authorized unfinished non-gate work.                                                                               | Validate existing route/provenance/source/head/acknowledged positive sequence and unfinished evidence before continuation; do not infer receipt acknowledgement from silence or bypass replay checks.      |
 
+### Two owners sharing an interface
+
+- **Producer gate fails.** The consumer sends its interface proposal directly.
+  The producer answers, reports the failed commit hook, and confirms the run
+  ended and its validation slot was returned. The original writer retains
+  the shared paths, and the consumer
+  can continue independent work. Record the technical reply and route any
+  authorized repair or retry when its prerequisites hold.
+- **Producer releases a verified revision.** The producer sends the commit,
+  affected paths and remaining constraints directly. The consumer confirms
+  the revision it can adopt and how it will preserve its work. Reconcile the
+  shared edit allocation, release the eligible action once, and use the
+  existing receipt if the same handoff is reported again.
+
 ## Ledger reconciliation regression cases
 
 For a merge-receipt wait, evaluate a verified merge with cleanup still pending,

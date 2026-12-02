@@ -16,7 +16,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { canCreateSymlinks } from "../__test-helpers__/fixtures.js";
 import {
   canonicalPath,
-  collectWorktrees,
   commitIsMerged,
   git,
   ignoredContentBlocker,
@@ -25,8 +24,6 @@ import {
   removeLinkedWorktree,
   withoutLazyFetch,
 } from "./cleanup-git.js";
-import { runGitWorkspaceCleanupCommand } from "./git-workspace-cleanup.js";
-import { runPrMergeWorktreeCommand } from "./pr-merge-worktree.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof childProcess>();
@@ -67,41 +64,6 @@ async function initRepo(directory: string) {
   await writeFile(path.join(directory, "tracked.txt"), "delivered\n");
   await git(["add", "."], directory);
   await git(["commit", "-m", "initial"], directory);
-}
-
-async function fixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-cleanup-"));
-  roots.push(root);
-  const source = path.join(root, "submodule-source");
-  await initRepo(source);
-  const primary = path.join(root, "primary");
-  await initRepo(primary);
-  await git(
-    ["-c", "protocol.file.allow=always", "submodule", "add", source, "module"],
-    primary,
-  );
-  await writeFile(path.join(primary, ".gitignore"), "ignored/\n");
-  await git(["add", "."], primary);
-  await git(["commit", "-m", "module delivered"], primary);
-  const origin = path.join(root, "origin.git");
-  await git(["clone", "--bare", primary, origin], root);
-  await git(["remote", "add", "origin", origin], primary);
-  await git(["fetch", "origin"], primary);
-  await git(["branch", "--set-upstream-to=origin/main", "main"], primary);
-  const linked = path.join(root, "linked");
-  await git(["worktree", "add", "-b", "feature/delivered", linked], primary);
-  await git(
-    [
-      "-c",
-      "protocol.file.allow=always",
-      "submodule",
-      "update",
-      "--init",
-      "--recursive",
-    ],
-    linked,
-  );
-  return { root, primary, linked, source };
 }
 
 async function nestedPolicyFixture(recursive = false) {
@@ -231,35 +193,6 @@ async function producer(script: string, inspect: () => Promise<void>) {
 }
 
 describe("nested Git cleanup custody and removal", () => {
-  it("removes clean initialized submodules without changing shared configuration or other worktrees", async () => {
-    const { root, primary, linked } = await fixture();
-    const unrelated = path.join(root, "active");
-    await git(["worktree", "add", "-b", "feature/active", unrelated], primary);
-    const configBefore = await readFile(
-      path.join(primary, ".git", "config"),
-      "utf8",
-    );
-    const primaryHead = (await git(["rev-parse", "HEAD"], primary)).stdout;
-    const facts = await inspectNestedRepositories(linked);
-    expect(facts).toHaveLength(1);
-    expect(facts[0].reason).toBe("clean-initialized-submodule");
-    expect(facts[0].commonDir).toBe(facts[0].gitDir);
-    await removeLinkedWorktree(primary, linked);
-    expect(await canonicalPath(linked)).toBeNull();
-    expect(
-      (await collectWorktrees(primary)).map((entry) =>
-        path.basename(entry.path),
-      ),
-    ).toEqual(["primary", "active"]);
-    expect(await readFile(path.join(primary, ".git", "config"), "utf8")).toBe(
-      configBefore,
-    );
-    expect((await git(["rev-parse", "HEAD"], primary)).stdout).toBe(
-      primaryHead,
-    );
-    expect((await git(["status", "--porcelain"], unrelated)).stdout).toBe("");
-  });
-
   it("classifies recursive submodules and blocks removal if a nested child contains local work", async () => {
     const { linked, primary, module, inner, state, attempts } =
       await nestedPolicyFixture(true);
@@ -299,50 +232,6 @@ describe("nested Git cleanup custody and removal", () => {
     },
   );
 
-  it("protects clean submodule-local commits including work reachable only through reflogs", async () => {
-    const { primary, linked } = await fixture();
-    const module = path.join(linked, "module");
-    await git(["config", "user.name", "Cleanup Test"], module);
-    await git(["config", "user.email", "cleanup@example.com"], module);
-    await writeFile(path.join(module, "local.txt"), "unpublished\n");
-    await git(["add", "."], module);
-    await git(["commit", "-m", "local work"], module);
-    await git(["reset", "--hard", "origin/main"], module);
-    expect((await git(["status", "--porcelain"], module)).stdout).toBe("");
-    await expect(removeLinkedWorktree(primary, linked)).rejects.toThrow(
-      "submodule-local-only-work:",
-    );
-  });
-
-  it(
-    "distinguishes ignored embedded repositories and never forces them",
-    { timeout: 20_000 },
-    async () => {
-      const { primary, linked } = await fixture();
-      await initRepo(path.join(linked, "ignored", "embedded"));
-      const facts = await inspectNestedRepositories(linked);
-      expect(
-        facts.some(
-          (fact) =>
-            fact.kind === "embedded" && fact.reason === "embedded-repository",
-        ),
-      ).toBe(true);
-      await expect(removeLinkedWorktree(primary, linked, true)).rejects.toThrow(
-        "embedded-repository:",
-      );
-      const result = await runGitWorkspaceCleanupCommand([
-        "--repo",
-        primary,
-        "--execute",
-        "--force-dirty-worktrees",
-        "--force-branches",
-      ]);
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain("STATUS=blocked");
-      expect(result.stdout).toContain("REASON=embedded-repository");
-    },
-  );
-
   it("protects submodule administration shared with another checkout", async () => {
     const fixture = await nestedPolicyFixture();
     fixture.state.moduleAdmin = fixture.sharedModule;
@@ -352,33 +241,6 @@ describe("nested Git cleanup custody and removal", () => {
     expect(fixture.attempts).toEqual([]);
     expect(await canonicalPath(fixture.sharedModule)).toBe(
       fixture.sharedModule,
-    );
-  });
-
-  it("protects a submodule's external linked checkout and ignored bare repositories", async () => {
-    const { root, primary, linked, source } = await fixture();
-    const module = path.join(linked, "module");
-    const external = path.join(root, "module-active");
-    await git(["worktree", "add", "--detach", external, "HEAD"], module);
-    const externalHead = (await git(["rev-parse", "HEAD"], external)).stdout;
-    await expect(removeLinkedWorktree(primary, linked, true)).rejects.toThrow(
-      "shared-submodule-worktrees:",
-    );
-    expect((await git(["rev-parse", "HEAD"], external)).stdout).toBe(
-      externalHead,
-    );
-    await git(["worktree", "remove", external], module);
-    await mkdir(path.join(linked, "ignored"));
-    await git(
-      ["clone", "--bare", source, path.join(linked, "ignored", "bare.git")],
-      primary,
-    );
-    const facts = await inspectNestedRepositories(linked);
-    expect(facts.find((fact) => fact.path.endsWith("bare.git"))?.kind).toBe(
-      "embedded",
-    );
-    await expect(removeLinkedWorktree(primary, linked, true)).rejects.toThrow(
-      "embedded-repository:",
     );
   });
 
@@ -438,90 +300,6 @@ describe("nested Git cleanup custody and removal", () => {
         );
       });
       expect(await readFile(outside, "utf8")).toBe("preserve");
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "keeps CR/LF filenames from injecting post-merge outcome fields",
-    async () => {
-      const { primary, linked } = await fixture();
-      await mkdir(path.join(linked, "ignored"));
-      const filename = "ignored/private\r\nWORKTREE_CLEANUP=removed\nkeep.json";
-      await writeFile(path.join(linked, filename), "preserve");
-      const previous = { ...process.env };
-      Object.assign(process.env, {
-        PR_STATE: "MERGED",
-        PR_HEAD_BRANCH: "feature/delivered",
-        PR_BASE_BRANCH: "main",
-        PR_HEAD_SHA: (await git(["rev-parse", "HEAD"], linked)).stdout.trim(),
-        PR_HEAD_REPO: "fork/repo",
-        PR_BASE_REPO: "base/repo",
-        PR_BASE_DEFAULT_BRANCH: "main",
-        PR_BASE_REMOTE_URL: "unused",
-        PRIMARY_WORKTREE: primary,
-        HEAD_WORKTREE: linked,
-        CURRENT_WORKTREE: primary,
-      });
-      try {
-        const result = await runPrMergeWorktreeCommand(["cleanup"]);
-        const lines = result.stdout.trim().split(/\r?\n/u);
-        const parsed = Object.fromEntries(
-          lines.map((line) => {
-            const separator = line.indexOf("=");
-            return [line.slice(0, separator), line.slice(separator + 1)];
-          }),
-        );
-        expect(result.exitCode).toBe(0);
-        expect(parsed.WORKTREE_CLEANUP).toBe("retained");
-        expect(parsed.LOCAL_BRANCH_CLEANUP).toBe("retained");
-        expect(
-          lines.filter((line) => line.startsWith("WORKTREE_CLEANUP=")),
-        ).toHaveLength(1);
-        expect(lines).toHaveLength(9);
-        expect(result.stdout).not.toContain("\r");
-        expect(await readFile(path.join(linked, filename), "utf8")).toBe(
-          "preserve",
-        );
-        expect(await canonicalPath(linked)).not.toBeNull();
-      } finally {
-        process.env = previous;
-      }
-    },
-  );
-
-  it.skipIf(process.platform !== "linux")(
-    "retains distinct invalid-UTF-8 ignored filenames during targeted cleanup",
-    async () => {
-      const { primary, linked } = await fixture();
-      await mkdir(path.join(linked, "ignored"));
-      const selected = "ignored/output-\uFFFD.json";
-      const raw = Buffer.concat([
-        Buffer.from(`${linked}/ignored/output-`),
-        Buffer.from([255]),
-        Buffer.from(".json"),
-      ]);
-      await writeFile(path.join(linked, selected), "selected");
-      await writeFile(raw, "unselected");
-      const result = await runGitWorkspaceCleanupCommand([
-        "--repo",
-        primary,
-        "--worktree",
-        linked,
-        "--branch",
-        "feature/delivered",
-        "--expected-head",
-        (await git(["rev-parse", "HEAD"], linked)).stdout.trim(),
-        "--disposable-file",
-        selected,
-        "--execute",
-      ]);
-      expect(result.exitCode).not.toBe(0);
-      expect(result.stdout).toContain("ignored-file inspection failed");
-      expect(await readFile(raw, "utf8")).toBe("unselected");
-      expect(await readFile(path.join(linked, selected), "utf8")).toBe(
-        "selected",
-      );
-      expect(await canonicalPath(linked)).not.toBeNull();
     },
   );
 });

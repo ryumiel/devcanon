@@ -52,14 +52,16 @@ describe("managed worktree diagnostic filesystem ordering", () => {
       maxRetries: 3,
       retryDelay: 100,
     });
-    await mkdir(path.join(tempDir, "linked-root", "symlinked"), {
-      recursive: true,
-    });
-    await symlink(
-      path.join(tempDir, "linked-root"),
-      path.join(tempDir, ".worktrees"),
-      "dir",
+    const linkedRoot = path.join(tempDir, "linked-root");
+    await mkdir(path.join(linkedRoot, "symlinked"), { recursive: true });
+    const targetOnlyDrift = path.join(linkedRoot, "target-only");
+    await mkdir(targetOnlyDrift, { recursive: true });
+    await writeFile(
+      path.join(targetOnlyDrift, ".git"),
+      "gitdir: ../../.git/worktrees/target-only\n",
+      "utf-8",
     );
+    await symlink(linkedRoot, path.join(tempDir, ".worktrees"), "dir");
     realpathCalls.length = 0;
 
     const result = await diagnoseManagedWorktrees(tempDir);
@@ -69,11 +71,15 @@ describe("managed worktree diagnostic filesystem ordering", () => {
       ".worktrees is a symlink; inspect it manually before cleanup.",
     ]);
     const managedRoot = path.join(tempDir, ".worktrees");
-    const managedRootPrefix = `${managedRoot}${path.sep}`;
     expect(
-      realpathCalls.filter(
-        (call) => call === managedRoot || call.startsWith(managedRootPrefix),
-      ),
+      realpathCalls.filter((call) => {
+        const relative = path.relative(managedRoot, call);
+        return (
+          relative !== ".." &&
+          !relative.startsWith(`..${path.sep}`) &&
+          !path.isAbsolute(relative)
+        );
+      }),
     ).toEqual([]);
   });
 });

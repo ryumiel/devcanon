@@ -99,6 +99,25 @@ are excluded. Handle mixed item waits independently. Normalize missing/unknown
 reasons only on an authorized resume from supported facts; never infer a stall
 from idleness. Only this coordinator writes the ledger.
 
+## Handoffs between existing owners
+
+Connect the registered producer and consumer at their verified host and chat
+addresses when direct messaging is authorized. They can discuss interface
+questions while a shared edit or validation slot is occupied. The producer
+sends the available artifact reference, affected paths, verification and
+remaining constraints directly to the consumer. For shared code, identify the
+commit and base when available. The consumer reports which revision and paths
+it can adopt, any overlap with its own work, and what still blocks adoption.
+
+Report changes to readiness, allocation or required intervention to the
+coordinator. Use the recipient’s reply as evidence of what it accepted.
+Coordination owns the ledger, shared edit order, validation slots and scope
+conflicts. If a currently eligible, authorized action can satisfy a prerequisite, route
+it to its owner in the same turn. Reconcile the producer’s release and the
+consumer’s readiness before granting the affected resource. If direct delivery
+is unavailable, use the established authorized reporting path and identify
+the missing receipt or decision.
+
 ## Ledger write procedure
 
 Keep the ledger as the single current view: provider identity, accepted scope

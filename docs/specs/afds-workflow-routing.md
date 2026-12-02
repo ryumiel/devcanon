@@ -329,6 +329,14 @@ destructive cleanup, and scope expansion retain separate applicable decisions,
 including still-current prior authority; routine orchestration grants none of
 them. Source-status effects and archival retain their existing owner gates.
 
+When two registered owners share an interface, they exchange technical questions
+and handoff evidence directly under recipient-specific messaging authority.
+The receiving owner identifies the artifact it accepted and any remaining
+constraint. Coordination owns changes to dependency readiness, shared editing
+and validation capacity, and the ledger. It reconciles each resource separately
+and routes the next eligible action under the existing authority. Message
+delivery establishes receipt only to the extent supported by host evidence.
+
 On authorized admission or verified prerequisite change, coordination reassesses
 both the affected issue's prerequisites and existing consumers of its output,
 identifying the gate affected by each required output. It admits equivalent

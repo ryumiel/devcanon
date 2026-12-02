@@ -20,6 +20,10 @@ const renderInstallIntegrationIncludes = [
   "src/validate/*.integration.test.ts",
 ];
 const windowsHelperIntegrationIncludes = [
+  // Cleanup custody relies on physical Git registrations and nested repositories.
+  "src/runtime/cleanup-git.integration.test.ts",
+  "src/runtime/targeted-workspace-cleanup.integration.test.ts",
+  "src/runtime/source-immutability-git.integration.test.ts",
   // Runtime helpers normalize Windows paths and exercise shell-backed adapters.
   "src/skill-scripts/devcanon-runtime-*.integration.test.ts",
   // Issue worktree setup validates Windows worktree path and shell behavior.

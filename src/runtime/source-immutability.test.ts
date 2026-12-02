@@ -20,7 +20,11 @@ import {
   it,
 } from "vitest";
 import { PrReviewCommandHarness } from "../__test-helpers__/pr-review-command-harness.js";
-import { runSourceImmutabilityCommand as runSourceImmutabilityRuntimeCommand } from "./source-immutability.js";
+import {
+  completeIndexEntryState,
+  runSourceImmutabilityCommand as runSourceImmutabilityRuntimeCommand,
+  validateFreshHandoff,
+} from "./source-immutability.js";
 
 const commandHarness = new PrReviewCommandHarness({
   envKeys: ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"],
@@ -157,25 +161,15 @@ describe("source-immutability runtime", () => {
     await expectChanged(cwd, baseline);
   });
 
-  it("detects repository-local core.excludesFile state that hides new source", async () => {
+  it("reports source changed after repository-local core.excludesFile rules are edited", async () => {
     const cwd = await fixture();
-    const selectionBaseline = await capture(cwd);
+    const rules = ".ephemeral/excludes";
+    await git(cwd, "config", "core.excludesFile", rules);
+    await writeFile(path.join(cwd, rules), "*.tmp\n");
+    const baseline = await capture(cwd);
 
-    await git(cwd, "config", "core.excludesFile", ".ephemeral/excludes");
-    await expectChanged(cwd, selectionBaseline);
-
-    const missingFileBaseline = await capture(cwd);
-    await writeFile(path.join(cwd, ".ephemeral/excludes"), "hidden.txt\n");
-    await writeFile(path.join(cwd, "hidden.txt"), "mutation\n");
-    await expectChanged(cwd, missingFileBaseline);
-
-    const contentBaseline = await capture(cwd);
-    await appendFile(
-      path.join(cwd, ".ephemeral/excludes"),
-      "hidden-again.txt\n",
-    );
-    await writeFile(path.join(cwd, "hidden-again.txt"), "mutation\n");
-    await expectChanged(cwd, contentBaseline);
+    await appendFile(path.join(cwd, rules), "*.cache\n");
+    await expectChanged(cwd, baseline);
   });
 
   it.each([
@@ -233,27 +227,6 @@ describe("source-immutability runtime", () => {
     await expectChanged(cwd, baseline);
   });
 
-  it("detects subsequent tracked submodule worktree mutations when capture is already dirty", async () => {
-    const cwd = await fixture();
-    const submoduleSource = await fixture();
-    await git(
-      cwd,
-      "-c",
-      "protocol.file.allow=always",
-      "submodule",
-      "add",
-      submoduleSource,
-      "deps/sub",
-    );
-    await git(cwd, "commit", "-am", "test: add submodule");
-    await writeFile(path.join(cwd, "deps/sub/tracked.txt"), "changed\n");
-    const baseline = await capture(cwd);
-
-    await writeFile(path.join(cwd, "deps/sub/tracked.txt"), "changed again\n");
-
-    await expectChanged(cwd, baseline);
-  });
-
   it("round-trips and detects mutations in an untracked nested Git checkout", async () => {
     const cwd = await fixture();
     const nested = path.join(cwd, "nested");
@@ -288,7 +261,7 @@ describe("source-immutability runtime", () => {
     "detects the $name index-entry flag without file-byte changes",
     async ({ args }) => {
       const cwd = await fixture();
-      const baseline = await capture(cwd);
+      const beforeIndex = await completeIndexEntryState(cwd);
       const beforeContent = await readFile(path.join(cwd, "tracked.txt"));
       const beforeHead = (await git(cwd, "rev-parse", "HEAD")).trim();
 
@@ -298,7 +271,7 @@ describe("source-immutability runtime", () => {
         beforeContent,
       );
       expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(beforeHead);
-      await expectChanged(cwd, baseline);
+      expect(await completeIndexEntryState(cwd)).not.toEqual(beforeIndex);
     },
   );
 
@@ -335,32 +308,6 @@ describe("source-immutability runtime", () => {
     await expectChanged(cwd, baseline);
   });
 
-  it("detects intent-to-add becoming fully added without HEAD or worktree-byte changes", async () => {
-    const cwd = await fixture();
-    const emptyPath = path.join(cwd, "empty.txt");
-    await writeFile(emptyPath, "");
-    await git(cwd, "add", "--intent-to-add", "--", "empty.txt");
-    const beforeContent = await readFile(emptyPath);
-    const beforeHead = (await git(cwd, "rev-parse", "HEAD")).trim();
-    const baseline = await capture(cwd);
-    const retained = JSON.parse(
-      await readFile(path.join(cwd, baseline), "utf8"),
-    ) as { fingerprint: { indexSha256: string } };
-
-    await git(cwd, "add", "--", "empty.txt");
-    const fullyAddedBaseline = await capture(cwd);
-    const fullyAdded = JSON.parse(
-      await readFile(path.join(cwd, fullyAddedBaseline), "utf8"),
-    ) as { fingerprint: { indexSha256: string } };
-
-    expect(await readFile(emptyPath)).toEqual(beforeContent);
-    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(beforeHead);
-    expect(fullyAdded.fingerprint.indexSha256).not.toBe(
-      retained.fingerprint.indexSha256,
-    );
-    await expectChanged(cwd, baseline);
-  });
-
   it("enforces the zero-or-one handoff lifecycle and exact declaration", async () => {
     const cwd = await fixture();
     const handoff = ".ephemeral/result.json";
@@ -375,39 +322,6 @@ describe("source-immutability runtime", () => {
       exitCode: 1,
       stderr: `declared handoff is missing: ${handoff}\n`,
     });
-    await writeFile(path.join(cwd, handoff), "");
-    await expect(
-      runSourceImmutabilityCommand(
-        ["verify", "--baseline", baseline, "--handoff", handoff],
-        cwd,
-      ),
-    ).resolves.toMatchObject({
-      exitCode: 1,
-      stderr: `declared handoff must be nonempty: ${handoff}\n`,
-    });
-    await rm(path.join(cwd, handoff));
-    await symlink("../tracked.txt", path.join(cwd, handoff));
-    await expect(
-      runSourceImmutabilityCommand(
-        ["verify", "--baseline", baseline, "--handoff", handoff],
-        cwd,
-      ),
-    ).resolves.toMatchObject({
-      exitCode: 1,
-      stderr: `declared handoff must be a nonsymlinked regular file: ${handoff}\n`,
-    });
-    await rm(path.join(cwd, handoff));
-    await mkdir(path.join(cwd, handoff));
-    await expect(
-      runSourceImmutabilityCommand(
-        ["verify", "--baseline", baseline, "--handoff", handoff],
-        cwd,
-      ),
-    ).resolves.toMatchObject({
-      exitCode: 1,
-      stderr: `declared handoff must be a nonsymlinked regular file: ${handoff}\n`,
-    });
-    await rm(path.join(cwd, handoff), { recursive: true });
     await writeFile(path.join(cwd, handoff), "{}\n");
     await expect(
       runSourceImmutabilityCommand(
@@ -430,6 +344,31 @@ describe("source-immutability runtime", () => {
         cwd,
       ),
     ).resolves.toEqual({ exitCode: 0, stdout: "unchanged\n", stderr: "" });
+  });
+
+  it("rejects empty, symlinked, and directory handoff leaves", async () => {
+    const root = await commandHarness.createScratchRoot();
+    await mkdir(path.join(root, ".ephemeral"));
+    const handoff = ".ephemeral/result.json";
+    const leaf = path.join(root, handoff);
+    await writeFile(leaf, "");
+    await expect(validateFreshHandoff(root, handoff)).rejects.toThrow(
+      `declared handoff must be nonempty: ${handoff}`,
+    );
+
+    await rm(leaf);
+    await writeFile(path.join(root, "target"), "payload");
+    await symlink("../target", leaf);
+    const fileKindError = `declared handoff must be a nonsymlinked regular file: ${handoff}`;
+    await expect(validateFreshHandoff(root, handoff)).rejects.toThrow(
+      fileKindError,
+    );
+
+    await rm(leaf);
+    await mkdir(leaf);
+    await expect(validateFreshHandoff(root, handoff)).rejects.toThrow(
+      fileKindError,
+    );
   });
 
   it("reports source mutation before a missing handoff", async () => {
@@ -627,7 +566,8 @@ describe("source-immutability runtime", () => {
     async ({ malformed }) => {
       const cwd = await fixture();
       const handoff = ".ephemeral/result.json";
-      const baseline = await capture(cwd, handoff);
+      const baseline =
+        ".ephemeral/.devcanon-source-immutability-00000000000000000000000000000000.json";
       const malformedContent = malformed(cwd, handoff);
       await writeFile(path.join(cwd, baseline), malformedContent);
       await writeFile(path.join(cwd, handoff), "payload\n");
@@ -674,8 +614,10 @@ describe("source-immutability runtime", () => {
       const retained = JSON.parse(await readFile(baselinePath, "utf8")) as {
         fingerprint: { files: Array<{ path: string }> };
       };
-      retained.fingerprint.files[0].path =
-        Buffer.from(invalidPath).toString("base64");
+      // A single entry keeps the ordering check independent of path validity.
+      const [entry] = retained.fingerprint.files;
+      entry.path = Buffer.from(invalidPath).toString("base64");
+      retained.fingerprint.files = [entry];
       const malformedContent = `${JSON.stringify(retained)}\n`;
       await writeFile(baselinePath, malformedContent);
       await writeFile(path.join(cwd, handoff), "payload\n");

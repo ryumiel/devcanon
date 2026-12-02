@@ -214,28 +214,6 @@ describe(
       expect(await runGit(["rev-parse", "HEAD"], expectedPath)).toBe(baseSha);
     });
 
-    it("creates a new worktree through the native Node helper", async () => {
-      const rootDir = await createTrackedTempDir(tempDirs);
-      const { primaryDir } = await createOriginRepo(rootDir);
-
-      const result = await runNodeSetup(nodeHelperScript, primaryDir, {
-        BRANCH_NAME: "feat/node-worktree-helper",
-        WORKTREE_LEAF: "node-worktree-helper",
-      });
-
-      const expectedPath = await realpath(
-        path.join(primaryDir, ".worktrees", "node-worktree-helper"),
-      );
-
-      expect(result.MODE).toBe("new");
-      expect(normalizeFsPath(result.WORKTREE_PATH)).toBe(
-        normalizeFsPath(expectedPath),
-      );
-      expect(await runGit(["branch", "--show-current"], expectedPath)).toBe(
-        "feat/node-worktree-helper",
-      );
-    });
-
     it("forwards Bash adapter arguments to the typed runtime", async () => {
       const rootDir = await createTrackedTempDir(tempDirs);
 

@@ -87,10 +87,29 @@ pnpm run setup:cli
 devcanon sync
 ```
 
+After syncing, you can run this read-only check from the same stable checkout
+to compare its generated outputs with the installed managed outputs:
+
+```sh
+devcanon diff --check
+```
+
+Exit status `0` means the comparison succeeded and found no drift. Status `4`
+means it detected drift. Statuses `1`–`3` indicate errors. See the
+[`diff` command specification](docs/specs/cli-commands.md#diff) for details.
+
 ### Selecting the checkout config from another directory
 
 To run the registered CLI from another directory with the stable checkout's
 config, pass its absolute config path before the subcommand.
+
+```sh
+devcanon --config "/absolute/path/to/devcanon/devcanon.config.yaml" config path
+```
+
+The command prints the absolute path to the selected config file. Check that
+it matches the `devcanon.config.yaml` in your intended stable checkout before
+running sync with the same path.
 
 ```sh
 devcanon --config "/absolute/path/to/devcanon/devcanon.config.yaml" sync
