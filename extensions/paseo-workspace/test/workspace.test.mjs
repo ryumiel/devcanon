@@ -101,3 +101,28 @@ test("only a fresh exact host and agent match is verified", async () => {
     "unverified",
   );
 });
+
+test("ledger-only navigation checks the request after resolving its session", async () => {
+  const origin = { serverId: "host", agentId: "coordinator" };
+  let pending = true;
+  const { promise, resolve } = Promise.withResolvers();
+  const reads = [];
+  const verified = verifyDestination(
+    origin,
+    origin.serverId,
+    true,
+    async () => {
+      reads.push("session");
+      await promise;
+      return { address: origin, agent: { id: origin.agentId } };
+    },
+    async () => {
+      reads.push("ledger");
+      return pending;
+    },
+  );
+  pending = false;
+  resolve();
+  assert.equal(await verified, "unverified");
+  assert.deepEqual(reads, ["session", "ledger"]);
+});

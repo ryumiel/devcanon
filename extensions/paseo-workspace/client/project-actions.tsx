@@ -83,7 +83,9 @@ export function Conversation({
     locked.current = true;
     setChecking(true);
     try {
-      const allowed = !eligible || (await eligible());
+      // For a native request, verify its pending state after the ledger.
+      const allowed =
+        !(questions?.length || permission) || !eligible || (await eligible());
       if (signal.aborted) return;
       const verified =
         allowed &&
@@ -102,8 +104,13 @@ export function Conversation({
                 online,
                 permission,
               )
-            : (await verifyDestination(binding, host.id, online, readAgent)) ===
-              "verified");
+            : (await verifyDestination(
+                binding,
+                host.id,
+                online,
+                readAgent,
+                eligible,
+              )) === "verified");
       if (!verified || (expiresAt !== undefined && expiresAt <= Date.now())) {
         if (!signal.aborted) {
           setError(true);
