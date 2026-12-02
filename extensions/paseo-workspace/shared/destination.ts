@@ -21,17 +21,20 @@ export async function verifyDestination(
   selectedHostId: string,
   online: boolean,
   read: AgentReader,
+  stillEligible?: () => Promise<boolean>,
 ): Promise<"verified" | "wrong-host" | "offline" | "unverified"> {
   if (binding.serverId !== selectedHostId) return "wrong-host";
   if (!online) return "offline";
 
   try {
     const observed = await read(binding);
-    if (observed && matchesDestination(binding, observed)) {
-      return "verified";
-    }
+    if (!observed || !matchesDestination(binding, observed))
+      return "unverified";
+    // The requesting ledger record may change while the SDK resolves the session.
+    return !stillEligible || (await stillEligible())
+      ? "verified"
+      : "unverified";
   } catch {
-    // Connection and agent lookup failures leave the destination unverified.
+    return "unverified";
   }
-  return "unverified";
 }

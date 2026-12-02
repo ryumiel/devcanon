@@ -104,8 +104,32 @@ while the item waits for `user_confirmation` and has not been recorded closed.
 Removing the record, changing its status to `resolved`, or changing the wait
 retires its action on a fresh read. Missing origin or requester information
 leaves the wait visible for investigation. The answer belongs in the verified
-originating Paseo conversation. Permission requests come from Paseo's agent
-snapshot and have their own lifecycle.
+originating Paseo conversation.
+
+If the controller knows the exact native Paseo question it recorded, it
+can include `native_question` inside `decision_request`. Use the two IDs
+from the requesting session's SDK snapshot:
+
+```json
+{
+  "native_question": { "request_id": "native-envelope-id", "question_id": "0" }
+}
+```
+
+Here `request_id` is the pending envelope's ID and `question_id` identifies
+one entry in its `input.questions` array. A single envelope can contain
+several questions. The ledger's own `decision_request.id` identifies its
+record for refresh and retirement. Leave the optional reference out when
+either native ID is unknown. The overview can show both sources under their
+shared conversation without claiming their questions are identical.
+When a linked native question clears, its ledger record can still be read,
+but the response button for that question disappears. An unlinked ledger
+decision follows the ledger's own withdrawal and expiry rules. An observed
+reference keeps the native prompt from being attributed to a different
+issue while the ledger reloads or is unavailable. A valid reference still
+present in an expired or retired record provides the same scope history.
+The native session remains accessible from the project overview while its
+independent binding and current prompt can be verified.
 
 ### Retire a question and record a handoff
 

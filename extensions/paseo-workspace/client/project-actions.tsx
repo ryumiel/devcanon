@@ -11,7 +11,12 @@ import { verifyDestination } from "../shared/destination.ts";
 import type { Binding } from "../shared/settings.ts";
 import { Action, Copy } from "./overview-ui.tsx";
 import { useData } from "./project-source.ts";
-import { readAgent, verifyPendingPermission } from "./read-agent.ts";
+import type { QuestionObservation } from "../shared/session-observation.ts";
+import {
+  readAgent,
+  verifyPendingPermission,
+  verifyPendingQuestions,
+} from "./read-agent.ts";
 export type Detail = "issue" | "evidence" | "focused";
 export type RouteActions = {
   navigation: PluginScreenProps["navigation"];
@@ -32,6 +37,9 @@ export function Conversation({
   id,
   primary = false,
   permission,
+  questions,
+  referencedQuestions,
+  expiresAt,
   eligible,
 }: {
   binding?: Binding;
@@ -40,6 +48,9 @@ export function Conversation({
   id: string;
   primary?: boolean;
   permission?: string;
+  questions?: readonly QuestionObservation[];
+  referencedQuestions?: readonly QuestionObservation[];
+  expiresAt?: number;
   eligible?: () => Promise<boolean>;
 }) {
   const { lookup, online, host, refresh } = useData();
@@ -56,7 +67,15 @@ export function Conversation({
     setError(false);
     setChecking(false);
     return () => controller.abort();
-  }, [binding?.serverId, binding?.agentId, online, refresh, permission, id]);
+  }, [
+    binding?.serverId,
+    binding?.agentId,
+    online,
+    refresh,
+    permission,
+    state,
+    id,
+  ]);
   async function open() {
     const signal = lifetime.current?.signal;
     if (!binding || !navigation || !signal || signal.aborted || locked.current)
@@ -64,12 +83,35 @@ export function Conversation({
     locked.current = true;
     setChecking(true);
     try {
-      const verified = permission
-        ? await verifyPendingPermission(binding, host.id, online, permission)
-        : (await verifyDestination(binding, host.id, online, readAgent)) ===
-          "verified";
+      // For a native request, verify its pending state after the ledger.
+      const allowed =
+        !(questions?.length || permission) || !eligible || (await eligible());
       if (signal.aborted) return;
-      if (!verified || (eligible && !(await eligible()))) {
+      const verified =
+        allowed &&
+        (questions?.length
+          ? await verifyPendingQuestions(
+              binding,
+              host.id,
+              online,
+              questions,
+              referencedQuestions,
+            )
+          : permission
+            ? await verifyPendingPermission(
+                binding,
+                host.id,
+                online,
+                permission,
+              )
+            : (await verifyDestination(
+                binding,
+                host.id,
+                online,
+                readAgent,
+                eligible,
+              )) === "verified");
+      if (!verified || (expiresAt !== undefined && expiresAt <= Date.now())) {
         if (!signal.aborted) {
           setError(true);
           reload();

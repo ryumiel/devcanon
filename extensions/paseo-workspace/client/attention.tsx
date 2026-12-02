@@ -1,10 +1,12 @@
-import { useRpc } from "@getpaseo/plugin/client";
 import { View } from "react-native";
 
-import { projectLedger, type LedgerItem } from "../shared/ledger.ts";
+import { type LedgerItem } from "../shared/ledger.ts";
 import { Action, Copy, dateLabel, Panel, Title } from "./overview-ui.tsx";
 import { Conversation, useRoutes } from "./project-actions.tsx";
-import { sameBinding, useData } from "./project-source.ts";
+import { useData } from "./project-source.ts";
+
+import { QuestionCard } from "./question-card.tsx";
+import { questionGroup } from "./question-group.ts";
 
 export function waitLabel(item?: LedgerItem): string | undefined {
   if (!item) return;
@@ -17,9 +19,8 @@ export function waitLabel(item?: LedgerItem): string | undefined {
 }
 
 export function Attention({ issueNumber }: { issueNumber?: number }) {
-  const { project, online, ledger, sessions, lookup } = useData();
+  const { project, projects, online, ledger, sessions, lookup } = useData();
   const { visit } = useRoutes();
-  const readLedger = useRpc(projectLedger);
   const issues = project.issues.filter(
     (i) => issueNumber === undefined || i.number === issueNumber,
   );
@@ -55,67 +56,46 @@ export function Attention({ issueNumber }: { issueNumber?: number }) {
       </Panel>,
     );
   }
-  for (const issue of issues) {
-    const item = ledger.last?.items.find((i) => i.number === issue.number);
-    const request = item?.decision;
-    const current =
-      online &&
-      ledger.status === "ready" &&
-      item?.state !== "CLOSED" &&
-      item?.wait === "user_confirmation";
-    if (current && request && Date.parse(request.expiresAt) > Date.now()) {
-      const origin = sameBinding(request.session, project.coordinator)
-        ? "coordinator"
-        : sameBinding(request.session, issue.owner)
-          ? "owner"
-          : "session";
-      cards.push(
-        <Panel accent key={"ask" + issue.number}>
-          <Copy small strong>
-            Decision requested · #{issue.number}
-          </Copy>
-          <Title>{request.question}</Title>
-          <Copy>Requested by {request.requestedBy}</Copy>
-          {item.detail && <Copy>{item.detail}</Copy>}
-          <Copy small>
-            Coordination ledger · {dateLabel(request.observedAt)}
-          </Copy>
-          <Conversation
-            primary
-            role="Requesting session"
-            label={`Open requesting ${origin}`}
-            id={"ask-" + issue.number}
-            binding={request.session}
-            eligible={async () => {
-              const fresh = await readLedger({
-                repository: project.repository,
-              });
-              const row = fresh.items.find((i) => i.number === issue.number);
-              const next = row?.decision;
-              return (
-                fresh.status === "ready" &&
-                row?.state !== "CLOSED" &&
-                row?.wait === "user_confirmation" &&
-                !!next &&
-                next.id === request.id &&
-                next.question === request.question &&
-                next.requestedBy === request.requestedBy &&
-                next.observedAt === request.observedAt &&
-                next.expiresAt === request.expiresAt &&
-                Date.parse(next.expiresAt) > Date.now() &&
-                sameBinding(request.session, next.session)
-              );
-            }}
-          />
-        </Panel>,
-      );
-    }
-  }
   let unread = 0;
   for (const session of sessions) {
     if (issueNumber !== undefined && !session.issues.includes(issueNumber))
       continue;
-    const { state, last, resolved } = lookup(session.binding);
+    const observation = lookup(session.binding);
+    const { state, last, resolved } = observation;
+    const group = questionGroup(
+      project,
+      session.binding,
+      ledger.last?.items ?? [],
+      observation,
+      issueNumber,
+      projects,
+      Date.now(),
+      online && ledger.status === "ready",
+    );
+    if (group.records.length || group.questions.length)
+      cards.push(
+        <QuestionCard
+          key={JSON.stringify(session.binding)}
+          binding={session.binding}
+          roles={session.roles}
+          session={observation}
+          group={group}
+        />,
+      );
+    if (
+      issueNumber === undefined &&
+      last &&
+      last.totalQuestions > last.questions.length
+    )
+      cards.push(
+        <Copy small key={"more-questions-" + session.binding.agentId}>
+          {last.totalQuestions - last.questions.length} additional{" "}
+          {last.totalQuestions - last.questions.length === 1
+            ? "question"
+            : "questions"}{" "}
+          recorded in {last.title ?? session.roles[0]}.
+        </Copy>,
+      );
     if (state !== "current") unread++;
     if (!last) continue;
     const origin = last.title ?? session.roles[0];
@@ -256,7 +236,7 @@ export function Attention({ issueNumber }: { issueNumber?: number }) {
         </Title>
         <Copy>
           {unread
-            ? "Current permissions could not be confirmed for every bound conversation."
+            ? "Current questions and permissions could not be confirmed for every bound conversation."
             : sessions.length
               ? "Review issue progress and reported evidence below."
               : "Open an issue to inspect its sources and configured roles."}
@@ -271,7 +251,7 @@ export function Attention({ issueNumber }: { issueNumber?: number }) {
         <Copy small>
           {unread} bound{" "}
           {unread === 1 ? "conversation has" : "conversations have"} unconfirmed
-          permission state.
+          question and permission state.
         </Copy>
       )}
     </View>

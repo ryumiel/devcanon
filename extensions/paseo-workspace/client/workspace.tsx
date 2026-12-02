@@ -152,6 +152,7 @@ function HostWorkspace(props: WorkspaceProps) {
             ])}
             {...props}
             project={project}
+            projects={projects}
             online={online && !!ready}
             revision={revision}
             compact={compact}
@@ -194,6 +195,7 @@ function HostWorkspace(props: WorkspaceProps) {
 
 function ProjectWorkspace({
   project,
+  projects,
   online,
   revision,
   host,
@@ -204,12 +206,20 @@ function ProjectWorkspace({
   navigation,
 }: WorkspaceProps & {
   project: Project;
+  projects: Project[];
   online: boolean;
   revision: string;
   compact: boolean;
 }) {
   const [refresh, setRefresh] = useState(0);
-  const data = useProjectSource(project, host, online, revision, refresh);
+  const data = useProjectSource(
+    project,
+    host,
+    online,
+    revision,
+    refresh,
+    projects,
+  );
   const issue = project.issues.find((i) => String(i.number) === params.issue);
   const detail: Detail =
     params.detail === "focused" || params.detail === "evidence"

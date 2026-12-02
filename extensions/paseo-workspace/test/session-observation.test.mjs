@@ -2,6 +2,7 @@ import { ProjectSessionReads } from "../client/session-reads.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  matchesPendingQuestions,
   readSessionObservation,
   sessionReadScope,
   sessionState,
@@ -245,4 +246,285 @@ test("superseded reads cannot publish and queued sessions share four SDK slots a
   assert.equal(states.get("a").last, null);
   assert.equal(calls.length, 5);
   reads.clear();
+});
+
+const choice = {
+  id: "format",
+  header: "Output",
+  question: "Which format should we ship?",
+  options: [
+    { label: "JSON", description: "machine readable" },
+    { label: "Markdown" },
+  ],
+  isOther: true,
+};
+const questionRequest = {
+  id: "prompt-ticket",
+  kind: "question",
+  name: "request_user_input_async",
+  title: "Question",
+  input: { questions: [choice] },
+};
+
+test("a native question projects its individual prompts and choices independently from actual tool permissions", async () => {
+  const second = { id: "notes", question: "Who needs the release notes?" };
+  const observed = await observe(
+    snapshot([
+      { ...request, title: "Question" },
+      {
+        ...questionRequest,
+        input: { questions: [choice, second] },
+      },
+    ]),
+  );
+  assert.equal(observed.totalPermissions, 1);
+  assert.equal(observed.totalQuestions, 2);
+  assert.deepEqual(
+    observed.permissions.map((p) => p.id),
+    [request.id],
+  );
+  const [first, next] = observed.questions;
+  assert.deepEqual(first.binding, binding);
+  assert.equal(first.question, choice.question);
+  assert.equal(first.requestId, questionRequest.id);
+  assert.equal(first.id, choice.id);
+  assert.equal(first.header, choice.header);
+  assert.equal(first.isOther, true);
+  assert.deepEqual(first.options, [
+    { label: "JSON", description: "machine readable" },
+    { label: "Markdown", description: null },
+  ]);
+  assert.equal(first.totalOptions, 2);
+  assert.equal(first.verifiable, true);
+  assert.deepEqual(next.options, []);
+  assert.equal(next.index, 1);
+  assert.equal(next.question, second.question);
+  assert.equal(matchesPendingQuestions(observed, [first, next]), true);
+});
+
+test("a fresh question action requires exact session, envelope, prompts, sibling questions and choices", async () => {
+  const second = { id: "scope", question: "Which platforms?" };
+  const source = (questions) =>
+    observe(snapshot([{ ...questionRequest, input: { questions } }]));
+  const observed = await source([choice, second]);
+  const expected = observed.questions;
+  for (const stale of [
+    null,
+    await observe(snapshot([])),
+    { ...observed, binding: { ...binding, serverId: "different-host" } },
+    { ...observed, binding: { ...binding, agentId: "different-agent" } },
+    await observe(
+      snapshot([
+        {
+          ...questionRequest,
+          id: "other-ticket",
+          input: { questions: [choice, second] },
+        },
+      ]),
+    ),
+    await source([{ ...choice, question: "Ship another format?" }, second]),
+    await source([{ ...choice, header: "Different label" }, second]),
+    await source([{ ...choice, id: "new-subquestion" }, second]),
+    await source([{ ...choice, options: [{ label: "XML" }] }, second]),
+    await source([
+      {
+        ...choice,
+        options: [{ label: "JSON", description: "changed" }, choice.options[1]],
+      },
+      second,
+    ]),
+    await source([{ ...choice, isOther: false }, second]),
+    await source([choice, { ...second, question: "Choose a server?" }]),
+    await source([second, choice]),
+  ])
+    assert.equal(matchesPendingQuestions(stale, expected), false);
+});
+
+test("unavailable or bounded native input stays a question with its own counts and a non-actionable excerpt", async () => {
+  const observed = await observe(
+    snapshot([
+      { ...questionRequest, input: {} },
+      {
+        ...questionRequest,
+        id: "many",
+        input: {
+          questions: Array.from({ length: 20 }, () => ({
+            ...choice,
+            question: "x".repeat(1100),
+            options: Array.from({ length: 20 }, () => ({ label: "x" })),
+          })),
+        },
+      },
+      request,
+    ]),
+  );
+  assert.equal(observed.totalPermissions, 1);
+  assert.equal(observed.totalQuestions, 21);
+  assert.equal(observed.questions.length, 16);
+  assert.equal(observed.questions[0].question, null);
+  assert.equal(observed.questions[1].question.length, 960);
+  assert.equal(observed.questions[1].options.length, 12);
+  assert.equal(observed.questions[1].totalOptions, 20);
+  assert.equal(observed.questions[0].contextKey, null);
+  assert.equal(observed.questions[0].verifiable, false);
+  assert.equal(observed.questions[1].verifiable, true);
+  assert.equal(matchesPendingQuestions(observed, observed.questions), false);
+  assert.equal(
+    matchesPendingQuestions(observed, [observed.questions[1]]),
+    true,
+  );
+});
+
+test("a native question clearing does not acknowledge a tool permission; source loss retains dated questions", async () => {
+  const before = sessionState(
+    undefined,
+    await observe(snapshot([questionRequest])),
+  );
+  const stale = sessionState(before, null);
+  assert.equal(stale.last, before.last);
+  assert.equal(stale.state, "unavailable");
+  const fresh = sessionState(stale, await observe(snapshot([])));
+  assert.equal(fresh.last.totalQuestions, 0);
+  assert.equal(fresh.resolved, false);
+});
+
+test("unreadable sibling prompts leave verified prompts available, including exact long inputs", async () => {
+  const full = {
+    ...choice,
+    id: " key ",
+    question: "x".repeat(1100),
+    options: Array.from({ length: 13 }, (_, i) => ({ label: String(i) })),
+  };
+  const scoped = (questions) =>
+    observe(snapshot([{ ...questionRequest, input: { questions } }]));
+  const before = await scoped([null, full]);
+  const q = before.questions[1];
+  assert.equal(q.id, full.id);
+  assert.equal(q.verifiable, true);
+  assert.equal(q.question.length, 960);
+  assert.equal(q.options.length, 12);
+  assert.equal(matchesPendingQuestions(await scoped([{}, full]), [q]), true);
+  for (const next of [
+    { ...full, question: full.question + "?" },
+    { ...full, id: "key" },
+    {
+      ...full,
+      options: [...full.options.slice(0, 12), { label: "last choice changed" }],
+    },
+  ])
+    assert.equal(
+      matchesPendingQuestions(await scoped([null, next]), [q]),
+      false,
+    );
+  const oversized = await scoped([
+    { ...full, question: "x".repeat(65537) },
+    choice,
+  ]);
+  assert.deepEqual(
+    oversized.questions.map((q) => q.verifiable),
+    [false, true],
+  );
+});
+
+test("a ledger-linked native action requires uniqueness in the entire fresh observation", async () => {
+  const scoped = (questions) =>
+    observe(snapshot([{ ...questionRequest, input: { questions } }]));
+  const initial = await scoped([choice]);
+  const linked = initial.questions;
+  assert.equal(matchesPendingQuestions(initial, linked, linked), true);
+  const visibleDuplicate = await scoped([
+    choice,
+    { ...choice, question: "Another question?" },
+  ]);
+  assert.equal(
+    matchesPendingQuestions(visibleDuplicate, linked, linked),
+    false,
+  );
+  const hiddenDuplicate = await scoped([
+    choice,
+    ...Array.from({ length: 15 }, (_, i) => ({ ...choice, id: String(i) })),
+    choice,
+  ]);
+  assert.equal(hiddenDuplicate.totalQuestions, 17);
+  assert.equal(hiddenDuplicate.questions.length, 16);
+  assert.equal(matchesPendingQuestions(hiddenDuplicate, linked, linked), false);
+  // The observed prompt can still open its native session on its own provenance.
+  assert.equal(matchesPendingQuestions(hiddenDuplicate, linked), true);
+});
+
+test("ACP 0.18.2 form response fields are projected and rechecked independently", async () => {
+  // These two prompt shapes come from AcpFormElicitation.parse for a multi-select
+  // with a default and a custom value, and an optional free-text field.
+  const channels = {
+    id: "channels",
+    header: "Delivery",
+    question: "Which channels?",
+    options: [
+      { label: "Web", description: "Browser (Default)" },
+      { label: "Mobile" },
+    ],
+    multiSelect: true,
+    allowOther: true,
+    allowEmpty: true,
+    placeholder: "Enter channel",
+  };
+  const notes = {
+    id: "notes",
+    header: "Question",
+    question: "Notes",
+    options: [],
+    multiSelect: false,
+    allowOther: true,
+    allowEmpty: true,
+    dismissLabel: "Skip",
+  };
+  const read = (q) =>
+    observe(
+      snapshot([
+        {
+          id: "form",
+          kind: "question",
+          name: "Question",
+          input: { questions: [q] },
+        },
+      ]),
+    );
+  const form = await read(channels);
+  const prompt = form.questions[0];
+  assert.equal(prompt.verifiable, true);
+  assert.equal(prompt.multiSelect, true);
+  assert.equal(prompt.isOther, true);
+  assert.equal(prompt.allowEmpty, true);
+  assert.equal(prompt.placeholder, "Enter channel");
+  assert.deepEqual(prompt.options, [
+    { label: "Web", description: "Browser (Default)" },
+    { label: "Mobile", description: null },
+  ]);
+  for (const patch of [
+    { allowOther: false },
+    { allowEmpty: false },
+    { multiSelect: false },
+    { placeholder: "Write your own channel" },
+    { dismissLabel: "Cancel" },
+    { allowEmpty: undefined },
+    { allowOther: "true" },
+    {
+      options: [{ label: "Web", description: "Browser" }, { label: "Mobile" }],
+    },
+  ])
+    assert.equal(
+      matchesPendingQuestions(await read({ ...channels, ...patch }), [prompt]),
+      false,
+    );
+  const freeText = await read(notes);
+  assert.equal(freeText.questions[0].dismissLabel, "Skip");
+  assert.equal(freeText.questions[0].isOther, true);
+  assert.equal(freeText.questions[0].multiSelect, false);
+  assert.equal(
+    matchesPendingQuestions(
+      await read({ ...notes, dismissLabel: undefined }),
+      freeText.questions,
+    ),
+    false,
+  );
 });

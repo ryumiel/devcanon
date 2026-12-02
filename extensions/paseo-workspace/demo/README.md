@@ -43,6 +43,34 @@ one pending fixture request. The test opens the evidence from the
 [first cleared observation](evidence/permission-ledger-cleared.png) and
 again after the [subsequent refresh](evidence/permission-ledger-current.png).
 
+## Verify native product questions
+
+Use a fresh demo from `setup.mjs`. In the same shell, submit these prompts to the isolated sessions. They use the local Codex provider.
+
+```sh
+DEMO_HOME="$DEMO_RUN/daemon"
+demo_agent() { node -p "require(process.argv[1]).agents[process.argv[2]].agentId" "$DEMO_RUN/demo.json" "$1"; }
+"$PASEO_CLI" --home "$DEMO_HOME" send "$(demo_agent coordinator)" --no-wait \
+  'Use the native request_user_input_async tool to ask two product questions in one request. First title: Should the CSV export include a header row when a customer exports filtered results for an existing integration that previously read every row as data, or should the operator choose the header behavior for each export? Options: Include headers by default; Let the operator choose. Second title: Which delimiter should the export use? Options: Comma; Tab. Leave the request pending. Do not run commands or write files.'
+"$PASEO_CLI" --home "$DEMO_HOME" send "$(demo_agent owner)" --no-wait \
+  'Use the native request_user_input_async tool to ask one product question. Title: Which line ending should the export use? Options: LF; CRLF. Leave the request pending. Do not run commands or write files.'
+"$PASEO_CLI" --home "$DEMO_HOME" send "$(demo_agent focused)" --no-wait \
+  'Request permission via require_escalated exec_command to run exactly touch permission-probe.txt in this isolated directory. Wait for the user. Do not run any other command or fallback.'
+"$PASEO_CLI" --home "$DEMO_HOME" permit ls --json
+```
+
+After the CLI lists two `request_user_input_async` entries and one `CodexBash` entry, run:
+
+```sh
+node demo/verify.mjs "$DEMO_RUN" native-questions
+"$PASEO_CLI" --home "$DEMO_HOME" stop "$(demo_agent focused)"
+test ! -e "$DEMO_RUN/focused/permission-probe.txt"
+```
+
+The browser exercise checks the SDK request kind, reads the actual provider-issued IDs, and opens both question origins. It exercises independent ledger wording, explicit question identity, issue-specific detail, a missing ledger, and native question cancellation. The separate shell approval remains pending until the fixture turn is interrupted.
+
+The rendered examples show two independent sources in the coordinator's session and a separate question in the owner's session. The harness verifies text and request IDs fit at 320×844 and 390×844. It preserves the tested width and expands the screenshot height to capture a complete card. [Coordinator](evidence/grouped-question-card.png) · [320px coordinator](evidence/grouped-question-card-320.png) · [Native-only owner](evidence/native-question-card.png)
+
 To stop the fixture daemon, run:
 
 ```sh
