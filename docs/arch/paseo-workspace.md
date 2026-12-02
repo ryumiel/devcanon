@@ -15,9 +15,13 @@ Paseo continues to own conversations, editor, terminal and diff views.
 The sidebar row opens a Paseo screen. Screen params carry the selected GitHub
 repository and issue number. An explicit host-scoped settings document
 contains the project's issue references and optional owner and Main Discussion
-bindings. The daemon entry only registers this document. GitHub content is
-read in GitHub after following the canonical source link. No GitHub or
-coordination credentials are required by the extension.
+bindings. The configuration picker reads Paseo's host-scoped agent list,
+verifies the operator's choice and saves only against the edit's original revision.
+The daemon registers the settings and a read-only metadata RPC. Before each
+GitHub GET, it checks the requested repository and issue number against saved
+settings. It returns a title and state only for an exact GitHub issue response.
+Public API requests use no credentials. Metadata availability is independent
+of tracker links and conversation verification.
 
 The client uses the public Paseo host directory, exact agent refetch and
 `navigation.openAgent` APIs. The configured host ID must match the selected
@@ -26,7 +30,7 @@ for an unarchived agent. Recheck just before navigating. On a lost connection,
 an open screen can retain previously loaded tracker links for this host.
 An offline host never supplies an actionable conversation destination.
 
-The sections below describe the broader design. Tracker reads, ledger reads,
+The sections below describe the broader design. Additional tracker reads, ledger reads,
 coordinator and focused discussion links, and attention views require
 additional delivery.
 

@@ -2,7 +2,7 @@ import type {
   PluginScreenParams,
   PluginScreenProps,
 } from "@getpaseo/plugin/client";
-import { getPaseoClient, useHosts, useSettings } from "@getpaseo/plugin/client";
+import { useRpc, useHosts, useSettings } from "@getpaseo/plugin/client";
 import { ExternalLink } from "@getpaseo/plugin/client/ui";
 import {
   useCallback,
@@ -15,6 +15,55 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { verifyDestination } from "../shared/destination.ts";
 import type { Binding, Project } from "../shared/settings.ts";
 import { githubUrl, workspaceSettings } from "../shared/settings.ts";
+
+import { issueMetadata } from "../shared/metadata.ts";
+import { readAgent } from "./read-agent.ts";
+
+function IssueRow({
+  repository,
+  number,
+  online,
+  colors,
+  onPress,
+}: {
+  repository: string;
+  number: number;
+  online: boolean;
+  colors: Colors;
+  onPress: () => void;
+}) {
+  const lookup = useRpc(issueMetadata);
+  const [caption, setCaption] = useState("Loading GitHub details…");
+  useEffect(() => {
+    let current = true;
+    if (online) {
+      setCaption("Loading GitHub details…");
+      void lookup({ repository, number }).then(
+        (result) => {
+          if (current)
+            setCaption(
+              result
+                ? `${result.state} · ${result.title}`
+                : "GitHub details unavailable",
+            );
+        },
+        () => {
+          if (current) setCaption("GitHub details unavailable");
+        },
+      );
+    }
+    return () => {
+      current = false;
+    };
+  }, [lookup, repository, number, online]);
+  return (
+    <Action
+      colors={colors}
+      onPress={onPress}
+      label={`#${number} · ${online ? caption : "GitHub details unavailable"}`}
+    />
+  );
+}
 
 type Colors = PluginScreenProps["theme"]["colors"];
 type Navigation = PluginScreenProps["navigation"];
@@ -84,12 +133,6 @@ function TrackerLink({
       </Text>
     </ExternalLink>
   );
-}
-
-async function readAgent({ serverId, agentId }: Binding) {
-  const handle = getPaseoClient(serverId).agents.ref(agentId);
-  const result = await handle.refresh();
-  return result && { agent: result.agent, address: handle.address };
 }
 
 function Conversation({
@@ -380,9 +423,11 @@ function SelectedHostWorkspace({
               <Description colors={colors}>No issues configured.</Description>
             )}
             {project.issues.map(({ number }) => (
-              <Action
-                key={number}
-                label={`Issue #${number}`}
+              <IssueRow
+                key={githubUrl(project.repository, number)}
+                number={number}
+                repository={project.repository}
+                online={availability.online}
                 colors={colors}
                 onPress={() =>
                   openSelection({

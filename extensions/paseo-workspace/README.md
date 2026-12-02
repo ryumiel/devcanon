@@ -5,7 +5,8 @@ issue number, then open the issue on GitHub or the existing owner
 conversation in Paseo. A project can also link to an existing Main Discussion.
 
 The extension uses operator-maintained references on one Paseo host. GitHub
-provides the issue title, body, and state when you follow the link. Paseo checks
+supplies the title and open/closed state beside each configured number. The
+source link opens the full issue. Paseo checks
 the configured host and agent on the first lookup and again when you open the
 conversation. A missing binding, a different host, an archived or missing agent,
 or a disconnected host prevents conversation navigation. GitHub links remain
@@ -37,10 +38,20 @@ extension.
 
 ## Configure projects and existing conversations
 
-In **DevCanon → Open configuration**, paste a JSON document and select
-**Save configuration**. The settings cog for DevCanon under **Settings →
-Plugins** opens the same editor. Paseo stores the document on the selected
-host and shares it with its authorized clients.
+1. Open **DevCanon → Open configuration → Register issue or change owner**.
+   The settings cog under **Settings → Plugins → DevCanon** opens the same editor.
+2. Select a configured repository or enter its GitHub `owner/repository` slug.
+   Select a configured issue or enter its positive issue number.
+3. Choose the existing conversation confirmed by the issue handoff. Compare
+   its title and directory, and use the displayed ID to distinguish similar
+   conversations. The picker uses the selected host.
+4. Select **Save owner binding**. Paseo verifies the selection before saving.
+   **Cancel** discards the draft. If another client changes the configuration,
+   cancel and reopen the picker to review the latest values.
+5. Return to DevCanon, select the repository and issue, then choose **Open owner**.
+
+**Edit configuration JSON** supports the original host-scoped settings format,
+including Main Discussion. Authorized clients of this host share the settings.
 
 ```json
 {
@@ -81,19 +92,22 @@ host and shares it with its authorized clients.
   and repository slugs. Keep credentials in your existing GitHub and Paseo
   sign-in flows.
 
-The issue list reflects the configured references. Navigation and refresh read
+The daemon reads public GitHub issue metadata without credentials. Private
+issues, rate limits, lookup failures, pull requests and identity mismatches
+show **GitHub details unavailable**. Select the row to use its configured
+source link and owner. Reopen the project to fetch details again. Navigation and refresh read
 Paseo state and open links. They do not submit work, change GitHub or the ledger,
 or create conversations.
 
 ## Verify the installation
 
-1. Record the target daemon's `serverId` and the existing owner's agent ID.
-   For the real acceptance case, configure [DevCanon issue #1008](https://github.com/ryumiel/devcanon/issues/1008)
-   with the owner confirmed by the commissioning coordinator.
-2. From **DevCanon** in the sidebar, select the repository, select the issue,
-   and check that **Open issue on GitHub** leads to the source issue.
-   Select **Open owner** and verify that the resulting Paseo route and
-   conversation match both recorded IDs. Repeat at a narrow browser width.
+1. With the existing #1008 configuration in place, use the guided picker
+   to bind #1010 to its independently confirmed owner. Cancel once, reopen,
+   then explicitly save. Check that #1008 and Main Discussion are preserved.
+   Open #1010's owner and compare the destination with the handoff.
+2. Compare the titles and states of open #1010 and closed #1008 in the project
+   list with GitHub. Repeat at a narrow width. Include a PR or unavailable
+   number and verify that its source link and configured owner remain usable.
 3. Return to the plugin and open a configured issue with no owner. Confirm its
    GitHub link still works. Repeat with a nonexistent agent ID on the selected
    host and with an otherwise valid agent ID bound to a different host ID.
