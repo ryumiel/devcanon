@@ -1,3 +1,4 @@
+import { ProjectSessionReads } from "../client/session-reads.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -173,4 +174,75 @@ test("a missing ledger retains its session only as history and a removed role le
   assert.deepEqual(sessionReadScope([binding], [], binding.serverId).readable, [
     "verifier",
   ]);
+});
+
+test("one refresh preserves a verifier's clearance when an unrelated ledger requester regains eligibility", async () => {
+  const calls = [];
+  let states;
+  const reads = new ProjectSessionReads(
+    ({ agentId }) =>
+      new Promise((resolve) => {
+        calls.push({ agentId, resolve });
+      }),
+    (s) => {
+      states = s;
+    },
+  );
+  const ids = ["verifier", "requester"];
+  const pending = await observe(snapshot([request]));
+  const empty = await observe(snapshot([]));
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  reads.update("host", 0, ids, ids);
+  calls[0].resolve(pending);
+  calls[1].resolve(empty);
+  await settle();
+  reads.update("host", 1, ids, ["verifier"]); // ledger is loading
+  assert.equal(states.get("requester").state, "unavailable");
+  calls[2].resolve(empty);
+  await settle();
+  assert.equal(states.get("verifier").resolved, true);
+  reads.update("host", 1, ids, ids); // ledger now supplies the return evidence
+  assert.equal(states.get("verifier").resolved, true);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3].agentId, "requester");
+  calls[3].resolve(empty);
+  await settle();
+  assert.equal(states.get("verifier").resolved, true);
+  reads.update("host", 2, ids, []);
+  assert.equal(states.get("verifier").state, "unavailable");
+  reads.update("host", 2, ids, ids);
+  calls[4].resolve(empty);
+  calls[5].resolve(empty);
+  await settle();
+  assert.equal(states.get("verifier").resolved, false);
+});
+
+test("superseded reads cannot publish and queued sessions share four SDK slots across refreshes", async () => {
+  const calls = [];
+  let states;
+  const reads = new ProjectSessionReads(
+    (binding) =>
+      new Promise((resolve) => {
+        calls.push({ binding, resolve });
+      }),
+    (s) => {
+      states = s;
+    },
+  );
+  const ids = ["a", "b", "c", "d", "e"];
+  reads.update("first-host", 0, ids, ids);
+  assert.equal(calls.length, 4);
+  reads.update("second-host", 1, ids, ids);
+  assert.equal(calls.length, 4);
+  calls[0].resolve(await observe(snapshot([request])));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(states.get("a").last, null);
+  assert.equal(calls[4].binding.serverId, "second-host");
+  reads.update("second-host", 1, ids, []);
+  calls[4].resolve(await observe(snapshot([request])));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(states.get("a").state, "unavailable");
+  assert.equal(states.get("a").last, null);
+  assert.equal(calls.length, 5);
+  reads.clear();
 });

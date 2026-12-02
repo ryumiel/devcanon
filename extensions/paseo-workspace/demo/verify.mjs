@@ -404,6 +404,21 @@ async function testPermissionEvidence(source) {
       .first();
   const action = (view, label) =>
     view.getByRole("button", { name: label, exact: true });
+  const verifierRequest = (view) =>
+    view.locator(
+      `[role="button"][id^="permission-${fixture.agents.focused.agentId}-"]:visible`,
+    );
+  async function settled(view) {
+    if (!isHandoff) {
+      // The sibling requester only enters the readable SDK scope once the
+      // ledger is ready. Check its live destination before asserting clearance.
+      await text(view, "Coordination ledger · ready").waitFor();
+      await view.locator("#ask-245:visible").waitFor();
+    }
+    await text(view, /unconfirmed permission state/).waitFor({
+      state: "hidden",
+    });
+  }
   async function openEvidence(view) {
     await text(view, result).waitFor();
     await text(view, actor).waitFor();
@@ -419,30 +434,30 @@ async function testPermissionEvidence(source) {
     await firstClick.goto(html);
     await action(firstClick, "DevCanon").click();
     for (const view of [page, firstClick]) {
-      await action(view, "Open requesting session").waitFor();
+      await verifierRequest(view).waitFor();
+      await settled(view);
       await text(view, "Command · touch permission-probe.txt").waitFor();
     }
 
     cli("stop", fixture.agents.focused.agentId);
     for (const view of [page, firstClick]) {
       await action(view, "Refresh sources").click();
+      await settled(view);
       await text(view, confirmation).waitFor();
       await text(view, result).waitFor();
       await text(view, actor).waitFor();
-      assert.equal(await action(view, "Open requesting session").count(), 0);
+      assert.equal(await verifierRequest(view).count(), 0);
     }
     await capture(name + "-cleared");
     await openEvidence(firstClick);
 
     await refresh();
     await text(page, confirmation).waitFor({ state: "hidden" });
-    await text(page, /unconfirmed permission state/).waitFor({
-      state: "hidden",
-    });
+    await settled(page);
     await text(page, result).waitFor();
     assert.equal(await text(page, confirmation).count(), 0);
     assert.equal(await text(page, "Permission cleared").count(), 0);
-    assert.equal(await action(page, "Open requesting session").count(), 0);
+    assert.equal(await verifierRequest(page).count(), 0);
     await capture(name + "-current");
     await openEvidence(page);
     await assert.rejects(

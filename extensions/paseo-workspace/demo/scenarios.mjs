@@ -120,7 +120,9 @@ export function scenario(name, root, { serverId, agents }) {
         summary: "The prior parser run preserved the quoted argument.",
       };
     }
+    project.issues = [{ number: 244, owner: binding("owner"), context }];
     if (name === "permission-ledger") {
+      project.issues.push({ number: 245, owner: binding("cli") });
       project.ledgerPath = join(root, "ledger.json");
       ledger = {
         repository,
@@ -135,10 +137,24 @@ export function scenario(name, root, { serverId, agents }) {
             ],
             next_actor: "Launcher reviewer",
           },
+          {
+            source_issue_identifier: key(245),
+            source_state: "OPEN",
+            source_issue_title: "Publish the export examples",
+            wait_reason: "user_confirmation",
+            decision_request: {
+              id: "example-order",
+              status: "pending",
+              requested_by: "Examples reviewer",
+              question: "Should the examples use the new column order?",
+              session: binding("docs"),
+              observed_at: observedAt,
+              expires_at: new Date(Date.now() + 3600000).toISOString(),
+            },
+          },
         ],
       };
     }
-    project.issues = [{ number: 244, owner: binding("owner"), context }];
   }
   return { configuration: { projects: [project] }, ledger };
 }
