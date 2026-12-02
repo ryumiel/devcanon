@@ -290,7 +290,10 @@ test("a native question projects its individual prompts and choices independentl
   assert.equal(first.id, choice.id);
   assert.equal(first.header, choice.header);
   assert.equal(first.isOther, true);
-  assert.deepEqual(first.options, ["JSON", "Markdown"]);
+  assert.deepEqual(first.options, [
+    { label: "JSON", description: "machine readable" },
+    { label: "Markdown", description: null },
+  ]);
   assert.equal(first.totalOptions, 2);
   assert.equal(first.verifiable, true);
   assert.deepEqual(next.options, []);
@@ -447,4 +450,81 @@ test("a ledger-linked native action requires uniqueness in the entire fresh obse
   assert.equal(matchesPendingQuestions(hiddenDuplicate, linked, linked), false);
   // The observed prompt can still open its native session on its own provenance.
   assert.equal(matchesPendingQuestions(hiddenDuplicate, linked), true);
+});
+
+test("ACP 0.18.2 form response fields are projected and rechecked independently", async () => {
+  // These two prompt shapes come from AcpFormElicitation.parse for a multi-select
+  // with a default and a custom value, and an optional free-text field.
+  const channels = {
+    id: "channels",
+    header: "Delivery",
+    question: "Which channels?",
+    options: [
+      { label: "Web", description: "Browser (Default)" },
+      { label: "Mobile" },
+    ],
+    multiSelect: true,
+    allowOther: true,
+    allowEmpty: true,
+    placeholder: "Enter channel",
+  };
+  const notes = {
+    id: "notes",
+    header: "Question",
+    question: "Notes",
+    options: [],
+    multiSelect: false,
+    allowOther: true,
+    allowEmpty: true,
+    dismissLabel: "Skip",
+  };
+  const read = (q) =>
+    observe(
+      snapshot([
+        {
+          id: "form",
+          kind: "question",
+          name: "Question",
+          input: { questions: [q] },
+        },
+      ]),
+    );
+  const form = await read(channels);
+  const prompt = form.questions[0];
+  assert.equal(prompt.verifiable, true);
+  assert.equal(prompt.multiSelect, true);
+  assert.equal(prompt.isOther, true);
+  assert.equal(prompt.allowEmpty, true);
+  assert.equal(prompt.placeholder, "Enter channel");
+  assert.deepEqual(prompt.options, [
+    { label: "Web", description: "Browser (Default)" },
+    { label: "Mobile", description: null },
+  ]);
+  for (const patch of [
+    { allowOther: false },
+    { allowEmpty: false },
+    { multiSelect: false },
+    { placeholder: "Write your own channel" },
+    { dismissLabel: "Cancel" },
+    { allowEmpty: undefined },
+    { allowOther: "true" },
+    {
+      options: [{ label: "Web", description: "Browser" }, { label: "Mobile" }],
+    },
+  ])
+    assert.equal(
+      matchesPendingQuestions(await read({ ...channels, ...patch }), [prompt]),
+      false,
+    );
+  const freeText = await read(notes);
+  assert.equal(freeText.questions[0].dismissLabel, "Skip");
+  assert.equal(freeText.questions[0].isOther, true);
+  assert.equal(freeText.questions[0].multiSelect, false);
+  assert.equal(
+    matchesPendingQuestions(
+      await read({ ...notes, dismissLabel: undefined }),
+      freeText.questions,
+    ),
+    false,
+  );
 });

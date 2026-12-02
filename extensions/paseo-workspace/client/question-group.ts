@@ -31,6 +31,26 @@ function pointsTo(decision: Decision, question: QuestionObservation) {
   );
 }
 
+/** Historical references veto a conflicting inferred issue, never create a route. */
+export function scopeAgrees(
+  items: LedgerItem[],
+  number: number,
+  q: QuestionObservation,
+) {
+  return !items.some((item) => {
+    if (item.number === number) return false;
+    const historical = item.historicalNativeQuestion;
+    return (
+      (sameBinding(item.decision?.session, q.binding) &&
+        !!item.decision &&
+        pointsTo(item.decision, q)) ||
+      (sameBinding(historical?.session, q.binding) &&
+        historical?.requestId === q.requestId &&
+        historical.questionId === q.id)
+    );
+  });
+}
+
 function boundInProject(project: Project, binding: Binding) {
   return [
     project.mainDiscussion,
@@ -74,10 +94,13 @@ export function questionGroup(
   issueNumber?: number,
   projects: readonly Project[] = [],
   now = Date.now(),
+  ledgerReady = true,
 ) {
   const atOrigin = items.filter(
     (item) =>
-      current(item, now) && sameBinding(item.decision?.session, binding),
+      ledgerReady &&
+      current(item, now) &&
+      sameBinding(item.decision?.session, binding),
   );
   const native = sameBinding(binding, session.last?.binding)
     ? (session.last?.questions ?? []).filter((q) =>
@@ -120,11 +143,17 @@ export function questionGroup(
         claims[0].number === issueNumber &&
         claims[0].match === q
       );
-    return dedicated === issueNumber;
+    return dedicated === issueNumber && scopeAgrees(items, issueNumber, q);
   });
+  const unconfirmedIssueScope =
+    issueNumber !== undefined && !!project.ledgerPath && !ledgerReady;
   const actionableQuestions =
-    session.state === "current" ? questions.filter((q) => q.verifiable) : [];
+    session.state === "current" && !unconfirmedIssueScope
+      ? questions.filter((q) => q.verifiable)
+      : [];
   return {
+    issueNumber,
+    unconfirmedIssueScope,
     needsLedgerOrigin: !boundInProject(project, binding),
     records,
     questions,

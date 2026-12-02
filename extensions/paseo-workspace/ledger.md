@@ -124,7 +124,12 @@ either native ID is unknown. The overview can show both sources under their
 shared conversation without claiming their questions are identical.
 When a linked native question clears, its ledger record can still be read,
 but the response button for that question disappears. An unlinked ledger
-decision follows the ledger's own withdrawal and expiry rules.
+decision follows the ledger's own withdrawal and expiry rules. An observed
+reference keeps the native prompt from being attributed to a different
+issue while the ledger reloads or is unavailable. A valid reference still
+present in an expired or retired record provides the same scope history.
+The native session remains accessible from the project overview while its
+independent binding and current prompt can be verified.
 
 ### Retire a question and record a handoff
 

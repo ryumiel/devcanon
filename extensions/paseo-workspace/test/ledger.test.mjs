@@ -308,3 +308,44 @@ test("enforces an operator-selected canonical, bounded regular file without acce
   assert.equal((await f.read()).status, "unavailable");
   await assert.rejects(stat(f.file), { code: "ENOENT" });
 });
+
+test("expired or retired native references carry only their original scope", async (t) => {
+  const f = await fixture(t);
+  const ref = { request_id: "native", question_id: "first" };
+  const base = { ...request, native_question: ref };
+  for (const [attrs, change] of [
+    [
+      {},
+      {
+        observed_at: "2020-01-01T00:00:00Z",
+        expires_at: "2020-01-02T00:00:00Z",
+      },
+    ],
+    [{}, { status: "resolved" }],
+    [{ wait_reason: "owner_result" }, {}],
+  ]) {
+    await f.write([
+      {
+        source_issue_identifier: id(2),
+        wait_reason: "user_confirmation",
+        ...attrs,
+        decision_request: { ...base, ...change },
+      },
+    ]);
+    const [item] = (await f.read()).items;
+    assert.equal(item.decision, undefined);
+    assert.deepEqual(item.historicalNativeQuestion, {
+      session: request.session,
+      requestId: "native",
+      questionId: "first",
+    });
+  }
+  await f.write([
+    {
+      source_issue_identifier: id(2),
+      wait_reason: "owner_result",
+      decision_request: { ...base, native_question: { request_id: "native" } },
+    },
+  ]);
+  assert.equal((await f.read()).items[0].historicalNativeQuestion, undefined);
+});

@@ -604,6 +604,58 @@ async function testNativeQuestions() {
   assert.equal(await permissionAction.count(), 0);
   await button("Back to project").click();
 
+  // An owner's role on #242 must never inherit a native prompt explicitly
+  // linked to #241, including when the ledger can no longer be read.
+  const originalRequester = record.session;
+  const unchangedSettings = await file(settingsFile);
+  record.session = {
+    serverId: fixture.serverId,
+    agentId: fixture.agents.owner.agentId,
+  };
+  record.native_question = { request_id: owner.id, question_id: lineEnding.id };
+  const issue242 = page.locator("#issue-242:visible");
+  const ownerNative = page.locator(
+    `#question-${fixture.agents.owner.agentId}:visible`,
+  );
+  async function checkOtherIssue() {
+    assert.equal(
+      await issue242.getByText("Question pending", { exact: true }).count(),
+      0,
+    );
+    await issue242.click();
+    await button("Open owner").waitFor();
+    assert.equal(await prompt(lineEnding.question).count(), 0);
+    assert.equal(await controls("question-").count(), 0);
+    assert.equal(await controls("ask-").count(), 0);
+    await button("Back to project").click();
+  }
+  await save();
+  await ready();
+  await button(/^#241 ·/).click();
+  await one(lineEnding.question);
+  await button("Back to project").click();
+  await checkOtherIssue();
+  await rename(ledgerFile, ledgerFile + ".away");
+  try {
+    await refresh();
+    await visible("Current workflow state unavailable");
+    await ownerNative.waitFor();
+    await one(lineEnding.question);
+    await checkOtherIssue();
+    await nativeRoundTrip(ownerNative, "owner");
+  } finally {
+    await rename(ledgerFile + ".away", ledgerFile);
+  }
+  await refresh();
+  await ready();
+  await button(/^#241 ·/).click();
+  await one(lineEnding.question);
+  await button("Back to project").click();
+  assert.equal(await file(settingsFile), unchangedSettings);
+  record.session = originalRequester;
+  delete record.native_question;
+  await save();
+
   // Equal display text does not establish identity. Preserve both source
   // records under the single coordinator destination until the ledger links them.
   record.question = header.question;

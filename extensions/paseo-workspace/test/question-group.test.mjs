@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   questionGroup,
+  scopeAgrees,
   sameCurrentDecisions,
 } from "../client/question-group.ts";
 
@@ -174,4 +175,53 @@ test("omitted prompts prevent identity correlation even when the visible referen
   );
   assert.equal(scoped.records[0].actionable, false);
   assert.deepEqual(scoped.actionableQuestions, []);
+});
+
+test("observed explicit identity cannot become a different issue's native-only question during refresh, loss or expiry", () => {
+  const configured = {
+    ...project,
+    ledgerPath: "/fixture/.ephemeral/ledger.json",
+  };
+  const q = prompt("0", owner),
+    unrelated = prompt("1", owner);
+  const state = observation([q, unrelated], "current", owner);
+  const decision = { ...ask, session: owner, nativeQuestion: reference };
+  const historical = {
+    number: 2,
+    historicalNativeQuestion: { session: owner, ...reference },
+  };
+  for (const [rows, ready] of [
+    [[row(decision, 2)], false],
+    [[row({ ...decision, expiresAt: ask.observedAt }, 2)], true],
+    [[historical], true],
+  ]) {
+    const detail = questionGroup(
+      configured,
+      owner,
+      rows,
+      state,
+      1,
+      [],
+      now,
+      ready,
+    );
+    assert.deepEqual(detail.questions, [unrelated]);
+    assert.deepEqual(detail.actionableQuestions, ready ? [unrelated] : []);
+    const overview = questionGroup(
+      configured,
+      owner,
+      rows,
+      state,
+      undefined,
+      [],
+      now,
+      ready,
+    );
+    assert.deepEqual(overview.actionableQuestions, [q, unrelated]);
+  }
+  assert.equal(scopeAgrees([], 1, q), true);
+  assert.equal(scopeAgrees([row(decision, 2)], 1, q), false);
+  assert.equal(scopeAgrees([historical], 1, q), false);
+  assert.equal(scopeAgrees([historical], 1, unrelated), true);
+  assert.equal(scopeAgrees([historical], 1, prompt("0", coordinator)), true);
 });

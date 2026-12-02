@@ -25,7 +25,7 @@ const nativeId = z
   .refine((id) => id === id.trim());
 const request = z.object({
   id: field,
-  status: z.literal("pending"),
+  status: z.enum(["pending", "resolved"]),
   native_question: z
     .strictObject({ request_id: nativeId, question_id: nativeId })
     .optional(),
@@ -35,27 +35,50 @@ const request = z.object({
   observed_at: z.iso.datetime({ offset: true }),
   expires_at: z.iso.datetime({ offset: true }),
 });
-function currentDecision(value: unknown): LedgerItem["decision"] {
+function decisionFacts(
+  value: unknown,
+  waitingForConfirmation: boolean,
+): Pick<LedgerItem, "decision" | "historicalNativeQuestion"> {
   const parsed = request.safeParse(value);
-  if (!parsed.success) return;
-  const { id, requested_by, question, session, observed_at, expires_at } =
-    parsed.data;
-  const reference = parsed.data.native_question;
-  const now = Date.now();
-  if (Date.parse(observed_at) > now || Date.parse(expires_at) <= now) return;
-  return {
+  if (!parsed.success) return {};
+  const {
     id,
-    requestedBy: requested_by,
-    ...(reference && {
-      nativeQuestion: {
-        requestId: reference.request_id,
-        questionId: reference.question_id,
-      },
-    }),
+    requested_by,
     question,
     session,
-    observedAt: observed_at,
-    expiresAt: expires_at,
+    observed_at,
+    expires_at,
+    native_question,
+    status,
+  } = parsed.data;
+  const now = Date.now();
+  if (
+    Date.parse(observed_at) > now ||
+    Date.parse(expires_at) <= Date.parse(observed_at)
+  )
+    return {};
+  const ref = native_question && {
+    requestId: native_question.request_id,
+    questionId: native_question.question_id,
+  };
+  if (
+    status !== "pending" ||
+    !waitingForConfirmation ||
+    Date.parse(expires_at) <= now
+  ) {
+    // A retired reference can prevent misattribution. It grants no read or route.
+    return ref ? { historicalNativeQuestion: { session, ...ref } } : {};
+  }
+  return {
+    decision: {
+      id,
+      requestedBy: requested_by,
+      question,
+      session,
+      observedAt: observed_at,
+      expiresAt: expires_at,
+      ...(ref && { nativeQuestion: ref }),
+    },
   };
 }
 
@@ -189,10 +212,10 @@ function projectItem(
     evidence,
     predecessor,
     handoff,
-    decision:
-      state !== "CLOSED" && wait === "user_confirmation"
-        ? currentDecision(row.decision_request)
-        : undefined,
+    ...decisionFacts(
+      row.decision_request,
+      state !== "CLOSED" && wait === "user_confirmation",
+    ),
     detail: text(row.wait_detail) ?? text(row.blocker),
     actor: text(row.next_actor),
     next: text(row.next_action),

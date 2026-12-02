@@ -55,10 +55,12 @@ export function IssueRow({
       questionGroup(
         project,
         s.binding,
-        ledger.status === "ready" ? (ledger.last?.items ?? []) : [],
+        ledger.last?.items ?? [],
         lookup(s.binding),
         issue.number,
         projects,
+        Date.now(),
+        ledger.status === "ready",
       ),
     );
   const liveRequest = groups.some((g) => g.records.some((r) => r.actionable));

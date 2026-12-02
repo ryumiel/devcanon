@@ -22,6 +22,9 @@ const item = z.object({
   ownerThreadId: z.string().optional(),
   ownerHostId: z.string().optional(),
   handoff: z.string().optional(),
+  historicalNativeQuestion: z
+    .object({ session: binding, requestId: z.string(), questionId: z.string() })
+    .optional(),
   decision: z
     .object({
       id: z.string(),

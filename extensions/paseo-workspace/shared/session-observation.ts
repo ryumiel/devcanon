@@ -62,9 +62,13 @@ export interface QuestionObservation {
   id: string | null;
   header: string | null;
   question: string | null;
-  options: string[];
+  options: { label: string; description: string | null }[];
   totalOptions: number;
   isOther: boolean | null;
+  multiSelect: boolean | null;
+  allowEmpty: boolean | null;
+  placeholder: string | null;
+  dismissLabel: string | null;
   verifiable: boolean;
   contextKey: string | null;
 }
@@ -84,12 +88,22 @@ function questionKey(
   request: Request,
   q: Record<string, unknown>,
 ): string | null {
+  const flags = [
+    q.isOther,
+    q.allowOther,
+    q.multiSelect,
+    q.allowEmpty,
+    q.isSecret,
+  ];
   if (
     typeof request.id !== "string" ||
     !request.id ||
     typeof q.question !== "string" ||
     !q.question.trim() ||
-    (q.isOther !== undefined && typeof q.isOther !== "boolean")
+    flags.some((value) => value !== undefined && typeof value !== "boolean") ||
+    (q.isOther !== undefined &&
+      q.allowOther !== undefined &&
+      q.isOther !== q.allowOther)
   )
     return null;
   const options = q.options === undefined ? [] : q.options;
@@ -102,6 +116,8 @@ function questionKey(
     q.id,
     q.header,
     q.question,
+    q.placeholder,
+    q.dismissLabel,
   ];
   for (const option of options) {
     const { label, description } = object(option);
@@ -115,7 +131,7 @@ function questionKey(
     length += field.length;
     if (length > 65536) return null;
   }
-  return JSON.stringify([fields, q.isOther]);
+  return JSON.stringify([fields, flags]);
 }
 
 function projectQuestion(
@@ -127,6 +143,7 @@ function projectQuestion(
   const q = object(value);
   const options = Array.isArray(q.options) ? q.options : [];
   const contextKey = questionKey(request, q);
+  const other = q.allowOther ?? q.isOther;
   return {
     binding,
     requestId: request.id,
@@ -134,11 +151,23 @@ function projectQuestion(
     id: typeof q.id === "string" && q.id.length <= 65536 ? q.id : null,
     header: excerpt(q.header, 180),
     question: excerpt(q.question, 960),
-    options: options
-      .slice(0, maxOptions)
-      .flatMap((option) => excerpt(object(option).label, 240) ?? []),
+    options: options.slice(0, maxOptions).flatMap((option) => {
+      const content = object(option);
+      const label = excerpt(content.label, 240);
+      return label
+        ? [{ label, description: excerpt(content.description, 480) }]
+        : [];
+    }),
     totalOptions: options.length,
-    isOther: typeof q.isOther === "boolean" ? q.isOther : null,
+    isOther:
+      typeof other === "boolean" &&
+      (q.isOther === undefined || q.isOther === other)
+        ? other
+        : null,
+    multiSelect: typeof q.multiSelect === "boolean" ? q.multiSelect : null,
+    allowEmpty: typeof q.allowEmpty === "boolean" ? q.allowEmpty : null,
+    placeholder: excerpt(q.placeholder, 480),
+    dismissLabel: excerpt(q.dismissLabel, 180),
     verifiable: contextKey !== null,
     contextKey,
   };

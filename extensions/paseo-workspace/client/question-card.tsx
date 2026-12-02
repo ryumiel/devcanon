@@ -12,6 +12,7 @@ import { sameBinding, useData } from "./project-source.ts";
 import {
   hasCurrentLedgerOrigin,
   questionGroup,
+  scopeAgrees,
   sameCurrentDecisions,
 } from "./question-group.ts";
 
@@ -37,7 +38,31 @@ function NativePrompt({
         <Title>{question.question ?? "Question text unavailable"}</Title>
       )}
       {question.options.length > 0 && (
-        <Copy>Choices · {question.options.join(" / ")}</Copy>
+        <Copy>
+          Choices · {question.options.map((option) => option.label).join(" / ")}
+        </Copy>
+      )}
+      {question.options.map(
+        (option, i) =>
+          option.description && (
+            <Copy small key={i}>
+              {option.label} · {option.description}
+            </Copy>
+          ),
+      )}
+      {question.options.length > 0 && question.multiSelect !== null && (
+        <Copy small>
+          {question.multiSelect
+            ? "Multiple choices allowed."
+            : "Choose one option."}
+        </Copy>
+      )}
+      {question.allowEmpty && <Copy small>An empty response is allowed.</Copy>}
+      {question.placeholder && (
+        <Copy small>Input hint · {question.placeholder}</Copy>
+      )}
+      {question.dismissLabel && (
+        <Copy small>Dismiss option · {question.dismissLabel}</Copy>
       )}
       {question.totalOptions > question.options.length && (
         <Copy small>
@@ -85,6 +110,13 @@ export function QuestionCard({
   const origin = session.last?.title || roles[0];
   const id = first ? "ask-" + first.number : "question-" + binding.agentId;
   const guards = records.filter((r) => r.actionable);
+  const inferred = actionableQuestions.filter(
+    (q) => !guards.some((r) => r.match === q),
+  );
+  const checkIssueScope =
+    group.issueNumber !== undefined &&
+    !!project.ledgerPath &&
+    inferred.length > 0;
   return (
     <Panel accent>
       <Copy small strong>
@@ -139,6 +171,13 @@ export function QuestionCard({
           </Copy>
         </>
       )}
+      {questions.length > 0 &&
+        session.state === "current" &&
+        group.unconfirmedIssueScope && (
+          <Copy small>
+            Open the project overview to review the originating session.
+          </Copy>
+        )}
       {group.canOpen && (
         <Conversation
           primary
@@ -156,7 +195,7 @@ export function QuestionCard({
               : undefined
           }
           eligible={
-            guards.length || group.needsLedgerOrigin
+            guards.length || group.needsLedgerOrigin || checkIssueScope
               ? async () => {
                   const fresh = await readLedger({
                     repository: project.repository,
@@ -165,6 +204,10 @@ export function QuestionCard({
                     fresh.status === "ready" &&
                     (!group.needsLedgerOrigin ||
                       hasCurrentLedgerOrigin(fresh.items, binding)) &&
+                    (!checkIssueScope ||
+                      inferred.every((q) =>
+                        scopeAgrees(fresh.items, group.issueNumber!, q),
+                      )) &&
                     sameCurrentDecisions(guards, fresh.items)
                   );
                 }

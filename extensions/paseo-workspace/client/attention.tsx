@@ -65,10 +65,12 @@ export function Attention({ issueNumber }: { issueNumber?: number }) {
     const group = questionGroup(
       project,
       session.binding,
-      online && ledger.status === "ready" ? (ledger.last?.items ?? []) : [],
+      ledger.last?.items ?? [],
       observation,
       issueNumber,
       projects,
+      Date.now(),
+      online && ledger.status === "ready",
     );
     if (group.records.length || group.questions.length)
       cards.push(
