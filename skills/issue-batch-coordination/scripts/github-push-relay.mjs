@@ -116,6 +116,24 @@ export class Relay {
         "Receipt state belongs to a different ledger or coordinator",
       );
     }
+    this.database.exec(
+      "CREATE TABLE IF NOT EXISTS delivery_outcomes (delivery TEXT UNIQUE NOT NULL, reason TEXT NOT NULL, receipt TEXT);" +
+        "CREATE TRIGGER IF NOT EXISTS record_delivery_claim AFTER INSERT ON notices BEGIN " +
+        "DELETE FROM delivery_outcomes WHERE delivery = NEW.delivery; " +
+        "INSERT INTO delivery_outcomes (delivery, reason, receipt) VALUES (NEW.delivery, 'queue_claim', NEW.delivery); END;" +
+        "CREATE TRIGGER IF NOT EXISTS trim_delivery_outcomes AFTER INSERT ON delivery_outcomes BEGIN " +
+        "DELETE FROM delivery_outcomes WHERE rowid <= NEW.rowid - 1024; END;",
+    );
+  }
+
+  record(delivery, reason, receipt = null) {
+    this.database
+      .prepare(
+        "INSERT OR REPLACE INTO delivery_outcomes (delivery, reason, receipt) " +
+          "VALUES (?, ?, COALESCE(?, (SELECT delivery FROM notices WHERE delivery = ?), " +
+          "(SELECT receipt FROM delivery_outcomes WHERE delivery = ?)))",
+      )
+      .run(delivery, reason, receipt, delivery, delivery);
   }
 
   ledger() {
@@ -163,22 +181,23 @@ export class Relay {
   binding(pull, number, lifecycle) {
     const ledger = this.ledger();
     const repo = this.config.repository;
+    if (pull && pull.baseRefName !== this.config.base_branch)
+      return "base_mismatch";
     if (
       !ledger ||
       !pull ||
-      pull.baseRefName !== this.config.base_branch ||
       pull.headRepository?.nameWithOwner !== repo ||
       !text(pull.headRefName)
     )
-      return;
+      return "no_unique_binding";
     const refs = pull.closingIssuesReferences;
-    if (!refs || refs.pageInfo.hasNextPage) return;
+    if (!refs || refs.pageInfo.hasNextPage) return "no_unique_binding";
     const linked = new Set(
       refs.nodes
         .filter((node) => node.repository.nameWithOwner === repo)
         .map((node) => node.number),
     );
-    if (linked.size > 1) return;
+    if (linked.size > 1) return "no_unique_binding";
     const expectedPr = `github:${repo}#${number}`;
     const batch = ledger.items.filter((item) =>
       this.issueNumber(item.source_issue_identifier),
@@ -195,12 +214,14 @@ export class Relay {
     ) {
       items = batch.filter((item) => item.branch_name === pull.headRefName);
     }
-    if (items.length !== 1) return;
+    if (items.length !== 1) return "no_unique_binding";
     const [item] = items;
     if (!text(item.source_state))
       throw new Error("Opted-in ledger item is missing its source state");
     if (item.owner_thread_id && !text(item.owner_host_id))
       throw new Error("Registered ledger owner is missing its host");
+    if (text(item.owner_host_id) && item.owner_host_id !== "local")
+      return "unsupported_owner_host";
     const issue = this.issueNumber(item.source_issue_identifier);
     if (
       batch.filter(
@@ -214,7 +235,7 @@ export class Relay {
       (item.pr_identifier != null && item.pr_identifier !== expectedPr) ||
       (!lifecycle && !waits.has(item.wait_reason))
     )
-      return;
+      return "no_unique_binding";
     return { issue, item };
   }
 
@@ -233,16 +254,16 @@ export class Relay {
       !this.isConnector(comment?.user) ||
       !this.isConnector(sender)
     )
-      return;
+      return "review_event_ineligible";
     const number = issue.number;
     if (
       !positive(number) ||
       !positive(comment.id) ||
       typeof comment.body !== "string"
     )
-      return;
+      return "invalid_review_reference";
     const observed = verdict(comment.body);
-    if (!observed) return;
+    if (!observed) return "no_completed_review";
     const [head, findings, unresolved] = observed;
     const repo = this.config.repository;
     const live = await this.gitHub(
@@ -255,11 +276,12 @@ export class Relay {
         `https://api.github.com/repos/${repo}/issues/${number}` ||
       JSON.stringify(verdict(live.body)) !== JSON.stringify(observed)
     )
-      return;
+      return "live_review_mismatch";
     const pull = await this.pull(number);
-    if (pull?.state !== "OPEN" || pull.headRefOid !== head) return;
+    if (pull?.state !== "OPEN" || pull.headRefOid !== head)
+      return "stale_pull_head";
     const binding = this.binding(pull, number);
-    if (!binding) return;
+    if (typeof binding === "string") return binding;
     const owner = binding.item.owner_thread_id;
     return this.queue(
       delivery,
@@ -278,10 +300,10 @@ export class Relay {
   async ci(delivery, payload) {
     const workflow = this.config.ci_workflow_id;
     const reported = payload.workflow_run;
+    if (!workflow || reported?.workflow_id !== workflow)
+      return "unmonitored_workflow";
     if (
-      !workflow ||
       payload.action !== "completed" ||
-      reported?.workflow_id !== workflow ||
       reported.event !== "pull_request" ||
       reported.status !== "completed" ||
       !outcomes.has(reported.conclusion) ||
@@ -289,7 +311,7 @@ export class Relay {
       !positive(reported.run_attempt) ||
       !matches(sha, reported.head_sha)
     )
-      return;
+      return "workflow_event_ineligible";
     const {
       repository: repo,
       repository_id: repoId,
@@ -317,21 +339,21 @@ export class Relay {
       run.head_repository?.id !== repoId ||
       !text(run.head_branch)
     )
-      return;
-    const numbers = new Set(
-      run.pull_requests
-        .filter(
-          (ref) =>
-            positive(ref.number) &&
-            ref.head.repo.id === repoId &&
-            ref.head.sha === head &&
-            ref.head.ref === run.head_branch &&
-            ref.base.repo.id === repoId &&
-            ref.base.ref === base,
-        )
-        .map((ref) => ref.number),
+      return "live_run_mismatch";
+    const sameHead = run.pull_requests.filter(
+      (ref) =>
+        positive(ref.number) &&
+        ref.head.repo.id === repoId &&
+        ref.head.sha === head &&
+        ref.head.ref === run.head_branch &&
+        ref.base.repo.id === repoId,
     );
-    if (numbers.size !== 1) return;
+    if (sameHead.length && sameHead.every((ref) => ref.base.ref !== base))
+      return "base_mismatch";
+    const numbers = new Set(
+      sameHead.filter((ref) => ref.base.ref === base).map((ref) => ref.number),
+    );
+    if (numbers.size !== 1) return "no_unique_pull";
     const [number] = numbers;
     const pull = await this.pull(number);
     if (
@@ -339,9 +361,9 @@ export class Relay {
       pull.headRefOid !== head ||
       pull.headRefName !== run.head_branch
     )
-      return;
+      return "stale_pull_head";
     const binding = this.binding(pull, number);
-    if (!binding) return;
+    if (typeof binding === "string") return binding;
     const owner = binding.item.owner_thread_id;
     const result = {
       success: "passed",
@@ -369,16 +391,16 @@ export class Relay {
       !positive(number) ||
       reported?.number !== number
     )
-      return;
+      return "lifecycle_event_ineligible";
     const pull = await this.pull(number);
     if (
       !pull ||
       pull.headRefName !== reported.head?.ref ||
       !matches(sha, pull.headRefOid)
     )
-      return;
+      return "live_pull_mismatch";
     const head = pull.headRefOid;
-    if (action === "opened" && pull.state !== "OPEN") return;
+    if (action === "opened" && pull.state !== "OPEN") return "pull_not_open";
     let outcome = "opened";
     let occurrence = null;
     let commit;
@@ -392,14 +414,14 @@ export class Relay {
         pull.merged !== merged ||
         pull.state !== (merged ? "MERGED" : "CLOSED")
       )
-        return;
+        return "close_mismatch";
       outcome = merged ? "merged" : "closed without merge";
       commit = merged ? pull.mergeCommit?.oid : undefined;
       if (merged && !matches(sha, commit))
         throw new Error("Merge commit unavailable");
     }
     const binding = this.binding(pull, number, action);
-    if (!binding) return;
+    if (typeof binding === "string") return binding;
     const { issue, item } = binding;
     const repo = this.config.repository;
     const url = `https://github.com/${repo}/pull/${number}`;
@@ -408,13 +430,13 @@ export class Relay {
       item.pr_identifier === `github:${repo}#${number}` &&
       item.current_head_sha === head
     )
-      return;
+      return "already_reconciled";
     if (
       commit &&
       item.closeout?.merge?.pr === url &&
       item.closeout.merge.commit === commit
     )
-      return;
+      return "already_reconciled";
     const coordinator = this.config.coordinator_thread;
     return this.queue(
       delivery,
@@ -439,8 +461,19 @@ export class Relay {
       .run(delivery, identity);
     if (claim.changes !== 1) {
       const rows = this.database
-        .prepare("SELECT state FROM notices WHERE delivery = ? OR identity = ?")
+        .prepare(
+          "SELECT delivery, identity, state FROM notices WHERE delivery = ? OR identity = ?",
+        )
         .all(delivery, identity);
+      const match =
+        rows.length === 1 && rows[0].identity === identity ? rows[0] : null;
+      if (!match) this.record(delivery, "unknown");
+      else
+        this.record(
+          delivery,
+          match.delivery === delivery ? "queue_claim" : "duplicate",
+          match.delivery,
+        );
       return rows.length > 0 && rows.every((row) => row.state === "queued");
     }
     let queueId = null;
@@ -474,13 +507,12 @@ export class Relay {
       ["pull_request", this.lifecycle],
     ]);
     const handler = handlers.get(event);
-    if (!handler) return 204;
-    if (!matches(uuid, delivery)) return 400;
+    if (!matches(uuid, delivery)) return handler ? 400 : 204;
     let payload;
     try {
       payload = JSON.parse(raw);
     } catch {
-      return 400;
+      return handler ? 400 : 204;
     }
     if (
       payload?.repository?.id !== this.config.repository_id ||
@@ -488,10 +520,17 @@ export class Relay {
     )
       return 204;
     try {
-      if (!this.ledger()) return 204;
-      return (await handler.call(this, delivery, payload)) === false
-        ? 503
-        : 202;
+      if (!handler) {
+        this.record(delivery, "unsupported_event");
+        return 204;
+      }
+      if (!this.ledger()) {
+        this.record(delivery, "inactive_ledger");
+        return 204;
+      }
+      const result = await handler.call(this, delivery, payload);
+      if (typeof result === "string") this.record(delivery, result);
+      return result === false ? 503 : 202;
     } catch (error) {
       // Keep provider output, credentials, and the signed body out of logs.
       console.error(
@@ -552,6 +591,44 @@ export function listener(relay) {
   );
 }
 
+function deliveryOutcome(database, delivery) {
+  const unknown = { delivery, stage: "unknown" };
+  if (
+    !database
+      .prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'delivery_outcomes'",
+      )
+      .get()
+  )
+    return unknown;
+  const record = database
+    .prepare(
+      "SELECT d.reason, d.receipt, n.state, n.queue_id FROM delivery_outcomes d " +
+        "LEFT JOIN notices n ON n.delivery = d.receipt WHERE d.delivery = ?",
+    )
+    .get(delivery);
+  if (!record || record.reason === "unknown") return unknown;
+  if (!record.receipt)
+    return { delivery, stage: "filtered", reason: record.reason };
+  if (!record.state) return unknown;
+  const state = record.state === "queued" ? "queued" : "unresolved";
+  if (record.reason === "duplicate")
+    return {
+      delivery,
+      stage: "duplicate",
+      canonical_delivery: record.receipt,
+      canonical_stage: state,
+    };
+  if (record.reason === "queue_claim")
+    return { delivery, stage: state, queue_id: record.queue_id };
+  return {
+    delivery,
+    stage: "filtered",
+    reason: record.reason,
+    prior_queue: { delivery: record.receipt, stage: state },
+  };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--help") || args.includes("-h")) {
@@ -575,6 +652,7 @@ async function main() {
     options: {
       ledger: { type: "string" },
       "state-dir": { type: "string" },
+      "delivery-id": { type: "string" },
       port: { type: "string", default: "38762" },
       gh: { type: "string", default: "gh" },
       codex: { type: "string", default: "codex" },
@@ -589,6 +667,14 @@ async function main() {
   )
     throw new Error(
       "A serve or status action, --ledger, and --state-dir are required",
+    );
+  const delivery = values["delivery-id"];
+  if (
+    delivery !== undefined &&
+    (action !== "status" || !matches(uuid, delivery))
+  )
+    throw new Error(
+      "--delivery-id requires status and a lowercase delivery UUID",
     );
   const port = Number(values.port);
   if (!/^\d+$/.test(values.port) || port < 1 || port > 65535)
@@ -623,6 +709,10 @@ async function main() {
         throw new Error(
           "Receipt state belongs to a different ledger or coordinator",
         );
+      }
+      if (delivery !== undefined) {
+        console.log(JSON.stringify(deliveryOutcome(database, delivery)));
+        return;
       }
       for (const row of database
         .prepare("SELECT * FROM notices ORDER BY rowid")
