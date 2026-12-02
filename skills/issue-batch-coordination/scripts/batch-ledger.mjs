@@ -12,8 +12,6 @@ import {
 } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import { registeredLocalOwner } from "./github-push-relay.mjs";
-
 const waits = new Set(["owner_result", "external_event", "user_confirmation"]);
 
 function check(condition, message) {
@@ -178,7 +176,8 @@ export function apply(file, change) {
   }
 }
 
-export function coverage(config, item, facts) {
+async function coverage(config, item, facts) {
+  const { registeredLocalOwner } = await import("./github-push-relay.mjs");
   check(
     typeof config?.base_branch === "string" &&
       config.base_branch &&
@@ -237,7 +236,7 @@ if (
         (item) => item.source_issue_identifier === facts.issue,
       );
       check(items.length === 1, "Missing or ambiguous registered issue");
-      result = coverage(config, items[0], facts);
+      result = await coverage(config, items[0], facts);
     } else
       throw new Error(
         "Usage: batch-ledger.mjs inspect LEDGER | apply LEDGER CHANGE | coverage LEDGER CONFIG FACTS",
