@@ -424,6 +424,16 @@ successful comparison exits with status 0 even when it finds drift.
 Changed agent files use a line-based patch. Skill-directory changes are
 reported as status summaries.
 
+Use `devcanon diff --summary` for an inventory without item names, paths, or
+patches. The text report includes the total and a count for each status:
+`added`, `removed`, `changed`, `up-to-date`, and `unmanaged-conflict`.
+Zero counts are included. With `--json`, the summary is one object with
+`total` and a `counts` object keyed by those status strings. The total is the
+sum of the counts. Use `--target claude` or `--target codex` to count only
+that target. Combine `--check --summary` to get counts and the drift exit
+status in one comparison. Without `--summary`, JSON output is the detailed
+item array.
+
 `diff` performs pure manifest inspection and never recovers or mutates the
 manifest; invalid or residual-lock state fails actionably with exit 1 before
 runtime validation or reporting differences. It then accepts and validates the explicit prebuilt provider
