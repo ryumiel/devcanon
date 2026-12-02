@@ -80,13 +80,24 @@ export function IssueRow({
       : item?.ownerThreadId
         ? "Owner recorded in ledger"
         : "Owner unbound";
+  const githubStatus =
+    metadata.status === "unavailable"
+      ? "GitHub details unavailable"
+      : metadata.last
+        ? `GitHub ${metadata.last.state}`
+        : "Loading GitHub details…";
+  const lastObserved =
+    metadata.last && metadata.status !== "ready"
+      ? `GitHub last observed ${metadata.last.state} · ${dateLabel(metadata.last.observedAt)}`
+      : undefined;
   const label = [
     `#${issue.number}`,
-    metadata.last?.state,
     title,
     sourceTitle,
     chip,
     ownerLabel,
+    githubStatus,
+    lastObserved,
     item?.detail,
     item?.next,
   ]
@@ -149,14 +160,7 @@ export function IssueRow({
         {item?.next && <Copy small>{item.next}</Copy>}
         <Copy small>
           {sourceTitle ? sourceTitle + " · " : ""}
-          {ownerLabel}
-          {metadata.last
-            ? `  ·  GitHub ${metadata.last.state}`
-            : sourceTitle
-              ? ""
-              : metadata.status === "loading"
-                ? "  ·  Loading GitHub details…"
-                : "  ·  GitHub details unavailable"}
+          {ownerLabel} · {githubStatus}
         </Copy>
         {item?.detail && !liveRequest && <Copy small>{item.detail}</Copy>}
         {item?.decision && (
@@ -168,11 +172,7 @@ export function IssueRow({
             · {item.decision.requestedBy}
           </Copy>
         )}
-        {metadata.last && metadata.status !== "ready" && (
-          <Copy small>
-            GitHub last observed {dateLabel(metadata.last.observedAt)}
-          </Copy>
-        )}
+        {lastObserved && <Copy small>{lastObserved}</Copy>}
       </View>
       {!compact && (
         <View style={{ flexShrink: 1, maxWidth: "30%" }}>{badge}</View>

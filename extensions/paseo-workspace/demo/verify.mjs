@@ -190,6 +190,17 @@ async function nativeRoundTrip(
       opener,
     );
 }
+async function checkFallbackTitle(number, title, source) {
+  const row = page.locator(`#issue-${number}:visible`);
+  await row.getByText(title, { exact: true }).waitFor();
+  await row.getByText(/GitHub details unavailable/).waitFor();
+  assert((await row.innerText()).includes(source + " · "));
+  assert(
+    (await row.getAttribute("aria-label")).includes(
+      "GitHub details unavailable",
+    ),
+  );
+}
 async function testBatch() {
   const ledger = await select("batch");
   const request = ledger.items[0].decision_request;
@@ -200,6 +211,7 @@ async function testBatch() {
   await visible("Implement CLI export");
   await visible("Write usage examples");
   await button(/^#242 ·/).waitFor();
+  await checkFallbackTitle(241, "Design the CSV format", "Ledger");
   await capture("batch-desktop");
   const desktop = page;
   for (const width of [390, 320]) {
@@ -214,6 +226,7 @@ async function testBatch() {
       await button("DevCanon").click();
       await button(repository).click();
       await button("Open requesting coordinator").waitFor();
+      await checkFallbackTitle(241, "Design the CSV format", "Ledger");
       await capture("batch-" + width, width);
       await button(/^#242 ·/).click();
       await visible("Depends on #241");
@@ -300,7 +313,10 @@ async function testEmpty() {
   await nativeRoundTrip("Open main discussion", "main");
 }
 async function testSingle() {
+  const handoff = scenario("single", root, fixture).configuration.projects[0]
+    .issues[0].context;
   await select("single");
+  await checkFallbackTitle(244, handoff.scope, "Handoff");
   await visible("Launcher reproduction result");
   await capture("investigation");
   await button("Review evidence").click();
