@@ -446,6 +446,45 @@ test("a corrected head in external-event wait keeps CI and review bound to the e
   );
 });
 
+test("a restarted relay preserves an unresolved owner notice and uses the saved wait for new events", async (t) => {
+  const instance = fixture(t, 825, "restart-fixture-key");
+  const review = instance.reviewEvent();
+  instance.relay.send = async (target, message) => {
+    instance.sent.push({ target, message });
+    throw new Error("Queue accepted the notice but the response was lost");
+  };
+  assert.equal(await instance.deliver("issue_comment", 60, review), 503);
+  assert.deepEqual(instance.receipts().map((row) => row.state), ["unresolved"]);
+
+  const database = new DatabaseSync(
+    path.join(path.dirname(instance.options.ledger), "deliveries.sqlite3"),
+  );
+  t.after(() => database.close());
+  const restarted = new Relay({ ...instance.options, database });
+  const deliver = (kind, delivery, payload) => {
+    const raw = Buffer.from(JSON.stringify(payload));
+    return restarted.receive(kind, instance.sign(raw), id(delivery), raw);
+  };
+  assert.equal(await deliver("issue_comment", 60, review), 503);
+  assert.equal(await deliver("issue_comment", 61, review), 503);
+  assert.deepEqual(instance.sent.map(({ target }) => target), [instance.owner]);
+
+  const workflow = { action: "completed", repository, workflow_run: instance.run };
+  delete instance.item.wait_reason;
+  instance.item.wait = "owner_result";
+  instance.saveLedger();
+  assert.equal(await deliver("workflow_run", 62, workflow), 202);
+  assert.equal(instance.sent.length, 1);
+
+  delete instance.item.wait;
+  instance.item.wait_reason = "owner_result";
+  instance.saveLedger();
+  assert.equal(await deliver("workflow_run", 63, workflow), 202);
+  assert.deepEqual(instance.sent.map(({ target }) => target), [instance.owner, instance.owner]);
+  assert.match(instance.sent[1].message, /CI failed/);
+  assert.deepEqual(instance.receipts().map((row) => row.state), ["unresolved", "queued"]);
+});
+
 test("closures route to the coordinator and an ambiguous queue result is retained without replay", async (t) => {
   const instance = fixture(t, 105, "lifecycle-fixture-key");
   Object.assign(instance.pull, {
