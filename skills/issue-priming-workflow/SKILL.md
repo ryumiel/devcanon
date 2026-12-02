@@ -307,34 +307,28 @@ preparation for later.
 
 ## Preparation Selection
 
-After Phase 1, the issue root validates current issue authority and inspects the
-named source owners, accepted outcome/scope, approach, affected consumers and
-required verification. Apply Preparation Provenance before selecting a route;
-optional comment evidence supports interpretation but grants no authority.
-Honor `payload.research = forced` before selecting a note, even when other
-facts are settled: use [Phase 3](#phase-3-research-conditional) and its qualifying-evidence requirements. After
-that research, return to selection with its current findings; if all decisions
-remain settled, a note may reference them without a separate design or plan.
-Do not repeat an already satisfied research request with unchanged inputs.
+After Phase 1, apply [Preparation Provenance](#preparation-provenance). Check
+issue authority, source owners, accepted outcome and scope, approach, consumers
+and required proof. Comments supply evidence only. For `payload.research = forced`,
+complete [qualifying research](#phase-3-research-conditional) before selecting
+a note, then reassess. Reuse satisfied research for unchanged inputs.
 
-- When these facts are complete, compatible and authorized, use one Execution
-  Note. Omit separate assessor, research, brainstorm and planning dispatches
-  that would only restate settled decisions.
-- Unfamiliar behavior or unresolved interactions, ownership, input custody,
-  failure/recovery or proof require the relevant investigation and coordinated
-  design/planning. Use the [complexity gate](#phase-2-complexity-gate), [research](#phase-3-research-conditional),
-  and [design and reviewed planning](#phase-4-invoke-brainstorming) as needed. Reuse settled decisions and current evidence; reviewed-plan revisions retain the planning owner's
-  focused correction, review budget and material reassessment rules.
-- Missing product, policy or mutation authority takes the existing genuine
-  gate. File count, issue size, green checks and impatience never establish
-  eligibility. A large issue can be settled; a single instruction edit can
-  require design. Do not create an eligibility score or certificate.
+- **Settled and authorized.** Use one [guarded Execution Note](#execution-note-guarded-local-context).
+  Follow its write, read and first-edit checks, including on resume. Skip
+  assessor, research, design and planning dispatches that restate settled decisions.
+- **Unfamiliar or unresolved.** Investigate the interaction, ownership, input
+  custody, recovery or proof through the [complexity gate](#phase-2-complexity-gate),
+  [research](#phase-3-research-conditional) and [design and planning](#phase-4-invoke-brainstorming)
+  as needed. Reuse accepted decisions.
+- **Missing product, policy or mutation authority.** Hold the dependent work
+  for the decision owner. Size, file count and green checks cannot qualify a route.
+  Do not create an eligibility score or certificate.
 
-When omitting a settled stage on the planned route, retain the current accepted
-artifact inputs required by the next consumer, with Preparation Provenance
-validation. Planning still needs an actual accepted design. Reuse its guarded
-path and retained producer provenance, or invoke brainstorming to author the
-missing design. Do not invent a design notice, assessor result or review PASS.
+On the planned route, preserve each next consumer's required inputs. Planning
+needs an accepted design at its guarded path with validated producer provenance.
+If it is missing, invoke brainstorming. Revisions retain the planning owner's
+focused correction, review budget and material reassessment rules. Never invent
+an omitted stage’s design notice, assessor result or review PASS.
 
 ### Execution Note: guarded local context
 
