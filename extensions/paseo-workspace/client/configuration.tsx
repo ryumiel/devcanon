@@ -2,6 +2,7 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import { BindOwner } from "./bind-owner.tsx";
 import { configuration, workspaceSettings } from "../shared/settings.ts";
 
 type Settings = ReturnType<typeof useSettings<typeof configuration>>;
@@ -54,6 +55,46 @@ function ConfigurationEditor({
   const saved =
     settings.status === "ready" ? settings.values : { projects: [] };
 
+  const [mode, setMode] = useState<"menu" | "binding" | "json">("menu");
+  const [notice, setNotice] = useState("");
+  if (mode === "binding" && settings.status === "ready") {
+    return (
+      <BindOwner
+        host={host}
+        theme={theme}
+        settings={settings}
+        finish={(saved) => {
+          setMode("menu");
+          setNotice(saved ? "Owner binding saved." : "");
+          if (!saved) void settings.reload();
+        }}
+      />
+    );
+  }
+  if (mode === "menu" && settings.status === "ready") {
+    return (
+      <View style={{ gap: 12 }}>
+        <Text style={{ color: colors.foreground }}>
+          Workspace configuration on {host.label}
+        </Text>
+        {notice && <Text style={{ color: colors.foreground }}>{notice}</Text>}
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setMode("binding")}
+        >
+          <Text style={{ color: colors.foreground }}>
+            Register issue or change owner
+          </Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => setMode("json")}>
+          <Text style={{ color: colors.foreground }}>
+            Edit configuration JSON
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   async function save() {
     if (!draft || settings.saving) return;
     setError("");
@@ -71,7 +112,11 @@ function ConfigurationEditor({
       return;
     }
 
-    if (await settings.save(parsed.data, draft.revision)) setDraft(undefined);
+    if (await settings.save(parsed.data, draft.revision)) {
+      setDraft(undefined);
+      setMode("menu");
+      setNotice("Configuration saved.");
+    }
   }
 
   return (
@@ -130,12 +175,14 @@ function ConfigurationEditor({
           {settings.saving ? "Saving…" : "Save configuration"}
         </Text>
       </Pressable>
-      {draft && (
+      {(draft || mode === "json") && (
         <Pressable
           accessibilityRole="button"
           disabled={settings.saving}
           onPress={() => {
             setDraft(undefined);
+            setMode("menu");
+            setNotice("");
             setError("");
             void settings.reload();
           }}

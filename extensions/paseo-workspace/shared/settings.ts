@@ -1,7 +1,7 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
-const repositorySlug = z
+export const repositorySlug = z
   .string()
   .regex(
     /^[a-z\d](?:[a-z\d-]{0,38})\/[a-z\d_.-]{1,100}$/i,
@@ -18,7 +18,7 @@ const identifier = z
 const binding = z.strictObject({ serverId: identifier, agentId: identifier });
 export type Binding = z.infer<typeof binding>;
 
-const issueNumber = z.number().int().positive();
+export const issueNumber = z.number().int().positive();
 const issue = z.strictObject({
   number: issueNumber,
   owner: binding.optional(),
@@ -62,4 +62,30 @@ export function githubUrl(repository: string, number?: number): string {
   return number === undefined
     ? base
     : `${base}/issues/${issueNumber.parse(number)}`;
+}
+
+/** Change only the issue explicitly selected by the operator. */
+export function bindOwner(
+  projects: Project[],
+  repository: string,
+  number: number,
+  owner: Binding,
+) {
+  const slug = repositorySlug.parse(repository.trim());
+  const target = projects.find((project) => project.repository === slug);
+  const issues = target?.issues ?? [];
+  const updated = {
+    ...target,
+    repository: slug,
+    issues: issues.some((issue) => issue.number === number)
+      ? issues.map((issue) =>
+          issue.number === number ? { ...issue, owner } : issue,
+        )
+      : [...issues, { number, owner }],
+  };
+  return configuration.parse({
+    projects: target
+      ? projects.map((project) => (project === target ? updated : project))
+      : [...projects, updated],
+  });
 }

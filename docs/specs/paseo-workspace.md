@@ -18,7 +18,14 @@ its configured issue numbers, and existing Paseo owner and Main Discussion
 bindings. Every issue links to its source on GitHub. An issue row represents
 a configured reference and carries no independent lifecycle status.
 
-Select a repository before selecting an issue. Require a fresh exact
+The configuration screen lets the operator enter or select a repository and
+issue number, choose an existing conversation on the selected host, and
+explicitly save a verified owner. Cancel discards the draft. Save against
+the original settings revision and preserve other issues and discussions.
+
+Select a repository before selecting an issue. Show GitHub's title and
+open/closed state beside each configured issue number. A failed lookup,
+pull request or identity mismatch leaves the configured row accessible. Require a fresh exact
 host-and-agent lookup before opening a conversation. If a binding is absent,
 points elsewhere, or cannot be verified, keep the source link available and
 explain the missing destination. An open screen can retain loaded GitHub links
