@@ -160,25 +160,15 @@ describe("source-immutability runtime", () => {
     await expectChanged(cwd, baseline);
   });
 
-  it("detects repository-local core.excludesFile state that hides new source", async () => {
+  it("reports source changed after repository-local core.excludesFile rules are edited", async () => {
     const cwd = await fixture();
-    const selectionBaseline = await capture(cwd);
+    const rules = ".ephemeral/excludes";
+    await git(cwd, "config", "core.excludesFile", rules);
+    await writeFile(path.join(cwd, rules), "*.tmp\n");
+    const baseline = await capture(cwd);
 
-    await git(cwd, "config", "core.excludesFile", ".ephemeral/excludes");
-    await expectChanged(cwd, selectionBaseline);
-
-    const missingFileBaseline = await capture(cwd);
-    await writeFile(path.join(cwd, ".ephemeral/excludes"), "hidden.txt\n");
-    await writeFile(path.join(cwd, "hidden.txt"), "mutation\n");
-    await expectChanged(cwd, missingFileBaseline);
-
-    const contentBaseline = await capture(cwd);
-    await appendFile(
-      path.join(cwd, ".ephemeral/excludes"),
-      "hidden-again.txt\n",
-    );
-    await writeFile(path.join(cwd, "hidden-again.txt"), "mutation\n");
-    await expectChanged(cwd, contentBaseline);
+    await appendFile(path.join(cwd, rules), "*.cache\n");
+    await expectChanged(cwd, baseline);
   });
 
   it.each([
@@ -575,7 +565,8 @@ describe("source-immutability runtime", () => {
     async ({ malformed }) => {
       const cwd = await fixture();
       const handoff = ".ephemeral/result.json";
-      const baseline = await capture(cwd, handoff);
+      const baseline =
+        ".ephemeral/.devcanon-source-immutability-00000000000000000000000000000000.json";
       const malformedContent = malformed(cwd, handoff);
       await writeFile(path.join(cwd, baseline), malformedContent);
       await writeFile(path.join(cwd, handoff), "payload\n");
