@@ -134,7 +134,10 @@ request makes no write. Keep the ledger outside removable owner worktrees.
 
 Use the [batch ledger helper](references/batch-ledger-usage.md) for existing
 item updates and read-only state summaries. Apply a verified decision and
-its affected dependencies together. Check the configured relay coverage
+its affected dependencies together. When a successor waits specifically for a
+predecessor PR merge, record that reference in the wait detail. Inspect the
+matching closeout proof before changing the wait or routing the successor;
+keep separately outstanding acceptance conditions with their owner. Check the configured relay coverage
 when registering a PR or changing its base, owner host or required checks.
 
 1. **Reconcile the observation.** Match the item, operation, exact route or

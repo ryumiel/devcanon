@@ -166,3 +166,46 @@ it("runs through the linked skill installation", () => {
   });
   expect(JSON.parse(view).items).toHaveLength(2);
 });
+
+it("explains the exact merge wait without altering ledger bytes or releasing product acceptance", () => {
+  const pr = "https://github.com/example/project/pull/3";
+  const commit = "a".repeat(40);
+  const saved = JSON.parse(readFileSync(ledger, "utf8"));
+  Object.assign(saved.items[0], {
+    pr_url: pr,
+    closeout: { merge: { pr, commit } },
+  });
+  saved.items[1].wait_detail = { kind: "pr_merge", predecessor: issue, pr };
+  saved.items.push({
+    source_issue_identifier: "github:example/project#4",
+    dependencies: [issue],
+    wait_reason: "external_event",
+    wait_detail: "await product acceptance",
+  });
+  const original = JSON.stringify(saved, null, 4);
+  writeFileSync(ledger, original);
+  const { items } = run("inspect", ledger);
+  expect(items[1]).toMatchObject({
+    wait: "external_event",
+    merge_wait: { state: "recorded_merge", predecessor: issue, pr, commit },
+  });
+  expect(items[2]).not.toHaveProperty("merge_wait");
+  expect(readFileSync(ledger, "utf8")).toBe(original);
+  saved.items[0].closeout.merge.pr = `${pr}0`;
+  saved.items[0].source_state = "CLOSED";
+  writeFileSync(ledger, JSON.stringify(saved));
+  expect(run("inspect", ledger).items[1].merge_wait.state).toBe(
+    "insufficient_evidence",
+  );
+  saved.items[0].closeout.merge.pr = pr;
+  saved.items[0].closeout.merge.commit = "short";
+  writeFileSync(ledger, JSON.stringify(saved));
+  expect(run("inspect", ledger).items[1].merge_wait.reason).toBe(
+    "missing_merge_commit",
+  );
+  saved.items.push(saved.items[0]);
+  writeFileSync(ledger, JSON.stringify(saved));
+  expect(run("inspect", ledger).items[1].merge_wait.reason).toBe(
+    "missing_or_ambiguous_predecessor",
+  );
+});
