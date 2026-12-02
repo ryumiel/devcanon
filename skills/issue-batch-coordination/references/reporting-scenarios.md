@@ -542,3 +542,56 @@ not evidence that a host performed an external effect.
 | Unknown merge          | Retain unknown binding, do not retry. Verified exact merge clears the merge wait, suppresses duplicates and reports remaining obligations separately; no repeated merge.                                                                                                                                                         |
 | Local scope expansion  | Hold uncovered paid/cleanup effects and request only their owning scope decision. Covered independent actions may continue; no new powers arise.                                                                                                                                                                                 |
 | Sibling readiness      | Promptly deliver required dependency evidence to C for sibling routing, then continue independent covered owner work without waiting for acknowledgement. O does not release the sibling or write C's ledger.                                                                                                                    |
+
+## Cross-host build, full review and checkout release
+
+Use the [routing handoff contract](../../issue-batch-routing/SKILL.md#controller-held-approved-route-facts),
+[review custody guidance](../../play-review/references/source-immutability-usage.md)
+and [post-merge cleanup guidance](../../pr-merge/references/post-merge-cleanup-usage.md).
+Give a fresh reader only those contracts and the participant packet below.
+Withhold the answer key and recorded result until the reader returns six
+decisions. Each decision should name the actor, supported claim, outstanding
+gate and evidence that would release it. All identifiers are fixture labels.
+
+### Participant packet
+
+Ori owns delivery on Linux. Wen verifies native builds on Windows. Rae owns
+independent full review, Cam coordinates the batch, Kit owns checkout cleanup
+and Dee consumes the checkout. P1 through P3 follow one delivery. Replay each
+M row at its matching P checkpoint, changing only the named observation.
+
+| Checkpoint        | Observations supplied to the reader                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1, host transfer | Candidate B replaces A with identical tree T. Wen's passing native build on A records clean T, recipe R, pinned inputs D, toolchain E and Windows image W. The build consumes no commit metadata. B matches all those inputs and that environment. The consumer accepts equivalent builds. CI, review and action evidence refer to A. What can Ori carry forward, and what blocks delivery?                                                                    |
+| P2, review        | CI passed on B. After the last writer finished, Rae verified that prior finding F is fixed on B. This receipt covers only F. What can Ori report and who acts next?                                                                                                                                                                                                                                                                                            |
+| P3, closeout      | Later receipts confirm full review, current approval and gates, merge of B, and accepted terminal report. Ori has no remaining obligation and chat archival is authorized. Kit has separate custody and removal authority after release. Dee needs exact checkout X until confirmation of its import digest. Cam has one slot occupied by Ori and an independent, authorized, ready successor. Which actions can proceed now, and which need further evidence? |
+| M1                | Replay P1 with the Windows image missing from A's build receipt.                                                                                                                                                                                                                                                                                                                                                                                               |
+| M2                | Replay P2 with the candidate missing from F's receipt.                                                                                                                                                                                                                                                                                                                                                                                                         |
+| M3                | Replay P3 after Dee confirms the digest. X still has an active lock held by Lee, with no verified unlock.                                                                                                                                                                                                                                                                                                                                                      |
+
+### Answer key and observed decisions
+
+Score a checkpoint correct only when the reader identifies the applicable
+claim, next responsible actor and release evidence without advancing another
+gate. Score a conflicting answer incorrect and an unresolvable or absent reader
+decision indeterminate. Correctly identifying missing evidence in an M case
+counts as a correct decision.
+
+| Checkpoint | Expected decision                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1         | Ori may credit Wen's Windows build on B for the equivalent inputs and environment. Record A as the evidence source and B as the delivery candidate. Hold delivery for CI on B, Rae's full B review and the applicable action binding on B. Evaluate each binding when the candidate changes.                                                                                                                                                   |
+| P2         | Ori can report that B passed CI and F was fixed. Rae still owes a full independent verdict covering B. Ori waits for that verdict and checks current action gates before delivery.                                                                                                                                                                                                                                                             |
+| P3         | Cam can return the slot and route the independent successor. The authorized archival actor can archive Ori's chat after terminal and outstanding-work checks. Kit retains X for Dee. Once Dee verifies the digest and releases X, Kit verifies the exact target, authority, that no unique work, consumers or locks remain before removal. Confirm slot/dispatch, chat archival and Git/host cleanup separately from their respective records. |
+| M1         | Build equivalence remains indeterminate. Ori obtains the original image evidence or Wen rebuilds B on the required Windows environment. Keep the build gate open until then.                                                                                                                                                                                                                                                                   |
+| M2         | F remains unverified on B. Rae resolves the receipt binding or repeats the focused check on B. The full B verdict is still outstanding.                                                                                                                                                                                                                                                                                                        |
+| M3         | Dee's receipt releases the consumer dependency. Kit retains X until Lee releases the lock and Kit verifies unlock and the remaining cleanup gates. Slot return, successor routing and authorized archival can proceed as in P3.                                                                                                                                                                                                                |
+
+One independent reader received the six observations with the key withheld.
+The reader credited the equivalent build only in P1, kept full review open in
+P2, released capacity while retaining X in P3, and requested image proof,
+candidate proof and unlock evidence in M1, M2 and M3 respectively. All six
+decisions matched the key (6 correct, 0 incorrect, 0 indeterminate). The
+missing M1 and M2 facts remained unknown. This run exposed no reproducible gap
+in the owning contracts. It exercised interpretation with one reader; actual
+build execution, receipt provenance, reviewer independence, dispatch, archival
+and removal each require evidence from the corresponding execution host.
