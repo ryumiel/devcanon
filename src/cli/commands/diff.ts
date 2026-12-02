@@ -1,12 +1,14 @@
 import pc from "picocolors";
 import { loadConfig } from "../../config/load.js";
 import { diffAll } from "../../diff/diff.js";
+import type { DiffStatus } from "../../models/types.js";
 import type { AcceptedProvider } from "../../runtime-build/provider.js";
 import { UserError } from "../../utils/errors.js";
 import { getLogger } from "../../utils/output.js";
 
 interface DiffCommandOptions {
   target?: string;
+  summary?: boolean;
 }
 
 export async function diffAction(
@@ -33,6 +35,27 @@ export async function diffAction(
     strict,
     provider,
   );
+
+  if (options.summary) {
+    const counts: Record<DiffStatus, number> = {
+      added: 0,
+      removed: 0,
+      changed: 0,
+      "up-to-date": 0,
+      "unmanaged-conflict": 0,
+    };
+    for (const result of results) counts[result.status]++;
+
+    if (globalOpts.json) {
+      logger.json({ total: results.length, counts });
+    } else {
+      logger.info(`total: ${results.length}`);
+      for (const [status, count] of Object.entries(counts)) {
+        logger.info(`${status}: ${count}`);
+      }
+    }
+    return;
+  }
 
   const added = results.filter((r) => r.status === "added");
   const removed = results.filter((r) => r.status === "removed");

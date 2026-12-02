@@ -109,6 +109,7 @@ export function createCliProgram(
     .command("diff")
     .description("Compare generated vs installed outputs")
     .option("--target <target>", "claude or codex")
+    .option("--summary", "show total and per-status counts")
     .action((options, command) =>
       diffAction(options, command, resolveProvider),
     );
