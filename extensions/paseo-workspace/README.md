@@ -21,17 +21,16 @@ start, the host must be reachable to load that configuration.
 
 ## Install on a selected host
 
-1. Use Paseo **0.18.2** for both the daemon and the client. Keep the reviewed
-   DevCanon checkout at a stable path on the daemon machine. Paseo directory
-   installations use this source path.
+1. Use Paseo **0.18.2** for both the daemon and the client. Choose the
+   extension version from the [changelog](CHANGELOG.md).
 2. Connect the client to that host and enable plugins in **Settings → Plugins**
    for that host. Paseo runs plugins as trusted code.
 3. Run the following on the daemon machine, substituting the selected Paseo
-   home and reviewed checkout paths. Runtime dependencies are supplied by Paseo.
+   home path. Runtime dependencies are supplied by Paseo.
 
    ```sh
    paseo --home "$PASEO_TARGET_HOME" daemon status
-   paseo --home "$PASEO_TARGET_HOME" plugin install "$DEVCANON_CHECKOUT/extensions/paseo-workspace"
+   paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.1.1
    paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace
    ```
 
@@ -176,9 +175,51 @@ selected home and `devcanon-workspace` after making source changes.
 
 ## Roll back
 
-Use `paseo --home "$PASEO_TARGET_HOME" plugin disable devcanon-workspace` to
-hide the extension and keep its configured references. To uninstall, first
-copy the settings JSON to a private location if you need it, then run
-`paseo --home "$PASEO_TARGET_HOME" plugin remove devcanon-workspace`.
-Removal deletes the extension's settings. The daemon and its conversations
-remain available through Paseo.
+For a Git installation, switch versions in place on the same host. Roll back
+to the baseline, inspect the running revision, and return to 0.1.1 with:
+
+```sh
+paseo --home "$PASEO_TARGET_HOME" plugin update devcanon-workspace --ref paseo-workspace-v0.1.0
+paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace --json
+paseo --home "$PASEO_TARGET_HOME" plugin update devcanon-workspace --ref paseo-workspace-v0.1.1
+paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace --json
+```
+
+Check that the status is `running` and the reported commit matches the
+dereferenced tag in the remote repository.
+
+```sh
+git ls-remote --tags https://github.com/ryumiel/devcanon.git 'refs/tags/paseo-workspace-v*^{}'
+```
+
+When migrating an existing **directory** installation, open the configuration
+and confirm that the saved project and owner bindings are visible. Stop if
+the configuration is invalid or unavailable. Before removing the plugin,
+back up the daemon's settings file to a private directory outside the plugin
+home and verify that the copy matches byte for byte:
+
+```sh
+settings="$PASEO_TARGET_HOME/plugin-settings/devcanon-workspace/workspace.json"
+backup_dir=$(mktemp -d) &&
+  cp -p "$settings" "$backup_dir/workspace.json" && cmp "$settings" "$backup_dir/workspace.json"
+```
+
+Continue only after the comparison succeeds. Removal deletes the plugin
+settings. Remove the directory installation, restore the saved file, and
+install the tagged Git source on the same host:
+
+```sh
+paseo --home "$PASEO_TARGET_HOME" plugin remove devcanon-workspace &&
+  mkdir -p "$(dirname "$settings")" &&
+  cp -p "$backup_dir/workspace.json" "$settings" &&
+  cmp "$settings" "$backup_dir/workspace.json" &&
+  paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.1.1
+```
+
+Reopen the configuration and verify the project and owner bindings. Subsequent
+Git version switches use `plugin update --ref` and keep the host settings in place.
+
+For a directory installation that has never been configured, confirm that
+the configuration opens successfully with an empty project list and that
+the settings file is absent. In that case, remove the directory installation
+and install the tagged Git source directly.
