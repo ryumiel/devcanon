@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import {
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -11,7 +12,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   canCreateSymlinks,
   cleanupTempDir,
@@ -40,12 +41,19 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-async function makeGitWorkspace(
-  branchName = "topic/feature",
-): Promise<Workspace> {
+let seedRoot: string | undefined;
+let seed: Promise<Workspace> | undefined;
+
+afterAll(async () => {
+  if (seedRoot) await cleanupTempDir(seedRoot);
+});
+
+async function createGitSeed(): Promise<Workspace> {
+  const branchName = "topic/feature";
   const cwd = await mkdtemp(
     path.join(os.tmpdir(), "devcanon-executor-risk-signals-"),
   );
+  seedRoot = cwd;
   await execFileAsync("git", ["init", "--initial-branch=main"], { cwd });
   await execFileAsync("git", ["config", "user.name", "Test User"], { cwd });
   await execFileAsync("git", ["config", "user.email", "test@example.com"], {
@@ -64,6 +72,25 @@ async function makeGitWorkspace(
   const headSha = await git(cwd, "rev-parse", "HEAD");
   await mkdir(path.join(cwd, ".ephemeral"));
   return { cwd, baseSha, headSha, branchName };
+}
+
+async function makeGitWorkspace(
+  branchName = "topic/feature",
+): Promise<Workspace> {
+  seed ??= createGitSeed();
+  const baseline = await seed;
+  const cwd = await mkdtemp(
+    path.join(os.tmpdir(), "devcanon-executor-risk-signals-"),
+  );
+  try {
+    await cp(baseline.cwd, cwd, { recursive: true });
+    if (branchName !== baseline.branchName)
+      await git(cwd, "branch", "-m", branchName);
+    return { ...baseline, cwd, branchName };
+  } catch (error) {
+    await cleanupTempDir(cwd);
+    throw error;
+  }
 }
 
 function signalValues(overrides: Record<string, string> = {}): string {

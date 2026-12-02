@@ -21,10 +21,10 @@ disjoint Vitest shards. Both shards of each project
 are required; together they run every project file once. Ubuntu legs have a
 75-second runtime budget, except POSIX integration shard 2/2, which has 180
 seconds for its retained serial prior-thread artifact suite. The
-focused Windows PR-review lane runs its 54 actual lifecycle, lease, manifest,
-and source-immutability behaviors; its Ubuntu unit contract proves that exact
-lane selection. A separate focused Windows setup lane proves native CLI
-registration. Each test job—including checkout, setup, dependency installation,
+focused Windows PR-review lane runs native command-harness coverage and
+selected lease, manifest, and source-immutability regressions. The hosted
+Windows job runs the selection directly. A separate focused Windows setup lane
+proves native CLI registration. Each test job—including checkout, setup, dependency installation,
 and cleanup—has a three-minute hard limit, except POSIX integration shard 2/2,
 which has four minutes.
 
@@ -90,12 +90,12 @@ explicit TSX source-launcher smoke test.
 
 Installed-runtime tests accept one full source-backed provider from an
 immutable source snapshot and copy fresh writable runtime trees for each case.
-Every sync still validates its actual source. Their package-inventory case
-builds the package runtime from prepared compiler outputs before a real
-`npm pack --ignore-scripts`; the isolated packed-CLI flow separately exercises
-the `prepack` lifecycle from a clean copy of the current worktree's Git-visible
-files. This copy uses current file contents and excludes deleted files, ignored
-untracked files, and Git metadata. Copied symlinks must resolve within the
+Every sync still validates its actual source. The isolated packed-CLI flow exercises the
+\`prepack\` lifecycle and exact runtime package inventory from a clean copy of
+the current worktree's Git-visible files. The copy uses current file contents
+and excludes deleted files, ignored untracked files, and Git metadata. The
+pack fixture adds back the prepared source-build provider and runtime sibling
+to prove that an already built checkout still excludes them. Copied symlinks must resolve within the
 isolated source directory.
 
 ---
@@ -176,6 +176,20 @@ source-string, reviewer-ceremony, or fixture-only coverage without an
 authoritative consumer failure, and prefer executing the owner. Installed
 coverage is limited to concise composition—presence, parseability, packaging,
 and canonical references—not a duplicate unit/runtime failure matrix.
+
+Test support in required suites must serve a current product test or an
+executable contributor tool. Add support for a proposed test harness when its
+first consumer adopts it. Check CI selection in the lane that owns it by
+executing the intended behaviors and failing on an empty selection. Use a
+configuration-focused check when wiring needs independent verification. Keep
+test counts, test declaration syntax, and discovery probes out of product
+behavior tests.
+
+Assert source or documentation text exactly only when a named consumer uses
+the literal as executable syntax, a stable identifier, or a wire value. For an
+implementation failure, assert the observable result and retained state. For
+policy examples, read the owner data and check the example's required fields
+and relationships.
 
 When a Markdown table owns a contract, one test-only adapter parses and
 validates that table once. Source-contract and render consumers reuse the

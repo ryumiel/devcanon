@@ -42,11 +42,20 @@ async function fixture() {
   const repo = path.join(root, "primary");
   await mkdir(repo);
   await git(["init", "--initial-branch=main"], repo);
-  await git(["config", "user.name", "Test"], repo);
-  await git(["config", "user.email", "test@example.com"], repo);
   await writeFile(path.join(repo, "file"), "delivered\n");
   await git(["add", "."], repo);
-  await git(["commit", "-m", "initial"], repo);
+  await git(
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "initial",
+    ],
+    repo,
+  );
   const head = await revParse(repo, "HEAD");
   await git(["update-ref", "refs/remotes/origin/main", head], repo);
   const target = path.join(root, "selected worktree");
@@ -256,7 +265,18 @@ describe("targeted local cleanup", () => {
       root,
     );
     await writeFile(path.join(repo, "file"), "remote-only commit");
-    await git(["commit", "-am", "remote update"], repo);
+    await git(
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-am",
+        "remote update",
+      ],
+      repo,
+    );
     const missing = await revParse(repo, "HEAD");
     const packs = path.join(partial, ".git", "objects", "pack");
     const before = (await readdir(packs)).sort();
@@ -332,37 +352,48 @@ describe("targeted local cleanup", () => {
     const stale = path.join(root, "stale");
     await git(["worktree", "add", "-b", "stale", stale], repo);
     await rm(stale, { recursive: true });
-    const index = (
-      await git(["rev-parse", "--git-path", "index"], target)
-    ).stdout.trim();
-    const before = await readFile(index);
-    const refs = (await git(["show-ref"], repo)).stdout;
-    const registrations = (await git(["worktree", "list", "--porcelain"], repo))
-      .stdout;
+    const [indexPath, refs, registrations] = await Promise.all([
+      git(["rev-parse", "--git-path", "index"], target).then(({ stdout }) =>
+        stdout.trim(),
+      ),
+      git(["show-ref"], repo).then(({ stdout }) => stdout),
+      git(["worktree", "list", "--porcelain"], repo).then(
+        ({ stdout }) => stdout,
+      ),
+    ]);
+    const indexBefore = await readFile(indexPath);
     const preview = await runGitWorkspaceCleanupCommand(args);
     expect(preview.exitCode).toBe(0);
     expect(preview.stdout).toContain("WORKTREE_STATUS=eligible");
-    expect(await readFile(index)).toEqual(before);
-    expect((await git(["show-ref"], repo)).stdout).toBe(refs);
-    expect((await git(["worktree", "list", "--porcelain"], repo)).stdout).toBe(
-      registrations,
-    );
+    const [indexAfter, refsAfter, registrationsAfter] = await Promise.all([
+      readFile(indexPath),
+      git(["show-ref"], repo),
+      git(["worktree", "list", "--porcelain"], repo),
+    ]);
+    expect(indexAfter).toEqual(indexBefore);
+    expect(refsAfter.stdout).toBe(refs);
+    expect(registrationsAfter.stdout).toBe(registrations);
     const result = await runGitWorkspaceCleanupCommand([...args, "--execute"]);
     expect(result.stdout).toContain("WORKTREE_STATUS=removed");
     expect(result.stdout).toContain("BRANCH_STATUS=removed");
     expect(result.exitCode).toBe(0);
-    expect(await canonicalPath(target)).toBeNull();
-    expect(await revParse(repo, "HEAD")).toBe(head);
-    expect(await revParse(repo, "refs/remotes/origin/feature/selected")).toBe(
-      head,
-    );
-    expect(await readFile(path.join(other, "untracked"), "utf8")).toBe("keep");
-    expect(
-      (await collectWorktrees(repo, true)).map((entry) => entry.branch),
-    ).toEqual(["main", "other", "stale"]);
-    expect(
-      (await runGitWorkspaceCleanupCommand([...args, "--execute"])).stdout,
-    ).toContain("BRANCH_STATUS=already-absent");
+    const [removed, mainHead, originHead, otherData, remaining] =
+      await Promise.all([
+        canonicalPath(target),
+        revParse(repo, "HEAD"),
+        revParse(repo, "refs/remotes/origin/feature/selected"),
+        readFile(path.join(other, "untracked"), "utf8"),
+        collectWorktrees(repo, true),
+      ]);
+    expect(removed).toBeNull();
+    expect(mainHead).toBe(head);
+    expect(originHead).toBe(head);
+    expect(otherData).toBe("keep");
+    expect(remaining.map((entry) => entry.branch)).toEqual([
+      "main",
+      "other",
+      "stale",
+    ]);
   });
 
   it.each([

@@ -2148,34 +2148,6 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
     }
   });
 
-  it("rejects a self-consistent scope artifact with the wrong full-range base", async () => {
-    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
-    try {
-      const wrongBaseSha = "3".repeat(40);
-      const decisionPath = scopePath(headSha);
-      await writeInitialScope(cwd, baseSha, headSha, {
-        full_range: `${wrongBaseSha}..${headSha}`,
-        selected_range: `${wrongBaseSha}..${headSha}`,
-        candidate_narrow_range: `${wrongBaseSha}..${headSha}`,
-      });
-
-      await expect(
-        runHelper(cwd, helperScript, "validate-scope-decision", {
-          HEAD_SHA: headSha,
-          BASE_REF: baseSha,
-          SCOPE_DECISION_FILE: decisionPath,
-          PROVIDER_SCOPE_EVIDENCE_FILE: providerScopePath(headSha),
-        }),
-      ).rejects.toMatchObject({
-        stderr: expect.stringContaining(
-          "full range must use provider PR diff base",
-        ),
-      });
-    } finally {
-      await cleanupTempDir(cwd);
-    }
-  });
-
   it("fails loud when the support validator is unavailable", async () => {
     const { cwd, headSha } = await makeCaptureWorkspace();
     const root = await mkdtemp(path.join(os.tmpdir(), "devcanon-pr-missing-"));

@@ -178,21 +178,6 @@ describe("runtime build checker", () => {
     }
   });
 
-  it("verifies the derived three-leaf source sibling without a node_modules closure", async () => {
-    await expect(execFileAsync("node", [checker])).resolves.toMatchObject({
-      stderr: "",
-    });
-    await expect(
-      readdir(path.resolve("skills/devcanon-runtime/scripts/runtime")).then(
-        (files) => files.sort(),
-      ),
-    ).resolves.toEqual([
-      "THIRD_PARTY_LICENSES",
-      "devcanon-runtime.mjs",
-      "runtime-manifest.json",
-    ]);
-  });
-
   it("rejects the removed closure preparation interface", async () => {
     await expect(
       execFileAsync("node", [checker, "--prepare"]),

@@ -469,7 +469,6 @@ describe("independent completed-session cleanup", () => {
       const target = await detached("generated");
       await mkdir(path.join(target, "cache"));
       await writeFile(path.join(target, "cache", "output.json"), "generated");
-      await writeFile(path.join(target, "cache", "private.json"), "preserve");
       const args = [
         "--repo",
         repo,
@@ -479,16 +478,15 @@ describe("independent completed-session cleanup", () => {
         "--disposable-file",
         "cache/output.json",
       ];
-      const held = await cleanup([...args, "--execute"]);
-      expect(held.exitCode).toBe(1);
-      expect(held.stdout).toContain("ignored-content:cache/private.json");
-      expect(
-        await readFile(path.join(target, "cache", "private.json"), "utf8"),
-      ).toBe("preserve");
-      await rm(path.join(target, "cache", "private.json"));
-      const preview = await cleanup([...args, "--dry-run"]);
-      expect(preview.stdout).toContain("STATUS=ok");
-      expect(await canonicalPath(target)).not.toBeNull();
+      if (mode === "targeted") {
+        const privateFile = path.join(target, "cache", "private.json");
+        await writeFile(privateFile, "preserve");
+        const held = await cleanup([...args, "--execute"]);
+        expect(held.exitCode).toBe(1);
+        expect(held.stdout).toContain("ignored-content:cache/private.json");
+        await expect(readFile(privateFile, "utf8")).resolves.toBe("preserve");
+        await rm(privateFile);
+      }
       expect((await cleanup([...args, "--execute"])).exitCode).toBe(0);
       expect(await canonicalPath(target)).toBeNull();
     },

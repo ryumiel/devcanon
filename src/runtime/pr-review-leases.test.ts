@@ -12,10 +12,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { parseCLI } from "vitest/node";
-import { runPackageManager } from "../__test-helpers__/npm-pack.js";
 import { createPrReviewLeaseFixtures } from "../__test-helpers__/pr-review-lease-fixtures.js";
 import * as artifacts from "./artifacts.js";
 import { type PrReviewLease, reducePrReviewLease } from "./pr-review-leases.js";
@@ -114,191 +111,6 @@ it("refuses terminal recreation that would erase preparation failure custody", (
     }),
   ).toThrow("preparation failure history");
 });
-
-it("selects the exact issue-578 Windows PR-review lane", async () => {
-  const repositoryRoot = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "../..",
-  );
-  const packageJson = JSON.parse(
-    await readFile(path.join(repositoryRoot, "package.json"), "utf8"),
-  ) as { scripts?: Record<string, string> };
-  const lane = "test:ci:windows:pr-review";
-  const probeRoot = await commandHarness.createScratchRoot();
-  await mkdir(path.join(probeRoot, "scripts"));
-  await writeFile(
-    path.join(probeRoot, "package.json"),
-    JSON.stringify({
-      private: true,
-      scripts: { [lane]: packageJson.scripts?.[lane] },
-    }),
-  );
-  await writeFile(
-    path.join(probeRoot, "scripts/run-vitest.mjs"),
-    'console.log("PROBE_ARGS " + JSON.stringify(process.argv.slice(2)));\n',
-  );
-  const { stdout } = await runPackageManager("pnpm", ["run", lane], {
-    cwd: probeRoot,
-    timeout: 10_000,
-  });
-  const invocation = stdout
-    .split(/\r?\n/u)
-    .find((line) => line.startsWith("PROBE_ARGS "));
-  expect(invocation, "Windows lane calls the test runner").toBeDefined();
-  const [command, ...runnerArgs] = JSON.parse(
-    invocation?.slice("PROBE_ARGS ".length) ?? "[]",
-  ) as string[];
-  expect(command).toBe("run");
-  expect(parseCLI(["vitest", "run", ...runnerArgs]).options).toMatchObject({
-    project: ["unit"],
-    testTimeout: 12_000,
-    fileParallelism: false,
-  });
-
-  const rootIdentitySource = await readFile(
-    path.join(
-      repositoryRoot,
-      "src/__test-helpers__/pr-review-root-identity.test.ts",
-    ),
-    "utf8",
-  );
-  const rootIdentitySourceFile = ts.createSourceFile(
-    "pr-review-root-identity.test.ts",
-    rootIdentitySource,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  let rootSuiteCount = 0;
-  const windowsRegistrations: boolean[] = [];
-  const isWindowsRunIf = (node: ts.CallExpression): boolean => {
-    if (!ts.isCallExpression(node.expression)) return false;
-    const runIf = node.expression;
-    if (
-      !ts.isPropertyAccessExpression(runIf.expression) ||
-      !ts.isIdentifier(runIf.expression.expression) ||
-      runIf.expression.expression.text !== "test" ||
-      runIf.expression.name.text !== "runIf"
-    ) {
-      return false;
-    }
-    const condition = runIf.arguments[0];
-    return (
-      condition !== undefined &&
-      ts.isBinaryExpression(condition) &&
-      condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
-      ts.isPropertyAccessExpression(condition.left) &&
-      ts.isIdentifier(condition.left.expression) &&
-      condition.left.expression.text === "process" &&
-      condition.left.name.text === "platform" &&
-      ts.isStringLiteral(condition.right) &&
-      condition.right.text === "win32"
-    );
-  };
-  const visitRootIdentity = (node: ts.Node, insideRootSuite = false): void => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "describe" &&
-      ts.isStringLiteral(node.arguments[0]) &&
-      node.arguments[0].text === "pr-review root identity" &&
-      node.arguments[1] !== undefined &&
-      (ts.isArrowFunction(node.arguments[1]) ||
-        ts.isFunctionExpression(node.arguments[1]))
-    ) {
-      rootSuiteCount += 1;
-      ts.forEachChild(node.arguments[1].body, (child) =>
-        visitRootIdentity(child, true),
-      );
-      return;
-    }
-    if (ts.isCallExpression(node) && isWindowsRunIf(node)) {
-      windowsRegistrations.push(insideRootSuite);
-    }
-    ts.forEachChild(node, (child) => visitRootIdentity(child, insideRootSuite));
-  };
-  visitRootIdentity(rootIdentitySourceFile);
-  expect(rootSuiteCount).toBe(1);
-  expect(windowsRegistrations).toEqual([true]);
-
-  type LaneTestInventory = {
-    file: string;
-    name: string;
-    projectName: string;
-  };
-  const compareInventory = (
-    left: LaneTestInventory,
-    right: LaneTestInventory,
-  ): number => {
-    const leftKey = `${left.file}\0${left.name}\0${left.projectName}`;
-    const rightKey = `${right.file}\0${right.name}\0${right.projectName}`;
-    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
-  };
-  const sortInventory = (inventory: LaneTestInventory[]) =>
-    [...inventory].sort(compareInventory);
-  // Collect the effective lane, then compare complete suites with the
-  // unfiltered Vitest inventory so ordinary test titles can be edited.
-  const collect = async (args: string[]): Promise<LaneTestInventory[]> => {
-    const collection = await commandHarness.listVitestTests(
-      repositoryRoot,
-      args,
-    );
-    expect(collection.exitCode, collection.stderr).toBe(0);
-    expect(collection.stderr).toBe("");
-    const inventory = JSON.parse(collection.stdout) as LaneTestInventory[];
-    return inventory.map(({ file, ...entry }) => ({
-      ...entry,
-      file: path.relative(repositoryRoot, file).split(path.sep).join("/"),
-    }));
-  };
-  const fullSuiteFiles = [
-    "src/__test-helpers__/pr-review-command-harness.test.ts",
-    "src/__test-helpers__/pr-review-process-protocol.test.ts",
-    "src/__test-helpers__/pr-review-root-identity.test.ts",
-    "src/__test-helpers__/pr-review-process-lifecycle.test.ts",
-  ];
-  const collectedInventory = await collect(runnerArgs);
-  const completeSuites = await collect([
-    "--project",
-    "unit",
-    "--no-file-parallelism",
-    ...fullSuiteFiles,
-  ]);
-  const targetedTests = {
-    "src/runtime/pr-review-leases.test.ts": [
-      "rejects stale or mismatched gated result evidence: presentation-mismatch",
-      "rejects stale or mismatched gated result evidence: stale-timestamp",
-    ],
-    "src/runtime/pr-review-manifests.test.ts": [
-      "requires explicit provider evidence input for adapter scope validation",
-    ],
-    "src/runtime/source-immutability.test.ts": [
-      "rejects noncanonical retained fingerprint path ../outside before verify or cleanup deletion",
-      "rejects noncanonical retained fingerprint path /absolute before verify or cleanup deletion",
-    ],
-  };
-  const expectedTargetedTests = Object.entries(targetedTests).flatMap(
-    ([file, titles]) =>
-      titles.map((name) => ({ file, name, projectName: "unit" })),
-  );
-
-  expect(collectedInventory).toHaveLength(54);
-  const selectedFullSuites = collectedInventory.filter(({ file }) =>
-    fullSuiteFiles.includes(file),
-  );
-  const selectedTargets = collectedInventory
-    .filter(({ file }) => !fullSuiteFiles.includes(file))
-    .map((entry) => ({
-      ...entry,
-      name: entry.name.split(" > ").at(-1) ?? entry.name,
-    }));
-  expect(sortInventory(selectedFullSuites)).toEqual(
-    sortInventory(completeSuites),
-  );
-  expect(sortInventory(selectedTargets)).toEqual(
-    sortInventory(expectedTargetedTests),
-  );
-}, 45_000);
 
 function createLease(): PrReviewLease {
   return reducePrReviewLease(null, identity, {
@@ -4399,36 +4211,49 @@ describe("pr-review lease Git cleanup safety", () => {
     }
   });
 
-  it("keeps post-removal metadata writes outside git-removal failure handling", async () => {
-    const source = await readFile(
-      path.join(process.cwd(), "src/runtime/pr-review-leases.ts"),
-      "utf8",
-    );
-    const cleanupStart = source.indexOf("async function cleanupWorktree()");
-    const cleanupEnd = source.indexOf(
-      "\nfunction shouldRecordCleanupMetadata",
-      cleanupStart,
-    );
-    const cleanupSource = source.slice(cleanupStart, cleanupEnd);
-    const removalCall = cleanupSource.indexOf(
-      'await execFileAsync("git", args);',
-    );
-    const removalCatch = cleanupSource.indexOf("  } catch {", removalCall);
-    const postRemovalSuccessPath = cleanupSource.indexOf(
-      "\n\n  if (shouldRecordCleanupMetadata(decision)) {",
-      removalCatch,
-    );
-    const removedMetadata = cleanupSource.indexOf(
-      '"removed",\n      false,',
-      postRemovalSuccessPath,
-    );
-
-    expect(cleanupStart).toBeGreaterThan(-1);
-    expect(cleanupEnd).toBeGreaterThan(cleanupStart);
-    expect(removalCall).toBeGreaterThan(-1);
-    expect(removalCatch).toBeGreaterThan(removalCall);
-    expect(postRemovalSuccessPath).toBeGreaterThan(removalCatch);
-    expect(removedMetadata).toBeGreaterThan(postRemovalSuccessPath);
+  it("reports a lease write failure after successful Git removal and preserves the prior lease", async () => {
+    const { tempRoot, primary, worktree, physicalPrimary, physicalWorktree } =
+      await makeRegisteredWorkspace("pr-review-post-removal-write-failure-");
+    try {
+      process.chdir(physicalPrimary);
+      setLeaseCommandEnv(physicalPrimary, physicalWorktree);
+      const derived = await runPrReviewLeasesCommand(["derive-path"]);
+      expect(derived.exitCode).toBe(0);
+      const leaseFile = derived.stdout.trim();
+      const { worktreeDigest } = identityFromLeaseFile(
+        leaseFile,
+        physicalWorktree,
+      );
+      const original = JSON.stringify(
+        abortedCommandLease(leaseFile, physicalWorktree, worktreeDigest),
+      );
+      const leasePath = path.join(primary, leaseFile);
+      await writeFile(leasePath, original);
+      process.env.LEASE_FILE = leaseFile;
+      const publish = vi
+        .spyOn(artifacts, "writeTextAtomically")
+        .mockRejectedValueOnce(
+          new Error("injected cleanup metadata write failure"),
+        );
+      try {
+        const result = await runPrReviewLeasesCommand(["cleanup-worktree"]);
+        expect(result).toMatchObject({
+          exitCode: 1,
+          stdout: "",
+          stderr: expect.stringContaining(
+            "injected cleanup metadata write failure",
+          ),
+        });
+        expect(publish).toHaveBeenCalledTimes(1);
+        await expect(lstat(worktree)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(readFile(leasePath, "utf8")).resolves.toBe(original);
+      } finally {
+        publish.mockRestore();
+      }
+    } finally {
+      process.chdir(originalCwd);
+      await rm(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it("skips cleanup targets that are clean separate clones, not registered worktrees", async () => {

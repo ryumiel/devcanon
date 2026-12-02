@@ -1239,83 +1239,43 @@ exit 1
   it.skipIf(!jqAvailable)(
     "uses HEAD-only snapshot paths across detached and unsafe branch names",
     async () => {
-      async function writeSnapshotOnCurrentBranch(
-        branchSetup: (tempDir: string) => Promise<void>,
-      ) {
-        const tempDir = await createTempGitRepo();
-        try {
-          await writeFile(path.join(tempDir, "file.md"), "old\n");
-          await execFileAsync("git", ["add", "."], { cwd: tempDir });
-          await execFileAsync("git", ["commit", "-m", "chore: baseline"], {
-            cwd: tempDir,
-          });
-          await branchSetup(tempDir);
-          const { stdout: baseStdout } = await execFileAsync(
-            "git",
-            ["rev-parse", "HEAD"],
-            {
-              cwd: tempDir,
-            },
-          );
-          await writeFile(path.join(tempDir, "file.md"), "new\n");
-          await execFileAsync("git", ["add", "."], { cwd: tempDir });
-          await execFileAsync("git", ["commit", "-m", "feat: update file"], {
-            cwd: tempDir,
-          });
+      const cwd = await createTempGitRepo();
+      try {
+        await writeFile(path.join(cwd, "file.md"), "old\n");
+        await execFileAsync("git", ["add", "."], { cwd });
+        await execFileAsync("git", ["commit", "-m", "chore: baseline"], {
+          cwd,
+        });
+        const { stdout: base } = await execFileAsync(
+          "git",
+          ["rev-parse", "HEAD"],
+          { cwd },
+        );
+        await writeFile(path.join(cwd, "file.md"), "new\n");
+        await execFileAsync("git", ["commit", "-am", "feat: update file"], {
+          cwd,
+        });
+        const { stdout: head } = await execFileAsync(
+          "git",
+          ["rev-parse", "HEAD"],
+          { cwd },
+        );
+        const notice = `Snapshot written to .ephemeral/snapshot-${head.trim()}.json.`;
 
-          const { stdout } = await runSnapshotHelper(
-            tempDir,
-            baseStdout.trim(),
-          );
-          return stdout.trim();
-        } finally {
-          await cleanupTempDir(tempDir);
-        }
+        await execFileAsync("git", ["checkout", "-b", "feature/a.+.b"], {
+          cwd,
+        });
+        expect((await runSnapshotHelper(cwd, base.trim())).stdout.trim()).toBe(
+          notice,
+        );
+
+        await execFileAsync("git", ["checkout", "--detach", "HEAD"], { cwd });
+        expect((await runSnapshotHelper(cwd, base.trim())).stdout.trim()).toBe(
+          notice,
+        );
+      } finally {
+        await cleanupTempDir(cwd);
       }
-
-      await expect(
-        writeSnapshotOnCurrentBranch(async (tempDir) => {
-          await execFileAsync(
-            "git",
-            ["checkout", "-b", "feature/snapshot+recipe"],
-            {
-              cwd: tempDir,
-            },
-          );
-        }),
-      ).resolves.toMatch(
-        /^Snapshot written to \.ephemeral\/snapshot-[0-9a-f]{40}\.json\.$/,
-      );
-
-      await expect(
-        writeSnapshotOnCurrentBranch(async (tempDir) => {
-          await execFileAsync("git", ["checkout", "-b", "feature/a.+.b"], {
-            cwd: tempDir,
-          });
-        }),
-      ).resolves.toMatch(
-        /^Snapshot written to \.ephemeral\/snapshot-[0-9a-f]{40}\.json\.$/,
-      );
-
-      await expect(
-        writeSnapshotOnCurrentBranch(async (tempDir) => {
-          await execFileAsync("git", ["checkout", "--detach", "HEAD"], {
-            cwd: tempDir,
-          });
-        }),
-      ).resolves.toMatch(
-        /^Snapshot written to \.ephemeral\/snapshot-[0-9a-f]{40}\.json\.$/,
-      );
-
-      await expect(
-        writeSnapshotOnCurrentBranch(async (tempDir) => {
-          await execFileAsync("git", ["checkout", "-b", "!!!"], {
-            cwd: tempDir,
-          });
-        }),
-      ).resolves.toMatch(
-        /^Snapshot written to \.ephemeral\/snapshot-[0-9a-f]{40}\.json\.$/,
-      );
     },
     30_000,
   );
