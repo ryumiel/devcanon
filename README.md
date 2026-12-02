@@ -104,6 +104,14 @@ To run the registered CLI from another directory with the stable checkout's
 config, pass its absolute config path before the subcommand.
 
 ```sh
+devcanon --config "/absolute/path/to/devcanon/devcanon.config.yaml" config path
+```
+
+The command prints the absolute path to the selected config file. Check that
+it matches the `devcanon.config.yaml` in your intended stable checkout before
+running sync with the same path.
+
+```sh
 devcanon --config "/absolute/path/to/devcanon/devcanon.config.yaml" sync
 ```
 
