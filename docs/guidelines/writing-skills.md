@@ -182,6 +182,17 @@ description: <Capability — what the skill does>. Use when <triggering conditio
   one-liner can substitute for the body and cause the model to skip nuance the
   body owns.
 
+Run this command from the root of your source checkout to inspect its catalog
+before rendering or installing a change.
+
+```sh
+devcanon --config ./devcanon.config.yaml list --descriptions
+```
+
+Under `Skills:`, find the `branch-review` entry. Compare the name before the
+colon and the text after it with the `name` and `description` fields in
+[`skills/branch-review/SKILL.md`](../../skills/branch-review/SKILL.md).
+
 For the full rule, examples, red flags, and mechanical constraints, see
 [`../specs/skills.md`](../specs/skills.md) § Description style.
 
