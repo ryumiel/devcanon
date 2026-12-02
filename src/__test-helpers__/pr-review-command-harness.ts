@@ -255,25 +255,6 @@ export class PrReviewCommandHarness {
     return this.runWithDeadline(command, args, options, deadlineMs);
   }
 
-  listVitestTests(repositoryRoot: string, args: readonly string[]) {
-    // Collection starts a new Vitest instance and transforms the test modules.
-    // Both sequential inventories must fit inside the selector test's 45s budget.
-    return this.runWithDeadline(
-      process.execPath,
-      [
-        path.join(repositoryRoot, "node_modules/vitest/vitest.mjs"),
-        "list",
-        "--json",
-        "--pool",
-        "threads",
-        "--poolOptions.threads.singleThread",
-        ...args,
-      ],
-      { cwd: repositoryRoot },
-      12_000,
-    );
-  }
-
   private async runWithDeadline(
     command: string,
     args: readonly string[],

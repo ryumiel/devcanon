@@ -55,6 +55,36 @@ function documentedDispatches(
   return calls;
 }
 
+function routePrompts(markdown: string, routeId: string): Map<string, string> {
+  const rows = markdown.split("\n");
+  const cells = (row: string) =>
+    row
+      .trim()
+      .split("|")
+      .slice(1, -1)
+      .map((value) => value.trim());
+  const header = rows.findIndex((row) => {
+    const columns = cells(row);
+    return columns.includes("Route") && columns.includes("Prompt");
+  });
+  const columns = cells(rows[header] ?? "");
+  const routeColumn = columns.indexOf("Route");
+  const promptColumn = columns.indexOf("Prompt");
+  const prompts = new Map<string, string>();
+  if (header < 0) return prompts;
+  for (const row of rows.slice(header + 2)) {
+    if (!row.trimStart().startsWith("|")) break;
+    const fields = cells(row);
+    const [route, branch] = Array.from(
+      fields[routeColumn].matchAll(/`([^`]+)`/gu),
+      ([, value]) => value,
+    );
+    const prompt = fields[promptColumn]?.match(/^`([^`]+)`$/u)?.[1];
+    if (route === routeId && branch && prompt) prompts.set(branch, prompt);
+  }
+  return prompts;
+}
+
 describe("agent routing and mutation policy owner", () => {
   it("parses the complete skill and active route set route inventories", async () => {
     const [owner, sourceSkills] = await Promise.all([
@@ -219,7 +249,10 @@ describe("agent routing and mutation policy owner", () => {
       );
       expect(dispatches, id).toHaveLength(clauses.length);
       const models = new Map(modelBindingAssignments(source));
-      for (const { role, capability, effort } of clauses) {
+      const prompts = clauses.some(({ branchId }) => branchId)
+        ? routePrompts(source, id)
+        : new Map<string, string>();
+      for (const { role, capability, effort, branchId } of clauses) {
         const matches = dispatches.filter(
           ({ agent_type, reasoning_effort }) =>
             agent_type === role && reasoning_effort === effort,
@@ -235,6 +268,8 @@ describe("agent routing and mutation policy owner", () => {
         expect(config.modelProfiles[profile].codex).toMatch(/\S/u);
         expect(dispatch.fork_turns, id).toBe("none");
         expect(dispatch.message, id).toMatch(/\S/u);
+        if (branchId)
+          expect(dispatch.message, branchId).toBe(prompts.get(branchId));
       }
     }
   });

@@ -23,7 +23,8 @@ are required; together they run every project file once. Ubuntu legs have a
 seconds for its retained serial prior-thread artifact suite. The
 focused Windows PR-review lane runs native command-harness coverage and
 selected lease, manifest, and source-immutability regressions. The hosted
-Windows job runs the selection directly. A separate focused Windows setup lane
+Windows job runs the selection once and requires a passing result for each
+configured regression group. A separate focused Windows setup lane
 proves native CLI registration. Each test job—including checkout, setup, dependency installation,
 and cleanup—has a three-minute hard limit, except POSIX integration shard 2/2,
 which has four minutes.
@@ -91,7 +92,7 @@ explicit TSX source-launcher smoke test.
 Installed-runtime tests accept one full source-backed provider from an
 immutable source snapshot and copy fresh writable runtime trees for each case.
 Every sync still validates its actual source. The isolated packed-CLI flow exercises the
-\`prepack\` lifecycle and exact runtime package inventory from a clean copy of
+`prepack` lifecycle and exact runtime package inventory from a clean copy of
 the current worktree's Git-visible files. The copy uses current file contents
 and excludes deleted files, ignored untracked files, and Git metadata. The
 pack fixture adds back the prepared source-build provider and runtime sibling

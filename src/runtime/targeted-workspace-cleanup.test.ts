@@ -492,6 +492,26 @@ describe("targeted local cleanup", () => {
     ).toHaveLength(2);
   });
 
+  it("reports an already-absent checkout and branch without retrying either removal", async () => {
+    const fixture = await controlledTarget();
+    await rm(fixture.target, { recursive: true });
+    fixture.state.registered = false;
+    fixture.state.branchHead = "";
+    const result = await runGitWorkspaceCleanupCommand([
+      ...fixture.args,
+      "--execute",
+    ]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain("WORKTREE_STATUS=already-absent");
+    expect(result.stdout).toContain("BRANCH_STATUS=already-absent");
+    expect(fixture.remove).not.toHaveBeenCalled();
+    expect(
+      fixture.command.mock.calls.some(
+        ([command]) => command[0] === "update-ref",
+      ),
+    ).toBe(false);
+  });
+
   it("does not dereference a symbolic branch during an absent-target retry", async () => {
     const fixture = await controlledTarget();
     await rm(fixture.target, { recursive: true });
