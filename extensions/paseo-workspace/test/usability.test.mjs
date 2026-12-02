@@ -65,8 +65,24 @@ test("show only the matching GitHub issue title and state", async () => {
         return Response.json(response(number, state));
       },
     );
-    assert.deepEqual(details, { title: `Issue ${number}`, state });
+    assert.equal(details.title, `Issue ${number}`);
+    assert.equal(details.state, state);
+    assert.equal(details.scope, undefined);
+    assert.ok(Number.isFinite(Date.parse(details.observedAt)));
   }
+});
+
+test("GitHub provides a bounded issue-body excerpt and the reader dates the observation", async () => {
+  const details = await readMetadata(projects, "demo/one", 11, async () =>
+    Response.json(
+      response(11, "open", {
+        body: "A".repeat(900),
+        observedAt: "2000-01-01T00:00:00Z",
+      }),
+    ),
+  );
+  assert.equal(details.scope, "A".repeat(800) + "…");
+  assert.notEqual(details.observedAt, "2000-01-01T00:00:00Z");
 });
 
 test("unconfigured identities never reach GitHub", async () => {

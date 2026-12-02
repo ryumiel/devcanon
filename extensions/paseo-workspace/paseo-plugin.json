@@ -1,6 +1,6 @@
 {
   "id": "devcanon-workspace",
   "name": "DevCanon",
-  "description": "Open configured GitHub issues and their existing Paseo conversations.",
+  "description": "Review project decisions, issue progress and evidence, and open the responsible Paseo conversation.",
   "requirements": { "paseo": "0.18.2" }
 }

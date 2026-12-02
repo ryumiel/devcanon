@@ -1,5 +1,9 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { binding } from "./binding.ts";
+import { contextMatchesRepository, issueContext } from "./context.ts";
+export type { Binding } from "./binding.ts";
+import type { Binding } from "./binding.ts";
 
 export const repositorySlug = z
   .string()
@@ -10,30 +14,50 @@ export const repositorySlug = z
   .refine((slug) => !/\/\.{1,2}$/.test(slug), "Use a repository name.")
   .transform((slug) => slug.toLowerCase());
 
-const identifier = z
+// A host operator selects one canonical file. RPC callers can only select a repository.
+export const ledgerPath = z
   .string()
-  .min(1)
-  .max(256)
-  .regex(/^[\w.-]+$/, "Use the exact Paseo ID.");
-const binding = z.strictObject({ serverId: identifier, agentId: identifier });
-export type Binding = z.infer<typeof binding>;
+  .max(2048)
+  .refine((value) => {
+    const path = value.replaceAll("\\", "/");
+    if (!/^(?:[A-Za-z]:)?\//.test(path) || /[\u0000-\u001f]/.test(path))
+      return false;
+    const parts = path.replace(/^(?:[A-Za-z]:)?\//, "").split("/");
+    return (
+      parts.at(-1) === "ledger.json" &&
+      parts.includes(".ephemeral") &&
+      parts.every((part) => part && part !== "." && part !== "..")
+    );
+  }, "Use the canonical absolute path to ledger.json beneath .ephemeral on the daemon.");
 
 export const issueNumber = z.number().int().positive();
 const issue = z.strictObject({
   number: issueNumber,
   owner: binding.optional(),
+  context: issueContext.optional(),
 });
 
 const project = z
   .strictObject({
     repository: repositorySlug,
     mainDiscussion: binding.optional(),
+    coordinator: binding.optional(),
+    ledgerPath: ledgerPath.optional(),
     issues: z.array(issue).default([]),
   })
   .refine(
     ({ issues }) =>
       new Set(issues.map(({ number }) => number)).size === issues.length,
     "Issue numbers must be unique within each repository.",
+  )
+  .refine(
+    ({ repository, issues }) =>
+      issues.every(
+        (issue) =>
+          !issue.context ||
+          contextMatchesRepository(repository, issue.number, issue.context),
+      ),
+    "Issue context sources must match their configured repository and issue.",
   );
 
 export const configuration = z

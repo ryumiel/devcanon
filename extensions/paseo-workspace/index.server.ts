@@ -1,4 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { readProjectLedger } from "./server/read-ledger.ts";
+import { projectLedger } from "./shared/ledger.ts";
 import { issueMetadata, readMetadata } from "./shared/metadata.ts";
 import { workspaceSettings } from "./shared/settings.ts";
 
@@ -9,6 +11,20 @@ export default function contribute(server: PluginServerContext) {
     return saved.status === "ready"
       ? readMetadata(saved.values.projects, repository, number)
       : null;
+  });
+  server.handle(projectLedger, async ({ repository }) => {
+    const saved = await settings.read();
+    if (saved.status !== "ready")
+      return {
+        status: "unavailable" as const,
+        observedAt: new Date().toISOString(),
+        items: [],
+      };
+    return readProjectLedger(
+      saved.values.projects.find(
+        (project) => project.repository === repository,
+      ),
+    );
   });
   return () => {};
 }

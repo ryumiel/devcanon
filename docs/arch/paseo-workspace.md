@@ -10,7 +10,7 @@ lives in this repository. Install it explicitly on a selected Paseo host. The De
 The desktop and browser clients share the same project and Issue view.
 Paseo continues to own conversations, editor, terminal and diff views.
 
-## Initial navigation on Paseo 0.18.2
+## Navigation on Paseo 0.18.2
 
 The sidebar row opens a Paseo screen. Screen params carry the selected GitHub
 repository and issue number. An explicit host-scoped settings document
@@ -30,9 +30,12 @@ for an unarchived agent. Recheck just before navigating. On a lost connection,
 an open screen can retain previously loaded tracker links for this host.
 An offline host never supplies an actionable conversation destination.
 
-The sections below describe the broader design. Additional tracker reads, ledger reads,
-coordinator and focused discussion links, and attention views require
-additional delivery.
+The optional extension reads the project's selected ledger on the daemon.
+The client joins each returned row to a configured GitHub issue. Tracker
+state, ledger waits and Paseo permission requests keep separate source
+labels and observation times. Operator-maintained handoff notes carry the
+time and source recorded by the operator. Only the current ledger request
+or a current Paseo permission can supply a decision action.
 
 ## Sources and components
 
@@ -47,8 +50,8 @@ additional delivery.
 ## Data flow and identity
 
 On project open or refresh, the client requests a scoped project snapshot.
-A host-side reader fetches the configured sources independently and returns
-displayable facts, observation times and per-source errors. The client joins
+The daemon reads GitHub and the configured ledger. The client independently
+refetches explicitly bound sessions through the pinned SDK. The client joins
 Issues by tracker, repository identity and Issue identifier. A session
 destination includes the host and session identity. Titles, branch names and
 timestamps alone cannot establish a binding. The same Issue may have an owner
@@ -91,11 +94,12 @@ loads and refreshes.
 
 1. **External discussion references.** Check supported references to discussions
    hosted outside Paseo. Label the destination when it opens another application.
-2. **Human attention.** Validate ledger access against a real coordinator and
-   compare one displayed wait with its source. Check which pending permission
-   requests are observable and how resolution is detected. Keep unsupported
-   sources visibly unavailable. Navigation alone does not satisfy the full
-   product acceptance criteria.
+2. **Human attention.** The controller publishes and retires structured
+   requests through the existing digest-checked ledger writer. A bare wait
+   reason cannot identify a question or recipient. For native permissions,
+   the SDK exposes pending requests for reachable sessions. A cleared request
+   establishes that it is no longer pending. Verification and the user's
+   decision remain separate source facts.
 3. **W3, authorized launch.** After runtime routing is qualified for the
    selected host, the coordinator may delegate an approved route to the existing
    router. Preserve its original binding on an uncertain create and reconcile
