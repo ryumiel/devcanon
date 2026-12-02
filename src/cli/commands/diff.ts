@@ -6,6 +6,7 @@ import { UserError } from "../../utils/errors.js";
 import { getLogger } from "../../utils/output.js";
 
 interface DiffCommandOptions {
+  check?: boolean;
   target?: string;
 }
 
@@ -33,6 +34,10 @@ export async function diffAction(
     strict,
     provider,
   );
+
+  if (options.check) {
+    process.exitCode = results.some((r) => r.status !== "up-to-date") ? 4 : 0;
+  }
 
   const added = results.filter((r) => r.status === "added");
   const removed = results.filter((r) => r.status === "removed");
