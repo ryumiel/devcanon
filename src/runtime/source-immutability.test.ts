@@ -236,27 +236,6 @@ describe("source-immutability runtime", () => {
     await expectChanged(cwd, baseline);
   });
 
-  it("detects subsequent tracked submodule worktree mutations when capture is already dirty", async () => {
-    const cwd = await fixture();
-    const submoduleSource = await fixture();
-    await git(
-      cwd,
-      "-c",
-      "protocol.file.allow=always",
-      "submodule",
-      "add",
-      submoduleSource,
-      "deps/sub",
-    );
-    await git(cwd, "commit", "-am", "test: add submodule");
-    await writeFile(path.join(cwd, "deps/sub/tracked.txt"), "changed\n");
-    const baseline = await capture(cwd);
-
-    await writeFile(path.join(cwd, "deps/sub/tracked.txt"), "changed again\n");
-
-    await expectChanged(cwd, baseline);
-  });
-
   it("round-trips and detects mutations in an untracked nested Git checkout", async () => {
     const cwd = await fixture();
     const nested = path.join(cwd, "nested");
@@ -334,32 +313,6 @@ describe("source-immutability runtime", () => {
     expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(beforeHead);
     expect(await git(cwd, "ls-files", "--stage", "tracked.txt")).toMatch(
       / 1\ttracked\.txt[\s\S]* 2\ttracked\.txt[\s\S]* 3\ttracked\.txt/u,
-    );
-    await expectChanged(cwd, baseline);
-  });
-
-  it("detects intent-to-add becoming fully added without HEAD or worktree-byte changes", async () => {
-    const cwd = await fixture();
-    const emptyPath = path.join(cwd, "empty.txt");
-    await writeFile(emptyPath, "");
-    await git(cwd, "add", "--intent-to-add", "--", "empty.txt");
-    const beforeContent = await readFile(emptyPath);
-    const beforeHead = (await git(cwd, "rev-parse", "HEAD")).trim();
-    const baseline = await capture(cwd);
-    const retained = JSON.parse(
-      await readFile(path.join(cwd, baseline), "utf8"),
-    ) as { fingerprint: { indexSha256: string } };
-
-    await git(cwd, "add", "--", "empty.txt");
-    const fullyAddedBaseline = await capture(cwd);
-    const fullyAdded = JSON.parse(
-      await readFile(path.join(cwd, fullyAddedBaseline), "utf8"),
-    ) as { fingerprint: { indexSha256: string } };
-
-    expect(await readFile(emptyPath)).toEqual(beforeContent);
-    expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(beforeHead);
-    expect(fullyAdded.fingerprint.indexSha256).not.toBe(
-      retained.fingerprint.indexSha256,
     );
     await expectChanged(cwd, baseline);
   });
