@@ -1,0 +1,6 @@
+{
+  "id": "devcanon-workspace",
+  "name": "DevCanon",
+  "description": "Open configured GitHub issues and their existing Paseo conversations.",
+  "requirements": { "paseo": "0.18.2" }
+}
