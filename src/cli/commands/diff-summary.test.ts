@@ -8,7 +8,9 @@ vi.mock("../../config/load.js", () => ({ loadConfig: vi.fn() }));
 vi.mock("../../diff/diff.js", () => ({ diffAll: vi.fn() }));
 
 const originalLogger = getLogger();
+const originalExitCode = process.exitCode;
 afterEach(() => {
+  process.exitCode = originalExitCode;
   setLogger(originalLogger);
   vi.restoreAllMocks();
 });
@@ -76,6 +78,22 @@ describe("diff --summary", () => {
     ]);
     expect(vi.mocked(diffAll).mock.lastCall?.[1]).toBe("claude");
   });
+
+  it.each([
+    { status: "up-to-date", exitCode: 0 },
+    { status: "changed", exitCode: 4 },
+  ] as const)(
+    "reports a $status item and exits $exitCode with --check",
+    async ({ status, exitCode }) => {
+      process.exitCode = undefined;
+      const summary = JSON.parse(
+        await report([item(status)], "--check", "--summary", "--json"),
+      );
+      expect(summary.total).toBe(1);
+      expect(summary.counts[status]).toBe(1);
+      expect(process.exitCode).toBe(exitCode);
+    },
+  );
 
   it("preserves the detailed JSON array by default", async () => {
     const results = [item("changed")];
