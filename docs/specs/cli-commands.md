@@ -413,6 +413,14 @@ Reports:
 - changed
 - unmanaged conflicts
 
+For a CI drift check, run `devcanon diff --check`. A successful comparison
+exits with status 4 when any selected output is added, removed, changed, or in
+unmanaged conflict. It exits with status 0 when all selected outputs are up to
+date or the selection is empty. Use `--target claude` or `--target codex` to
+limit the comparison. With or without `--check`, text and `--json` reports
+have the same format, and errors retain exit codes 1–3. Without `--check`, a
+successful comparison exits with status 0 even when it finds drift.
+
 Changed agent files use a line-based patch. Skill-directory changes are
 reported as status summaries.
 

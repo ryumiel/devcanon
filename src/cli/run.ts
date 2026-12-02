@@ -108,6 +108,7 @@ export function createCliProgram(
   program
     .command("diff")
     .description("Compare generated vs installed outputs")
+    .option("--check", "exit with status 4 when selected outputs differ")
     .option("--target <target>", "claude or codex")
     .action((options, command) =>
       diffAction(options, command, resolveProvider),
