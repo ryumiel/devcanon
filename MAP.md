@@ -113,6 +113,10 @@ Quick navigation index for the DevCanon repository.
 
 ## Architecture and decisions
 
+- Where is the Paseo workspace design? -> [Product intent](docs/product-requirements/paseo-workspace.md), [behavior](docs/specs/paseo-workspace.md), [architecture](docs/arch/paseo-workspace.md)
+
+- How do I install the optional Paseo workspace extension? -> [Operator guide](extensions/paseo-workspace/README.md)
+
 - Where is the system architecture overview? -> [`docs/arch/overview.md`](docs/arch/overview.md)
 - Where are architecture decision records? -> [`docs/adr/`](docs/adr/)
 - Where is the ADR template? -> [`docs/adr/adr-template.md`](docs/adr/adr-template.md)

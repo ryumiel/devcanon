@@ -28,6 +28,8 @@ slices, outcome-level sequencing, appetite, and validation signals.
 - [Portable AFDS Toolkit](portable-afds-toolkit.md)
 - [Markdown Structure Parsing](markdown-structure-parsing.md)
 
+- [Issue-centric workspace for Paseo](paseo-workspace.md)
+
 ## Lifecycle
 
 1. Create or update a product requirements document when product intent is not

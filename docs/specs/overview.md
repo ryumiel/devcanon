@@ -20,6 +20,8 @@ behavior, requirements, boundaries, acceptance criteria, verification
 expectations, and agent-facing context for behavior stable enough to execute
 against.
 
+See also the proposed [Paseo workspace navigation and attention](paseo-workspace.md) for the optional extension.
+
 ## Behavior Scope
 
 DevCanon is a user-wide Node.js CLI and source library for portable AFDS skills,

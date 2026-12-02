@@ -1,0 +1,108 @@
+# Paseo workspace architecture
+
+Architecture for the [product requirements](../product-requirements/paseo-workspace.md)
+and [behavior specification](../specs/paseo-workspace.md).
+
+## System boundary
+
+The optional [DevCanon workspace extension](../../extensions/paseo-workspace/README.md)
+lives in this repository. Install it explicitly on a selected Paseo host. The DevCanon CLI and normal skill installation can run independently.
+The desktop and browser clients share the same project and Issue view.
+Paseo continues to own conversations, editor, terminal and diff views.
+
+## Initial navigation on Paseo 0.18.2
+
+The sidebar row opens a Paseo screen. Screen params carry the selected GitHub
+repository and issue number. An explicit host-scoped settings document
+contains the project's issue references and optional owner and Main Discussion
+bindings. The daemon entry only registers this document. GitHub content is
+read in GitHub after following the canonical source link. No GitHub or
+coordination credentials are required by the extension.
+
+The client uses the public Paseo host directory, exact agent refetch and
+`navigation.openAgent` APIs. The configured host ID must match the selected
+installation. The refetch must return the matching host and agent identity
+for an unarchived agent. Recheck just before navigating. On a lost connection,
+an open screen can retain previously loaded tracker links for this host.
+An offline host never supplies an actionable conversation destination.
+
+The sections below describe the broader design. Tracker reads, ledger reads,
+coordinator and focused discussion links, and attention views require
+additional delivery.
+
+## Sources and components
+
+| Component                  | Responsibility                                                                                                                                                                                           |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Project configuration      | Select the repository, allowed host and optional delegated batch ledger. Store explicit discussion references where a supported binding is unavailable. Validate a reference before enabling navigation. |
+| Tracker reader             | Read Issue identity, title and lifecycle from the tracker and PR facts from the forge. First adapter targets GitHub.                                                                                     |
+| Coordination reader        | Read the selected ledger through an authorized read path. Resolve current Issue ownership, batch waits and next actor using the existing routing contract.                                               |
+| Paseo reader and navigator | Resolve a workspace or session on a specific host, observe accessible permission requests, and open an existing destination through a supported client action.                                           |
+| Project view               | Join observations, show their origin and freshness, render decision requests separately from machine waits, and link back to sources.                                                                    |
+
+## Data flow and identity
+
+On project open or refresh, the client requests a scoped project snapshot.
+A host-side reader fetches the configured sources independently and returns
+displayable facts, observation times and per-source errors. The client joins
+Issues by tracker, repository identity and Issue identifier. A session
+destination includes the host and session identity. Titles, branch names and
+timestamps alone cannot establish a binding. The same Issue may have an owner
+and several discussions with distinct roles.
+
+The tracker owns Issue lifecycle, the ledger owns the coordination wait, and
+Paseo owns session reachability. If they disagree, expose the conflicting facts
+and the coordinator link. A cached view can support reading during an outage.
+Verify the destination when opening it. A cache can be discarded and rebuilt
+from sources and explicit references. It holds no approvals, pending effects or
+authoritative copy of the batch ledger.
+
+## Resolving the next action
+
+Start from a configured project even when the tracker returns zero Issues.
+A single Issue uses its accepted body for scope and its bound accountable
+owner for delivery. Read repository artifact references and PR evidence for
+the actual result. Link back to the requester. Distinguish an absent batch
+from a configured batch whose ledger is offline. For a delegated batch, join
+tracker dependencies to observed ledger waits and link successors to the
+specific result accepted. A delegated verifier is a separate role from the
+Issue owner. Missing authority or evidence stays unknown.
+
+Resolve an actionable question from the authoritative request and its verified
+destination. This can be Main Discussion, the coordinator, the owner, or the
+native permission session. Keep that destination separate from the accountable
+Issue owner. On stale, missing or unreachable request bindings, show the
+available context and last observation and suppress the decision action.
+
+## Access and failure boundaries
+
+Keep credentials on the host behind existing authorized read interfaces.
+Expose only selected project facts to the client. Tracker text is display
+content. Neither rendering it nor following a source link authorizes commands.
+Restrict ledger reads to configured project paths. Opening a session delegates
+ordinary chat and permissions to Paseo. The Relay remains independent of page
+loads and refreshes.
+
+## Delivery boundaries and open design decisions
+
+1. **External discussion references.** Check supported references to discussions
+   hosted outside Paseo. Label the destination when it opens another application.
+2. **Human attention.** Validate ledger access against a real coordinator and
+   compare one displayed wait with its source. Check which pending permission
+   requests are observable and how resolution is detected. Keep unsupported
+   sources visibly unavailable. Navigation alone does not satisfy the full
+   product acceptance criteria.
+3. **W3, authorized launch.** After runtime routing is qualified for the
+   selected host, the coordinator may delegate an approved route to the existing
+   router. Preserve its original binding on an uncertain create and reconcile
+   before any retry. Prefer explicit host capability mappings.
+4. **W4, event integration.** Treat a tracker or Hub event as a signal for the
+   coordinator to reread authoritative state and its route key. Repeated events
+   cannot grant authority or create another owner.
+5. **W5, focused handoff.** When the need is confirmed, open a focused session
+   with purpose, artifact links, constraints and question. Return the accepted
+   direction, rationale, remaining questions and Issue update to the origin.
+   W1 can already display such links when supplied by existing sources.
+
+The initial extension uses operator-managed settings and no central service
+or workflow database.
