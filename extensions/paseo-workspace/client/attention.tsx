@@ -173,7 +173,7 @@ export function Attention({ issueNumber }: { issueNumber?: number }) {
       );
   }
   const withEvidence = issues.filter((i) => i.context?.evidence);
-  if (cards.length === 0 && withEvidence.length && !issueNumber) {
+  if (issueNumber === undefined) {
     for (const issue of withEvidence)
       cards.push(
         <Panel key={issue.number} accent>
@@ -198,7 +198,7 @@ export function Attention({ issueNumber }: { issueNumber?: number }) {
         </Panel>,
       );
   }
-  if (!cards.length && issueNumber === undefined && ledger.status === "ready") {
+  if (issueNumber === undefined && ledger.status === "ready") {
     for (const item of ledger.last?.items ?? []) {
       if (!item.evidence.length) continue;
       cards.push(

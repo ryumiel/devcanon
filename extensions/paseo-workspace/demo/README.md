@@ -36,6 +36,13 @@ node demo/verify.mjs "$DEMO_RUN" permission
 test ! -e "$DEMO_RUN/focused/permission-probe.txt"
 ```
 
+To check the interaction with an independently recorded result, repeat the
+pending-request setup and run `node demo/verify.mjs "$DEMO_RUN" permission-handoff`
+or `node demo/verify.mjs "$DEMO_RUN" permission-ledger`. Each case consumes
+one pending fixture request. The test opens the evidence from the
+[first cleared observation](evidence/permission-ledger-cleared.png) and
+again after the [subsequent refresh](evidence/permission-ledger-current.png).
+
 To stop the fixture daemon, run:
 
 ```sh

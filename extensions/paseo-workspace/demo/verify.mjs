@@ -384,6 +384,75 @@ async function testPermission() {
     { code: "ENOENT" },
   );
 }
+// Keep one overview mounted throughout both reads. A second browser view
+// exercises the first acknowledgement's button without resetting that state.
+async function testPermissionEvidence(source) {
+  const name = "permission-" + source;
+  const isHandoff = source === "handoff";
+  const result = isHandoff ? "Earlier parser trace" : "Earlier launcher log";
+  const actor =
+    "Next actor · " +
+    (isHandoff ? "Investigation reviewer" : "Launcher reviewer");
+  const detail = isHandoff
+    ? "The prior parser run preserved the quoted argument."
+    : "The prior launcher run received two arguments.";
+  const confirmation = /^No pending permissions in /;
+  const text = (view, label) =>
+    view
+      .getByText(label, { exact: typeof label === "string" })
+      .filter({ visible: true })
+      .first();
+  const action = (view, label) =>
+    view.getByRole("button", { name: label, exact: true });
+  async function openEvidence(view) {
+    await text(view, result).waitFor();
+    await text(view, actor).waitFor();
+    await action(view, "Review evidence").click();
+    await text(view, "Issue #244 · Evidence").waitFor();
+    await text(view, detail).waitFor();
+    await text(view, actor).waitFor();
+  }
+
+  await select(name);
+  const firstClick = await browser.newPage();
+  try {
+    await firstClick.goto(html);
+    await action(firstClick, "DevCanon").click();
+    for (const view of [page, firstClick]) {
+      await action(view, "Open requesting session").waitFor();
+      await text(view, "Command · touch permission-probe.txt").waitFor();
+    }
+
+    cli("stop", fixture.agents.focused.agentId);
+    for (const view of [page, firstClick]) {
+      await action(view, "Refresh sources").click();
+      await text(view, confirmation).waitFor();
+      await text(view, result).waitFor();
+      await text(view, actor).waitFor();
+      assert.equal(await action(view, "Open requesting session").count(), 0);
+    }
+    await capture(name + "-cleared");
+    await openEvidence(firstClick);
+
+    await refresh();
+    await text(page, confirmation).waitFor({ state: "hidden" });
+    await text(page, /unconfirmed permission state/).waitFor({
+      state: "hidden",
+    });
+    await text(page, result).waitFor();
+    assert.equal(await text(page, confirmation).count(), 0);
+    assert.equal(await text(page, "Permission cleared").count(), 0);
+    assert.equal(await action(page, "Open requesting session").count(), 0);
+    await capture(name + "-current");
+    await openEvidence(page);
+    await assert.rejects(
+      readFile(join(root, "focused", "permission-probe.txt")),
+      { code: "ENOENT" },
+    );
+  } finally {
+    await firstClick.close();
+  }
+}
 try {
   const cases = process.argv.slice(3);
   for (const name of cases.length ? cases : ["empty", "batch", "single"]) {
@@ -393,6 +462,8 @@ try {
       empty: testEmpty,
       single: testSingle,
       permission: testPermission,
+      "permission-handoff": () => testPermissionEvidence("handoff"),
+      "permission-ledger": () => testPermissionEvidence("ledger"),
     }[name];
     assert(action, "Unknown scenario");
     await action();

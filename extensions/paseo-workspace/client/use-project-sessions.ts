@@ -42,8 +42,7 @@ export function useProjectSessions(
                 state: online && authorized.has(id) ? "loading" : "unavailable",
                 last:
                   last?.last?.binding.serverId === hostId ? last.last : null,
-                resolved:
-                  last?.last?.binding.serverId === hostId && last.resolved,
+                resolved: false,
               },
             ];
           }),

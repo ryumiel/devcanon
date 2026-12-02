@@ -128,9 +128,10 @@ See the [ledger setup and request format](ledger.md).
 
 Paseo 0.18.2 exposes pending permissions on a freshly fetched agent. The
 overview checks bound sessions, including a delegated verifier when configured.
-A permission opens the session where it arose. After the request clears, the
-SDK snapshot establishes only that it is no longer pending. Inspect the
-session or its result artifact for the outcome.
+A permission opens the session where it arose. The first refresh that finds
+a previously pending session clear shows an acknowledgement. The next clear
+refresh removes it. Recorded results and their next actions remain available
+throughout. Inspect the session or result artifact for the outcome.
 
 Use the [handoff configuration guide](context.md) for a focused discussion,
 a verifier, a dated investigation result or its return destination. Each

@@ -112,6 +112,32 @@ export function scenario(name, root, { serverId, agents }) {
         summary: "The requester decides whether to delegate a fix.",
       };
     }
+    if (name === "permission-handoff") {
+      context.nextActor = "Investigation reviewer";
+      context.evidence = {
+        label: "Earlier parser trace",
+        url: source(244) + "#issuecomment-1",
+        summary: "The prior parser run preserved the quoted argument.",
+      };
+    }
+    if (name === "permission-ledger") {
+      project.ledgerPath = join(root, "ledger.json");
+      ledger = {
+        repository,
+        controller: { host: "local", thread_id: "demo-controller" },
+        items: [
+          {
+            source_issue_identifier: key(244),
+            source_state: "OPEN",
+            evidence: [
+              "Earlier launcher log",
+              "The prior launcher run received two arguments.",
+            ],
+            next_actor: "Launcher reviewer",
+          },
+        ],
+      };
+    }
     project.issues = [{ number: 244, owner: binding("owner"), context }];
   }
   return { configuration: { projects: [project] }, ledger };

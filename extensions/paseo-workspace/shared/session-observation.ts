@@ -110,8 +110,7 @@ export function sessionState(
     state: "current",
     last: observation,
     resolved:
-      observation.totalPermissions === 0 &&
-      (!!previous?.last?.totalPermissions || !!previous?.resolved),
+      observation.totalPermissions === 0 && !!previous?.last?.totalPermissions,
   };
 }
 

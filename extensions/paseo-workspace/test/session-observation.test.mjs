@@ -109,6 +109,22 @@ test("a failed refresh retains dated history; only a fresh empty list clears a p
   assert.equal(sessionState(undefined, cleared.last).resolved, false);
 });
 
+test("clearance is reported only on the first current empty observation after a pending request", async () => {
+  const requestObserved = await observe(snapshot([request]));
+  const empty = await observe(snapshot([]));
+  const pending = sessionState(undefined, requestObserved);
+  assert.equal(pending.resolved, false);
+  const cleared = sessionState(pending, empty);
+  assert.equal(cleared.resolved, true);
+  const stillEmpty = sessionState(cleared, await observe(snapshot([])));
+  assert.equal(stillEmpty.state, "current");
+  assert.equal(stillEmpty.resolved, false);
+  assert.equal(
+    sessionState(sessionState(stillEmpty, requestObserved), empty).resolved,
+    true,
+  );
+});
+
 test("bounded excerpts retain pending count without copying arbitrary provider payloads", async () => {
   const result = await observe(
     snapshot(

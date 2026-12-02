@@ -83,7 +83,7 @@ export function IssueRow({
   const githubStatus =
     metadata.status === "unavailable"
       ? "GitHub details unavailable"
-      : metadata.last
+      : metadata.status === "ready" && metadata.last
         ? `GitHub ${metadata.last.state}`
         : "Loading GitHub details…";
   const lastObserved =
