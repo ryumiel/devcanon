@@ -3,11 +3,17 @@ import { constants } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { windowsPrReviewArguments } from "./windows-pr-review-lane.mjs";
+
 const windows = process.platform === "win32";
 const vitest = fileURLToPath(
   new URL("vitest.mjs", import.meta.resolve("vitest/package.json")),
 );
-const child = spawn(process.execPath, [vitest, ...process.argv.slice(2)], {
+const runnerArgs =
+  process.argv[2] === "windows-pr-review"
+    ? windowsPrReviewArguments()
+    : process.argv.slice(2);
+const child = spawn(process.execPath, [vitest, ...runnerArgs], {
   detached: !windows,
   stdio: "inherit",
 });

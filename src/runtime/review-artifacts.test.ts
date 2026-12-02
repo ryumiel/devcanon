@@ -31,7 +31,12 @@ import {
   captureGitFixtures,
   makeCaptureWorkspace,
 } from "../__test-helpers__/pr-review-capture-fixture.js";
-import { createReviewEnvelope } from "../__test-helpers__/review-evidence.js";
+import {
+  createReviewEnvelope,
+  currentReviewEnvelope,
+  targetedEnvelope,
+  targetedFinding,
+} from "../__test-helpers__/review-evidence.js";
 import { parseGitNumstatZ } from "./git-diff-parser.js";
 import {
   type ReviewFileIdentity,
@@ -3262,6 +3267,117 @@ async function writeCaptureText(text: string): Promise<string> {
   await writeFile(file, text);
   return file;
 }
+
+describe("targeted review evidence validation", () => {
+  const head = "a".repeat(40);
+
+  it("rejects malformed types for every enum field", () => {
+    const baseline = currentReviewEnvelope(head, [
+      { ...targetedFinding(head), critic: "INVALID" },
+    ]);
+    baseline.prior_dispositions = [
+      {
+        id: "old",
+        origin_head_sha: head,
+        assessed_head_sha: head,
+        status: "resolved",
+        reason: "Disproved",
+      },
+    ];
+    const cases = [
+      ["findings", 0, "assessment", "state"],
+      ["findings", 0, "assessment", "selection"],
+      ["findings", 0, "assessment", "verification"],
+      ["verification", "state"],
+      ["findings", 0, "critic"],
+      ["findings", 0, "severity"],
+      ["findings", 0, "category"],
+      ["findings", 0, "anchor"],
+      ["prior_dispositions", 0, "status"],
+      ["incomplete_review_routes", 0, "route"],
+      ["incomplete_review_routes", 0, "disposition"],
+    ];
+    for (const keys of cases) {
+      for (const kind of ["array", "object", "number", "boolean", "null"]) {
+        const value =
+          keys[0] === "incomplete_review_routes"
+            ? (targetedEnvelope(head) as Record<string, unknown>)
+            : structuredClone(baseline);
+        if (keys[0] === "incomplete_review_routes")
+          value.incomplete_review_routes = [
+            { route: "independent-review", disposition: "FAILED" },
+          ];
+        let target = value;
+        for (const key of keys.slice(0, -1))
+          target = target[key] as Record<string, unknown>;
+        const key = keys.at(-1);
+        if (key === undefined) throw new Error("Empty enum path");
+        const original = target[key];
+        target[key] =
+          kind === "array"
+            ? [original]
+            : kind === "object"
+              ? { value: original }
+              : kind === "number"
+                ? 1
+                : kind === "boolean"
+                  ? true
+                  : null;
+        expect(
+          () => validateTargetedReviewEvidence(value),
+          `${keys.join(".")} ${kind}`,
+        ).toThrow();
+      }
+    }
+  });
+
+  it("rejects malformed presentation overrides", () => {
+    const value = currentReviewEnvelope(head, [targetedFinding(head)]);
+    expect(() => validateTargetedReviewEvidence(value)).not.toThrow();
+    for (const { name, overrides, critic = "VALID" } of [
+      { name: "non-array metadata", overrides: null },
+      {
+        name: "unknown identity",
+        overrides: [{ id: "unknown", action: "drop" }],
+      },
+      {
+        name: "forbidden evidence key",
+        overrides: [{ id: "F1", action: "drop", critic: null }],
+      },
+      {
+        name: "duplicate identity",
+        overrides: [
+          { id: "F1", action: "drop" },
+          { id: "F1", action: "drop" },
+        ],
+      },
+      {
+        name: "array severity",
+        overrides: [
+          {
+            id: "F1",
+            action: "reclassify",
+            severity: ["Nit"],
+            category: "Logic",
+          },
+        ],
+      },
+      {
+        name: "unknown action",
+        overrides: [{ id: "F1", action: "resolve" }],
+      },
+      {
+        name: "invalidated evidence",
+        critic: "INVALID",
+        overrides: [{ id: "F1", action: "drop" }],
+      },
+    ]) {
+      value.presentation_overrides = overrides;
+      (value.findings as Record<string, unknown>[])[0].critic = critic;
+      expect(() => validateTargetedReviewEvidence(value), name).toThrow();
+    }
+  });
+});
 
 describe("PR-review scope notice runtime", () => {
   const fullScope = {

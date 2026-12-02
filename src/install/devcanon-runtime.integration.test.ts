@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import {
   chmod,
   cp,
@@ -12,7 +11,6 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import {
   afterAll,
   afterEach,
@@ -33,10 +31,6 @@ import {
 } from "../__test-helpers__/fixtures.js";
 import { installTestLogger } from "../__test-helpers__/logger.js";
 import type { TestLoggerResult } from "../__test-helpers__/logger.js";
-import {
-  parseNpmPackInventory,
-  runPackageManager,
-} from "../__test-helpers__/npm-pack.js";
 import type { InstallMode, ResolvedConfig } from "../config/schema.js";
 import type { AcceptedProvider } from "../runtime-build/provider.js";
 import { pathExists } from "../utils/fs.js";
@@ -45,7 +39,6 @@ import { uninstall } from "./uninstall.js";
 
 const symlinkAvailable = await canCreateSymlinks();
 const executableModeMutable = await canMutateExecutableMode();
-const execFileAsync = promisify(execFile);
 let provider: AcceptedProvider;
 let runtimeFixtureTemplate: string;
 
@@ -100,50 +93,6 @@ describe("devcanon-runtime sync", () => {
 
   afterAll(async () => {
     await cleanupTempDir(templateRoot);
-  });
-
-  it("publishes the support runtime skill with packaged installs", async () => {
-    await execFileAsync(
-      process.execPath,
-      ["scripts/check-runtime-build.mjs", "--build-package"],
-      { cwd: process.cwd(), windowsHide: true },
-    );
-    const packed = parseNpmPackInventory(
-      (
-        await runPackageManager("npm", ["pack", "--json", "--ignore-scripts"], {
-          cwd: process.cwd(),
-        })
-      ).stdout,
-      "devcanon",
-    );
-    const archivePath = path.resolve(packed.filename);
-    try {
-      const packedPaths = packed.files.map((file) => file.path);
-      expect(
-        packedPaths.filter(
-          (packedPath) =>
-            packedPath.startsWith("dist/devcanon-runtime/") ||
-            packedPath.startsWith("skills/devcanon-runtime/"),
-        ),
-      ).toEqual([
-        "dist/devcanon-runtime/package/devcanon-runtime.mjs",
-        "dist/devcanon-runtime/package/runtime-manifest.json",
-        "dist/devcanon-runtime/package/THIRD_PARTY_LICENSES",
-        "skills/devcanon-runtime/config/runtime-config.json",
-        "skills/devcanon-runtime/scripts/devcanon-runtime.sh",
-        "skills/devcanon-runtime/scripts/resolve-bash.mjs",
-      ]);
-      expect(packedPaths).toEqual(
-        expect.not.arrayContaining([
-          "dist/cli/source.js",
-          "dist/devcanon-runtime/source-build/devcanon-runtime.mjs",
-          "dist/runtime-build/producer.js",
-          "skills/devcanon-runtime/scripts/runtime/devcanon-runtime.mjs",
-        ]),
-      );
-    } finally {
-      await rm(archivePath, { force: true });
-    }
   });
 
   it("installs runtime files in copy mode and records the runtime manifest hash", async () => {

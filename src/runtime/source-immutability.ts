@@ -420,7 +420,7 @@ function canonicalizeGitListedPath(value: Buffer): Buffer {
   return value;
 }
 
-async function completeIndexEntryState(root: string): Promise<Buffer> {
+export async function completeIndexEntryState(root: string): Promise<Buffer> {
   // These stable, NUL-delimited plumbing views jointly cover entry identity,
   // stage, assume-unchanged, skip-worktree, fsmonitor-valid, and intent-to-add
   // state without including mutable index stat-cache fields.
@@ -929,7 +929,7 @@ function requireSameHandoff(
   }
 }
 
-async function validateFreshHandoff(
+export async function validateFreshHandoff(
   root: string,
   handoff: string | undefined,
 ): Promise<void> {

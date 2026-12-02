@@ -1,5 +1,12 @@
 import { execFile } from "node:child_process";
-import { access, copyFile, mkdir, writeFile } from "node:fs/promises";
+import {
+  access,
+  appendFile,
+  copyFile,
+  mkdir,
+  readFile,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
@@ -220,6 +227,12 @@ describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
       primaryDir,
     );
     await writeFile(path.join(linkedDir, "dirty.txt"), "dirty\n", "utf-8");
+    await appendFile(
+      path.join(primaryDir, ".git", "info", "exclude"),
+      "\nprimary.cache\n",
+    );
+    const primaryCache = path.join(primaryDir, "primary.cache");
+    await writeFile(primaryCache, "retain\n");
 
     const blocked = await runScript(
       ["--repo", primaryDir, "--execute"],
@@ -238,66 +251,6 @@ describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
     expect(forced.code).toBe(0);
     expect(output.STATUS).toBe("ok");
     expect(await pathExists(linkedDir)).toBe(false);
-  });
-
-  it("retains arbitrary ignored files despite a clean Git status", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const primaryDir = await createOriginRepo(rootDir);
-    const linkedDir = path.join(rootDir, "ignored linked");
-
-    await writeFile(path.join(primaryDir, ".gitignore"), "*.cache\n", "utf-8");
-    await runGit(["add", ".gitignore"], primaryDir);
-    await runGit(["commit", "-m", "chore: ignore cache files"], primaryDir);
-    await runGit(["push", "origin", "main"], primaryDir);
-    await runGit(
-      ["worktree", "add", "-b", "feature/ignored", linkedDir],
-      primaryDir,
-    );
-    await writeFile(path.join(linkedDir, "local.cache"), "cache\n", "utf-8");
-
-    const dryRun = await runScript(
-      ["--repo", primaryDir, "--dry-run"],
-      rootDir,
-    );
-    const dryRunOutput = parseKeyValueOutput(dryRun.stdout);
-
-    expect(dryRun.code).toBe(0);
-    expect(dryRunOutput.STATUS).toBe("blocked");
-    expect(dryRunOutput.DIRTY_WORKTREES).toBe("0");
-    expect(await pathExists(linkedDir)).toBe(true);
-
-    const result = await runScript(
-      ["--repo", primaryDir, "--execute"],
-      rootDir,
-    );
-
-    expect(result.code).toBe(1);
-    expect(parseKeyValueOutput(result.stdout).STATUS).toBe("blocked");
-    expect(await pathExists(linkedDir)).toBe(true);
-    expect(result.stdout).toContain("ignored-content:local.cache");
-  });
-
-  it("does not block cleanup when the primary worktree has only ignored files", async () => {
-    const rootDir = await createTempDir();
-    tempDirs.push(rootDir);
-    const primaryDir = await createOriginRepo(rootDir);
-
-    await writeFile(path.join(primaryDir, ".gitignore"), "*.cache\n", "utf-8");
-    await runGit(["add", ".gitignore"], primaryDir);
-    await runGit(["commit", "-m", "chore: ignore cache files"], primaryDir);
-    await runGit(["push", "origin", "main"], primaryDir);
-    await writeFile(path.join(primaryDir, "local.cache"), "cache\n", "utf-8");
-
-    const result = await runScript(
-      ["--repo", primaryDir, "--dry-run"],
-      rootDir,
-    );
-    const output = parseKeyValueOutput(result.stdout);
-
-    expect(result.code).toBe(0);
-    expect(output.STATUS).toBe("ok");
-    expect(output.DIRTY_WORKTREES).toBe("0");
-    expect(result.stdout).not.toContain("DIRTY_WORKTREE=");
+    await expect(readFile(primaryCache, "utf8")).resolves.toBe("retain\n");
   });
 });

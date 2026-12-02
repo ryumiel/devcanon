@@ -300,6 +300,16 @@ describe("packaged passive runtime", () => {
     try {
       await Promise.all([mkdir(archives), mkdir(consumer), mkdir(library)]);
       const packSource = await createPackSource(root);
+      for (const relativePath of [
+        "dist/devcanon-runtime/source-build",
+        "skills/devcanon-runtime/scripts/runtime",
+      ]) {
+        await cp(
+          path.join(repositoryRoot, relativePath),
+          path.join(packSource, relativePath),
+          { recursive: true },
+        );
+      }
       const packed = parseNpmPackInventory(
         (
           await runPackageManager(
@@ -311,29 +321,30 @@ describe("packaged passive runtime", () => {
         "devcanon",
       );
       const packedPaths = packed.files.map((file) => file.path).sort();
+      expect(
+        packedPaths.filter(
+          (leaf) =>
+            leaf.startsWith("dist/devcanon-runtime/") ||
+            leaf.startsWith("skills/devcanon-runtime/"),
+        ),
+      ).toEqual([
+        "dist/devcanon-runtime/package/THIRD_PARTY_LICENSES",
+        "dist/devcanon-runtime/package/devcanon-runtime.mjs",
+        "dist/devcanon-runtime/package/runtime-manifest.json",
+        "skills/devcanon-runtime/config/runtime-config.json",
+        "skills/devcanon-runtime/scripts/devcanon-runtime.sh",
+        "skills/devcanon-runtime/scripts/resolve-bash.mjs",
+      ]);
       expect(packedPaths).toEqual(
         expect.arrayContaining([
           "dist/cli/index.js",
-          "dist/devcanon-runtime/package/THIRD_PARTY_LICENSES",
-          "dist/devcanon-runtime/package/devcanon-runtime.mjs",
-          "dist/devcanon-runtime/package/runtime-manifest.json",
           "dist/runtime-build/provider.js",
-          "skills/devcanon-runtime/config/runtime-config.json",
-          "skills/devcanon-runtime/scripts/devcanon-runtime.sh",
-          "skills/devcanon-runtime/scripts/resolve-bash.mjs",
           "skills/issue-batch-coordination/references/github-push-relay-usage.md",
           "skills/issue-batch-coordination/scripts/github-push-relay.mjs",
         ]),
       );
-      expect(
-        packedPaths.filter(
-          (packedPath) =>
-            packedPath.startsWith("dist/devcanon-runtime/source-build/") ||
-            packedPath.startsWith("skills/devcanon-runtime/scripts/runtime/") ||
-            packedPath === "dist/cli/source.js" ||
-            packedPath === "dist/runtime-build/producer.js",
-        ),
-      ).toEqual([]);
+      expect(packedPaths).not.toContain("dist/cli/source.js");
+      expect(packedPaths).not.toContain("dist/runtime-build/producer.js");
 
       const tarball = path.join(archives, packed.filename);
       requireContainedPath(archives, tarball, "packed tarball");

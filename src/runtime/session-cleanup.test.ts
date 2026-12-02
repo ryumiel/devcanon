@@ -39,10 +39,7 @@ async function createSessionSeed() {
   await writeFile(path.join(repo, "source"), "base\n");
   await git(["add", "."], repo);
   await git(["commit", "-m", "initial"], repo);
-  const origin = path.join(root, "origin.git");
-  await git(["init", "--bare", "--initial-branch=main", origin], root);
-  await git(["remote", "add", "origin", origin], repo);
-  await git(["push", "origin", "main"], repo);
+  await git(["update-ref", "refs/remotes/origin/main", "HEAD"], repo);
   return { root, head: await revParse(repo, "HEAD") };
 }
 
@@ -69,12 +66,7 @@ async function fixture() {
   const root = await createScratchRoot();
   roots.push(root);
   const repo = path.join(root, "primary");
-  const origin = path.join(root, "origin.git");
-  await Promise.all([
-    cp(path.join(source, "primary"), repo, { recursive: true }),
-    cp(path.join(source, "origin.git"), origin, { recursive: true }),
-  ]);
-  await git(["remote", "set-url", "origin", origin], repo);
+  await cp(path.join(source, "primary"), repo, { recursive: true });
   async function detached(name: string) {
     const target = path.join(root, name);
     await git(["worktree", "add", "--detach", target, head], repo);
@@ -469,7 +461,6 @@ describe("independent completed-session cleanup", () => {
       const target = await detached("generated");
       await mkdir(path.join(target, "cache"));
       await writeFile(path.join(target, "cache", "output.json"), "generated");
-      await writeFile(path.join(target, "cache", "private.json"), "preserve");
       const args = [
         "--repo",
         repo,
@@ -479,16 +470,15 @@ describe("independent completed-session cleanup", () => {
         "--disposable-file",
         "cache/output.json",
       ];
-      const held = await cleanup([...args, "--execute"]);
-      expect(held.exitCode).toBe(1);
-      expect(held.stdout).toContain("ignored-content:cache/private.json");
-      expect(
-        await readFile(path.join(target, "cache", "private.json"), "utf8"),
-      ).toBe("preserve");
-      await rm(path.join(target, "cache", "private.json"));
-      const preview = await cleanup([...args, "--dry-run"]);
-      expect(preview.stdout).toContain("STATUS=ok");
-      expect(await canonicalPath(target)).not.toBeNull();
+      if (mode === "targeted") {
+        const privateFile = path.join(target, "cache", "private.json");
+        await writeFile(privateFile, "preserve");
+        const held = await cleanup([...args, "--execute"]);
+        expect(held.exitCode).toBe(1);
+        expect(held.stdout).toContain("ignored-content:cache/private.json");
+        await expect(readFile(privateFile, "utf8")).resolves.toBe("preserve");
+        await rm(privateFile);
+      }
       expect((await cleanup([...args, "--execute"])).exitCode).toBe(0);
       expect(await canonicalPath(target)).toBeNull();
     },
@@ -603,7 +593,13 @@ describe("independent completed-session cleanup", () => {
     const head = await revParse(target, "HEAD");
     await git(["merge", "--squash", head], repo);
     await git(["commit", "-m", "squash delivery"], repo);
-    await git(["push", "origin", "main"], repo);
+    await git(["update-ref", "refs/remotes/origin/main", "HEAD"], repo);
+    const ancestry = await git(
+      ["merge-base", "--is-ancestor", head, "refs/remotes/origin/main"],
+      repo,
+      [0, 1],
+    );
+    expect(ancestry.exitCode).toBe(1);
     const args = [
       "--repo",
       repo,
@@ -618,7 +614,9 @@ describe("independent completed-session cleanup", () => {
       "WORKTREE_STATUS=eligible",
     );
     expect((await git(["count-objects", "-v"], repo)).stdout).toBe(before);
-    expect((await cleanup([...args, "--execute"])).exitCode).toBe(0);
+    const result = await cleanup([...args, "--execute"]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(await canonicalPath(target)).toBeNull();
   });
 
   it.each(["missing", "invalid"])(

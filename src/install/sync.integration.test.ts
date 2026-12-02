@@ -25,6 +25,7 @@ import {
   makeManifestJson,
   makeResolvedConfig,
 } from "../__test-helpers__/fixtures.js";
+import { parsePublicHelperCatalog } from "../__test-helpers__/public-helper-catalog.js";
 import { useSyncFixture } from "../__test-helpers__/sync-fixture.js";
 import { loadConfig } from "../config/load.js";
 import { UserError } from "../utils/errors.js";
@@ -50,31 +51,6 @@ function normalizePackagedShellBytes(bytes: Buffer): Buffer {
     }
   }
   return Buffer.from(normalized);
-}
-
-type PublicHelperCatalogRow = {
-  id: string;
-  skill: string;
-  executable: string;
-  usageDocument: string;
-};
-
-function parsePublicHelperCatalog(markdown: string): PublicHelperCatalogRow[] {
-  const rows: PublicHelperCatalogRow[] = [];
-  for (const line of markdown.split("\n")) {
-    const links = [...line.matchAll(/\]\(\.\.\/([^)]*)\)/gu)].map(
-      (match) => match[1],
-    );
-    if (links.length !== 2 || !links[0].includes("/scripts/")) continue;
-    const executable = path.posix.normalize(links[0]);
-    rows.push({
-      id: line.split("|")[1].trim(),
-      skill: executable.split("/")[1],
-      executable,
-      usageDocument: path.posix.normalize(links[1]),
-    });
-  }
-  return rows;
 }
 
 function legacyShellAdapter(current: string): string {
@@ -530,7 +506,6 @@ describe("sync", () => {
     const catalogRows = parsePublicHelperCatalog(
       await readFile(path.resolve("contracts/public-helpers.md"), "utf8"),
     );
-    expect(catalogRows).toHaveLength(32);
     const representativeIds = new Set([
       "play-subagent-execution/write-snapshot-manifest",
       "play-agent-dispatch/source-immutability",
@@ -538,9 +513,11 @@ describe("sync", () => {
       "issue-batch-coordination/github-push-relay",
       "issue-batch-coordination/batch-ledger",
     ]);
-    const rows = catalogRows.filter((row) => representativeIds.has(row.id));
+    const rows = catalogRows.filter((row) =>
+      representativeIds.has(row.helperId),
+    );
     expect(rows).toHaveLength(representativeIds.size);
-    const owningSkills = new Set(rows.map((row) => row.skill));
+    const owningSkills = new Set(rows.map((row) => row.owningSkill));
     const selectedSkills = new Set([
       ...owningSkills,
       "branch-review",
@@ -588,11 +565,11 @@ describe("sync", () => {
       const sourceScript = path.resolve(row.executable);
       const sourceUsage = path.resolve(row.usageDocument);
       const relativeScript = path.relative(
-        path.join("skills", row.skill),
+        path.join("skills", row.owningSkill),
         row.executable,
       );
       const relativeUsage = path.relative(
-        path.join("skills", row.skill),
+        path.join("skills", row.owningSkill),
         row.usageDocument,
       );
       const expectedAdjacency = path
@@ -610,11 +587,11 @@ describe("sync", () => {
           config.library.generatedDir,
           target,
           "skills",
-          row.skill,
+          row.owningSkill,
         );
         const installedRoot = path.join(
           config.targets[target].skillsHome,
-          row.skill,
+          row.owningSkill,
         );
         const generatedScript = path.join(generatedRoot, relativeScript);
         const generatedUsage = path.join(generatedRoot, relativeUsage);

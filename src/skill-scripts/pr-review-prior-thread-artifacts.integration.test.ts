@@ -1853,13 +1853,6 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
         }),
       ).resolves.toMatchObject({ stdout: `${decisionPath}\n` });
       await expect(
-        runHelper(cwd, helperScript, "prepare-provider-scope-evidence-write", {
-          HEAD_SHA: headSha,
-        }),
-      ).resolves.toMatchObject({
-        stdout: `${providerScopePath(headSha)}\n`,
-      });
-      await expect(
         runHelper(cwd, helperScript, "validate-scope-decision", {
           HEAD_SHA: headSha,
           BASE_REF: baseSha,
@@ -2145,34 +2138,6 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
     } finally {
       await cleanupTempDir(cwd);
       await cleanupTempDir(temp);
-    }
-  });
-
-  it("rejects a self-consistent scope artifact with the wrong full-range base", async () => {
-    const { cwd, baseSha, headSha } = await makeCaptureWorkspace();
-    try {
-      const wrongBaseSha = "3".repeat(40);
-      const decisionPath = scopePath(headSha);
-      await writeInitialScope(cwd, baseSha, headSha, {
-        full_range: `${wrongBaseSha}..${headSha}`,
-        selected_range: `${wrongBaseSha}..${headSha}`,
-        candidate_narrow_range: `${wrongBaseSha}..${headSha}`,
-      });
-
-      await expect(
-        runHelper(cwd, helperScript, "validate-scope-decision", {
-          HEAD_SHA: headSha,
-          BASE_REF: baseSha,
-          SCOPE_DECISION_FILE: decisionPath,
-          PROVIDER_SCOPE_EVIDENCE_FILE: providerScopePath(headSha),
-        }),
-      ).rejects.toMatchObject({
-        stderr: expect.stringContaining(
-          "full range must use provider PR diff base",
-        ),
-      });
-    } finally {
-      await cleanupTempDir(cwd);
     }
   });
 

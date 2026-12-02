@@ -3,6 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
+import {
+  type CatalogRow,
+  parsePublicHelperCatalog,
+  validateRows,
+} from "../__test-helpers__/public-helper-catalog.js";
 import { markdownLinkTargets } from "../__test-helpers__/skill-contracts.js";
 
 const repositoryRoot = path.resolve(
@@ -10,14 +15,6 @@ const repositoryRoot = path.resolve(
   "../..",
 );
 const catalogPath = path.join(repositoryRoot, "contracts/public-helpers.md");
-
-type CatalogRow = {
-  helperId: string;
-  role: string;
-  owningSkill: string;
-  executable: string;
-  usageDocument: string;
-};
 
 const requiredUsageHeadings = [
   "## Role",
@@ -30,103 +27,11 @@ const requiredUsageHeadings = [
   "## Workflow boundary",
 ] as const;
 
-function catalogRows(markdown: string): CatalogRow[] {
-  const lines = markdown.split("\n");
-  const headerIndex = lines.findIndex((line) =>
-    equalCells(line, [
-      "Helper ID",
-      "Role",
-      "Owning skill",
-      "Executable",
-      "Usage contract",
-    ]),
-  );
-  if (headerIndex < 0)
-    throw new Error("public helper catalog header is missing");
-
-  const rows: CatalogRow[] = [];
-  for (const line of lines.slice(headerIndex + 2)) {
-    if (!line.startsWith("|")) break;
-    const cells = line
-      .split("|")
-      .slice(1, -1)
-      .map((cell) => cell.trim());
-    if (cells.length !== 5)
-      throw new Error("public helper catalog rows require five fields");
-    rows.push({
-      helperId: cells[0],
-      role: cells[1],
-      owningSkill: cells[2],
-      executable: catalogRelativeTarget(markdownLinkTarget(cells[3])),
-      usageDocument: catalogRelativeTarget(markdownLinkTarget(cells[4])),
-    });
-  }
-  return rows;
-}
-
-function equalCells(line: string, expected: readonly string[]): boolean {
-  return (
-    line.startsWith("|") &&
-    line
-      .split("|")
-      .slice(1, -1)
-      .map((cell) => cell.trim())
-      .every((cell, index) => cell === expected[index]) &&
-    line.split("|").length - 2 === expected.length
-  );
-}
-
-function catalogRelativeTarget(target: string): string {
-  return path.posix.normalize(path.posix.join("contracts", target));
-}
-
-function markdownLinkTarget(value: string): string {
-  const targets = markdownLinkTargets(value);
-  if (targets.length !== 1)
-    throw new Error(`expected a Markdown link, got: ${value}`);
-  return targets[0];
-}
-
 function assertRequiredUsageHeadings(usage: string): void {
   const headings = new Set(usage.split("\n"));
   for (const heading of requiredUsageHeadings) {
     if (!headings.has(heading)) {
       throw new Error(`required usage section missing: ${heading}`);
-    }
-  }
-}
-
-function validateRows(rows: readonly CatalogRow[]): void {
-  const helperIds = new Set<string>();
-  const executablePaths = new Set<string>();
-  for (const row of rows) {
-    if (
-      !row.helperId ||
-      !row.role ||
-      !row.owningSkill ||
-      !row.executable ||
-      !row.usageDocument
-    ) {
-      throw new Error(
-        "public helper catalog rows require five non-empty fields",
-      );
-    }
-    if (helperIds.has(row.helperId))
-      throw new Error(`duplicate helper ID: ${row.helperId}`);
-    if (executablePaths.has(row.executable))
-      throw new Error(`duplicate executable path: ${row.executable}`);
-    helperIds.add(row.helperId);
-    executablePaths.add(row.executable);
-
-    const [skill, stem] = row.helperId.split("/");
-    if (!skill || !stem || row.helperId !== `${skill}/${stem}`)
-      throw new Error(`invalid helper ID: ${row.helperId}`);
-    if (!row.executable.startsWith(`skills/${skill}/scripts/${stem}.`))
-      throw new Error(`executable owner mismatch: ${row.executable}`);
-    if (row.owningSkill !== skill)
-      throw new Error(`owning skill mismatch: ${row.owningSkill}`);
-    if (row.usageDocument !== `skills/${skill}/references/${stem}-usage.md`) {
-      throw new Error(`usage document owner mismatch: ${row.usageDocument}`);
     }
   }
 }
@@ -195,9 +100,8 @@ async function assertOwningSkillUsageLinks(
 
 describe("public helper registry", () => {
   test("catalogs structurally valid public helpers with adjacent readable contracts", async () => {
-    const rows = catalogRows(await readFile(catalogPath, "utf8"));
+    const rows = parsePublicHelperCatalog(await readFile(catalogPath, "utf8"));
 
-    validateRows(rows);
     expect(rows).toContainEqual(
       expect.objectContaining({
         helperId: "issue-worktree-setup/setup-worktree",
@@ -317,9 +221,9 @@ describe("public helper registry", () => {
   });
 
   test("rejects a catalog row whose executable source does not exist", async () => {
-    const valid = (await catalogRows(await readFile(catalogPath, "utf8"))).find(
-      (row) => row.helperId === "play-debug/find-polluter",
-    );
+    const valid = parsePublicHelperCatalog(
+      await readFile(catalogPath, "utf8"),
+    ).find((row) => row.helperId === "play-debug/find-polluter");
     if (!valid)
       throw new Error("expected play-debug/find-polluter catalog row");
 
@@ -334,9 +238,9 @@ describe("public helper registry", () => {
   });
 
   test("rejects a catalog row whose usage document does not exist", async () => {
-    const valid = (await catalogRows(await readFile(catalogPath, "utf8"))).find(
-      (row) => row.helperId === "play-debug/find-polluter",
-    );
+    const valid = parsePublicHelperCatalog(
+      await readFile(catalogPath, "utf8"),
+    ).find((row) => row.helperId === "play-debug/find-polluter");
     if (!valid)
       throw new Error("expected play-debug/find-polluter catalog row");
 
@@ -352,7 +256,9 @@ describe("public helper registry", () => {
   });
 
   test("rejects missing and wrong owning-SKILL backlinks independently", async () => {
-    const valid = (await catalogRows(await readFile(catalogPath, "utf8")))[0];
+    const valid = parsePublicHelperCatalog(
+      await readFile(catalogPath, "utf8"),
+    )[0];
 
     await expect(
       assertUsageBacklinks([valid], async () => "# Usage\n"),

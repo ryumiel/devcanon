@@ -355,84 +355,26 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
     }
   });
 
-  it("rejects malformed enum types in runtime validation and representative shell inputs", async () => {
+  it("preserves the findings file when a malformed enum is rejected through the shell", async () => {
     const { cwd, reviewHeadSha, findingsFile } =
       await makeReviewSourceWorkspace();
     try {
-      const baseline = currentReviewEnvelope(reviewHeadSha, [
-        sourceFinding({ critic: "INVALID" }),
+      const original = JSON.stringify(
+        currentReviewEnvelope(reviewHeadSha, [sourceFinding()]),
+      );
+      await writeFile(path.join(cwd, findingsFile), original);
+      const malformed = currentReviewEnvelope(reviewHeadSha, [
+        sourceFinding({ critic: ["INVALID"] }),
       ]);
-      baseline.prior_dispositions = [
-        {
-          id: "old",
-          origin_head_sha: reviewHeadSha,
-          assessed_head_sha: reviewHeadSha,
-          status: "resolved",
-          reason: "Disproved",
-        },
-      ];
-      const cases = [
-        ["findings", 0, "assessment", "state"],
-        ["findings", 0, "assessment", "selection"],
-        ["findings", 0, "assessment", "verification"],
-        ["verification", "state"],
-        ["findings", 0, "critic"],
-        ["findings", 0, "severity"],
-        ["findings", 0, "category"],
-        ["findings", 0, "anchor"],
-        ["prior_dispositions", 0, "status"],
-        ["incomplete_review_routes", 0, "route"],
-        ["incomplete_review_routes", 0, "disposition"],
-      ];
-      for (const keys of cases) {
-        for (const kind of ["array", "object", "number", "boolean", "null"]) {
-          const value =
-            keys[0] === "incomplete_review_routes"
-              ? (targetedEnvelope(reviewHeadSha) as Record<string, unknown>)
-              : structuredClone(baseline);
-          if (keys[0] === "incomplete_review_routes")
-            value.incomplete_review_routes = [
-              { route: "independent-review", disposition: "FAILED" },
-            ];
-          let target = value;
-          for (const key of keys.slice(0, -1))
-            target = target[key] as Record<string, unknown>;
-          const key = keys.at(-1);
-          if (key === undefined) throw new Error("Empty enum path");
-          const original = target[key];
-          target[key] =
-            kind === "array"
-              ? [original]
-              : kind === "object"
-                ? { value: original }
-                : kind === "number"
-                  ? 1
-                  : kind === "boolean"
-                    ? true
-                    : null;
-          expect(
-            () => validateTargetedReviewEvidence(value),
-            `${keys.join(".")} ${kind}`,
-          ).toThrow();
-          // The shell checks representative rejected inputs; the validator owns the matrix.
-          if (
-            (key === "critic" && kind === "array") ||
-            (key === "disposition" && kind === "null")
-          ) {
-            await expect(
-              runHelperWithStdin(
-                cwd,
-                "publish-findings",
-                JSON.stringify(value),
-                {
-                  HEAD_SHA: reviewHeadSha,
-                  FINDINGS_FILE: findingsFile,
-                },
-              ),
-            ).rejects.toThrow();
-          }
-        }
-      }
+      await expect(
+        runHelperWithStdin(cwd, "publish-findings", JSON.stringify(malformed), {
+          HEAD_SHA: reviewHeadSha,
+          FINDINGS_FILE: findingsFile,
+        }),
+      ).rejects.toMatchObject({ stdout: "" });
+      await expect(
+        readFile(path.join(cwd, findingsFile), "utf8"),
+      ).resolves.toBe(original);
     } finally {
       await cleanupTempDir(cwd);
     }
@@ -594,60 +536,18 @@ describe.skipIf(!jqAvailable)("play-review review artifact helper", () => {
     }
   });
 
-  it("rejects malformed presentation overrides in both validators and retains failed verification after a drop", async () => {
+  it("refuses a malformed presentation override and retains failed verification after a drop", async () => {
     const { cwd, reviewHeadSha, findingsFile } =
       await makeReviewSourceWorkspace();
     try {
       const value = currentReviewEnvelope(reviewHeadSha, [sourceFinding()]);
-      for (const { name, overrides, critic = "VALID" } of [
-        { name: "non-array metadata", overrides: null },
-        {
-          name: "unknown identity",
-          overrides: [{ id: "unknown", action: "drop" }],
-        },
-        {
-          name: "forbidden evidence key",
-          overrides: [{ id: "F1", action: "drop", critic: null }],
-        },
-        {
-          name: "duplicate identity",
-          overrides: [
-            { id: "F1", action: "drop" },
-            { id: "F1", action: "drop" },
-          ],
-        },
-        {
-          name: "array severity",
-          overrides: [
-            {
-              id: "F1",
-              action: "reclassify",
-              severity: ["Nit"],
-              category: "Logic",
-            },
-          ],
-        },
-        {
-          name: "unknown action",
-          overrides: [{ id: "F1", action: "resolve" }],
-        },
-        {
-          name: "invalidated evidence",
-          critic: "INVALID",
-          overrides: [{ id: "F1", action: "drop" }],
-        },
-      ]) {
-        value.presentation_overrides = overrides;
-        (value.findings as Record<string, unknown>[])[0].critic = critic;
-        expect(() => validateTargetedReviewEvidence(value), name).toThrow();
-        await expect(
-          runHelperWithStdin(cwd, "publish-findings", JSON.stringify(value), {
-            HEAD_SHA: reviewHeadSha,
-            FINDINGS_FILE: findingsFile,
-          }),
-          name,
-        ).rejects.toThrow();
-      }
+      value.presentation_overrides = [{ id: "unknown", action: "drop" }];
+      await expect(
+        runHelperWithStdin(cwd, "publish-findings", JSON.stringify(value), {
+          HEAD_SHA: reviewHeadSha,
+          FINDINGS_FILE: findingsFile,
+        }),
+      ).rejects.toMatchObject({ stdout: "" });
       const claims = value.findings as Record<string, unknown>[];
       claims[0].critic = null;
       (claims[0].assessment as Record<string, unknown>).verification =

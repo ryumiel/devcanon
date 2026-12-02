@@ -205,6 +205,27 @@ describe("git workspace cleanup command", () => {
     expect(removeWorktree).not.toHaveBeenCalled();
   });
 
+  it("blocks a clean linked checkout with undeclared ignored content in preview and execution", async () => {
+    const { git, removeWorktree } = stubWorkspace({ registration: {} });
+    const ignored = vi.mocked(cleanupGit.ignoredContentBlocker);
+    ignored.mockResolvedValue("ignored-content:cache/private.json");
+    const file = "cache/output.json";
+    const preview = await run("--dry-run", "--disposable-file", file);
+    expect(preview.exitCode).toBe(0);
+    expect(preview.stdout).toContain("STATUS=blocked");
+    expect(preview.stdout).toContain("REMOVABLE_WORKTREES=0");
+    expect(preview.stdout).toContain("ignored-content:cache/private.json");
+
+    const result = await run("--execute", "--disposable-file", file);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("ignored-content:cache/private.json");
+    expect(ignored).toHaveBeenCalledWith(linked, [".ephemeral"], [file]);
+    expect(removeWorktree).not.toHaveBeenCalled();
+    expect(
+      git.mock.calls.some(([command]) => command[0] === "update-ref"),
+    ).toBe(false);
+  });
+
   it("keeps a branch with unique commits on execute without branch force", async () => {
     const { git } = stubWorkspace({ merge: "unique" });
 

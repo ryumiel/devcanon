@@ -674,76 +674,65 @@ describe.skipIf(!jqAvailable)("branch-review scope-decision adapter", () => {
     }
   });
 
-  it.each(["selection", "status"])(
-    "rejects malformed %s at summary creation and correctly bound gate",
-    async (field) => {
-      const { cwd, headSha } = await makeCaptureWorkspace();
-      try {
-        const summaryPath = approvalSummaryPath(headSha);
-        const findingsFile = findingsPath(headSha);
-        await writeInitialApprovalScope(cwd, headSha);
-        const value = createReviewEnvelope(
-          {
-            schema: "play-review/findings/v3",
-            findings: [reviewFinding({ critic: "INVALID" })],
-            carry_forward: [],
-            incomplete_review_routes: [],
-          },
+  it("refuses malformed findings even when the approval summary binds their digest", async () => {
+    const { cwd, headSha } = await makeCaptureWorkspace();
+    try {
+      const summaryPath = approvalSummaryPath(headSha);
+      const findingsFile = findingsPath(headSha);
+      await writeInitialApprovalScope(cwd, headSha);
+      const value = createReviewEnvelope(
+        {
+          schema: "play-review/findings/v3",
+          findings: [reviewFinding({ critic: "INVALID" })],
+          carry_forward: [],
+          incomplete_review_routes: [],
+        },
+        headSha,
+      ) as Record<string, unknown>;
+      value.prior_dispositions = [
+        {
+          id: "old",
+          origin_head_sha: headSha,
+          assessed_head_sha: headSha,
+          status: "resolved",
+          reason: "Disproved",
+        },
+      ];
+      await writeJson(cwd, findingsFile, value);
+      const env = approvalEnv(headSha);
+      await runHelper(cwd, helperScript, "write-approval-summary", env);
+      const summary = await readJson(cwd, summaryPath);
+      (
+        (value.findings as Record<string, unknown>[])[0].assessment as Record<
+          string,
+          unknown
+        >
+      ).selection = ["consequential"];
+      const serialized = JSON.stringify(value);
+      await writeFile(path.join(cwd, findingsFile), serialized);
+      await writeJson(cwd, summaryPath, {
+        ...summary,
+        findings_sha256: createHash("sha256").update(serialized).digest("hex"),
+      });
+      await expect(
+        runBash(cwd, [
+          path.resolve(
+            "skills/play-validate-review-artifacts/scripts/review-artifacts.sh",
+          ),
+          "validate-approval-summary",
+          "--surface",
+          "branch-review",
+          "--head-sha",
           headSha,
-        ) as Record<string, unknown>;
-        value.prior_dispositions = [
-          {
-            id: "old",
-            origin_head_sha: headSha,
-            assessed_head_sha: headSha,
-            status: "resolved",
-            reason: "Disproved",
-          },
-        ];
-        await writeJson(cwd, findingsFile, value);
-        const env = approvalEnv(headSha);
-        await runHelper(cwd, helperScript, "write-approval-summary", env);
-        const summary = await readJson(cwd, summaryPath);
-        if (field === "status")
-          (value.prior_dispositions as Record<string, unknown>[])[0].status = [
-            "resolved",
-          ];
-        else
-          (
-            (value.findings as Record<string, unknown>[])[0]
-              .assessment as Record<string, unknown>
-          ).selection = ["consequential"];
-        const serialized = JSON.stringify(value);
-        await writeFile(path.join(cwd, findingsFile), serialized);
-        await writeJson(cwd, summaryPath, {
-          ...summary,
-          findings_sha256: createHash("sha256")
-            .update(serialized)
-            .digest("hex"),
-        });
-        await expect(
-          runBash(cwd, [
-            path.resolve(
-              "skills/play-validate-review-artifacts/scripts/review-artifacts.sh",
-            ),
-            "validate-approval-summary",
-            "--surface",
-            "branch-review",
-            "--head-sha",
-            headSha,
-            "--approval-summary-file",
-            summaryPath,
-            "--emit-gate-result",
-          ]),
-        ).rejects.toMatchObject({ stdout: "" });
-        await expect(
-          runHelper(cwd, helperScript, "write-approval-summary", env),
-        ).rejects.toThrow();
-      } finally {
-        await cleanupTempDir(cwd);
-      }
-    },
-  );
+          "--approval-summary-file",
+          summaryPath,
+          "--emit-gate-result",
+        ]),
+      ).rejects.toMatchObject({ stdout: "" });
+    } finally {
+      await cleanupTempDir(cwd);
+    }
+  });
 
   it.each([false, true])(
     "binds v3 skipped verification and incomplete review to approval v2: %s",

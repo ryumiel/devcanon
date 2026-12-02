@@ -754,8 +754,10 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
   it("rejects unsafe cleanup branch inputs before forming deletion commands", async () => {
     const rootDir = await createTempDir();
     tempDirs.push(rootDir);
-    const { primaryDir } = await createOriginRepo(rootDir);
-    const headSha = await createFeatureBranch(primaryDir);
+    const { originDir, primaryDir } = await createOriginRepo(rootDir);
+    const protectedRef = "refs/heads/feature/pr-merge-helper";
+    const headSha = await runGit(["rev-parse", "HEAD"], primaryDir);
+    await runGit(["update-ref", protectedRef, headSha], originDir);
 
     const result = await runScript(
       cleanupScript,
@@ -769,11 +771,7 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
 
     expect(result.code).toBe(2);
     expect(result.stderr).toContain("Unsafe PR_HEAD_BRANCH");
-    expect(
-      await runGit(
-        ["ls-remote", "--heads", "origin", "feature/pr-merge-helper"],
-        primaryDir,
-      ),
-    ).toContain("refs/heads/feature/pr-merge-helper");
+    expect(result.stdout).toBe("");
+    expect(await runGit(["rev-parse", protectedRef], originDir)).toBe(headSha);
   });
 });
