@@ -28,6 +28,9 @@ const item = z.object({
       requestedBy: z.string(),
       question: z.string(),
       session: binding,
+      nativeQuestion: z
+        .object({ requestId: z.string(), questionId: z.string() })
+        .optional(),
       observedAt: z.string(),
       expiresAt: z.string(),
     })

@@ -203,7 +203,23 @@ test("only an explicit current request with an exact origin is actionable; each 
     observedAt: request.observed_at,
     expiresAt: request.expires_at,
   });
+  const linked = {
+    ...request,
+    native_question: { request_id: "paseo-request", question_id: "0" },
+  };
+  await f.write([{ ...row, decision_request: linked }]);
+  assert.deepEqual((await f.read()).items[0].decision.nativeQuestion, {
+    requestId: "paseo-request",
+    questionId: "0",
+  });
   for (const change of [
+    { decision_request: { ...linked, native_question: { question_id: "0" } } },
+    {
+      decision_request: {
+        ...linked,
+        native_question: { request_id: " paseo-request", question_id: "0" },
+      },
+    },
     { wait_reason: "external_event" },
     { wait_reason: "owner_result" },
     { source_state: "CLOSED" },

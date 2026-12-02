@@ -18,9 +18,17 @@ import {
 // The coordination ledger is extensible. Read only fields used by this screen.
 // Never include the raw record, action bindings, relay configuration or pending effects in an RPC.
 const field = z.string().trim().min(1).max(4096);
+const nativeId = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((id) => id === id.trim());
 const request = z.object({
   id: field,
   status: z.literal("pending"),
+  native_question: z
+    .strictObject({ request_id: nativeId, question_id: nativeId })
+    .optional(),
   requested_by: field,
   question: field,
   session: binding,
@@ -32,11 +40,18 @@ function currentDecision(value: unknown): LedgerItem["decision"] {
   if (!parsed.success) return;
   const { id, requested_by, question, session, observed_at, expires_at } =
     parsed.data;
+  const reference = parsed.data.native_question;
   const now = Date.now();
   if (Date.parse(observed_at) > now || Date.parse(expires_at) <= now) return;
   return {
     id,
     requestedBy: requested_by,
+    ...(reference && {
+      nativeQuestion: {
+        requestId: reference.request_id,
+        questionId: reference.question_id,
+      },
+    }),
     question,
     session,
     observedAt: observed_at,

@@ -1,7 +1,12 @@
 import { getPaseoClient } from "@getpaseo/plugin/client";
-import { readSessionObservation } from "../shared/session-observation.ts";
+import {
+  readSessionObservation,
+  matchesPendingQuestions,
+  type QuestionObservation,
+} from "../shared/session-observation.ts";
 export type {
   PermissionObservation,
+  QuestionObservation,
   SessionObservation,
 } from "../shared/session-observation.ts";
 import type { Binding } from "../shared/settings.ts";
@@ -28,4 +33,18 @@ export async function verifyPendingPermission(
 ) {
   const observed = await observeSession(binding, selectedHostId, online);
   return observed?.permissions.some((request) => request.id === id) ?? false;
+}
+
+export async function verifyPendingQuestions(
+  binding: Binding,
+  selectedHostId: string,
+  online: boolean,
+  questions: readonly QuestionObservation[],
+  unique: readonly QuestionObservation[] = [],
+) {
+  return matchesPendingQuestions(
+    await observeSession(binding, selectedHostId, online),
+    questions,
+    unique,
+  );
 }

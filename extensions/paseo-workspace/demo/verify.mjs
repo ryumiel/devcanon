@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createPaseoClient } from "@getpaseo/client";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -176,7 +177,8 @@ async function nativeRoundTrip(
   role,
   expectedReturn = repository.split("/")[1],
 ) {
-  const target = button(control).first();
+  const target =
+    typeof control === "string" ? button(control).first() : control;
   const opener = await target.getAttribute("id");
   await target.click();
   await page.waitForURL((url) =>
@@ -349,6 +351,355 @@ async function testSingle() {
     "Original question · Where is the path split?",
   );
 }
+async function testNativeQuestions() {
+  const client = createPaseoClient({ url: `ws://${fixture.listen}/ws` });
+  await client.connect();
+  let coordinator, owner, tool;
+  try {
+    async function request(role, kind) {
+      const { agent } = await client.agents
+        .ref(fixture.agents[role].agentId)
+        .refresh();
+      assert.equal(agent.id, fixture.agents[role].agentId);
+      const pending = agent.pendingPermissions.filter((r) => r.kind === kind);
+      assert.equal(
+        pending.length,
+        1,
+        `Expected one native ${kind} envelope on ${role}.`,
+      );
+      if (kind === "question")
+        assert.equal(pending[0].name, "request_user_input_async");
+      return pending[0];
+    }
+    coordinator = await request("coordinator", "question");
+    owner = await request("owner", "question");
+    tool = await request("focused", "tool");
+  } finally {
+    await client.close();
+  }
+  const coordinatorQuestions = coordinator.input.questions;
+  assert.equal(coordinatorQuestions.length, 2);
+  const [header, delimiter] = coordinatorQuestions;
+  assert.equal(owner.input.questions.length, 1);
+  const [lineEnding] = owner.input.questions;
+  assert.equal(
+    new Set([header.question, delimiter.question, lineEnding.question]).size,
+    3,
+  );
+  const ledger = await select("native-questions");
+  const record = ledger.items[0].decision_request;
+  const originalQuestion = record.question;
+  assert.notEqual(record.id, coordinator.id);
+  assert(
+    !coordinatorQuestions.some(
+      (q) => q.id === record.id || q.question === originalQuestion,
+    ),
+  );
+  const save = async () => {
+    await writeFile(ledgerFile, JSON.stringify(ledger));
+    await refresh();
+  };
+  const prompt = (text) =>
+    page.getByText(text, { exact: true }).filter({ visible: true });
+  const controls = (prefix) =>
+    page.locator(`[role="button"][id^="${prefix}"]:visible`);
+  const ledgerAction = controls("ask-"),
+    nativeAction = controls("question-"),
+    permissionAction = controls("permission-");
+  async function ready() {
+    await visible("Coordination ledger · ready");
+    await page
+      .getByText(/unconfirmed .*state/)
+      .filter({ visible: true })
+      .waitFor({ state: "hidden" });
+  }
+  async function one(text) {
+    await prompt(text).first().waitFor();
+    assert.equal(await prompt(text).count(), 1, text);
+  }
+  async function overviewGroup() {
+    await one(originalQuestion);
+    await one(header.question);
+    await one(delimiter.question);
+    await one(lineEnding.question);
+    await ledgerAction.waitFor();
+    await nativeAction.waitFor();
+    await permissionAction.waitFor();
+    await ready();
+    assert.equal(await ledgerAction.count(), 1);
+    assert.equal(await nativeAction.count(), 1);
+    assert.equal(await permissionAction.count(), 1);
+    assert((await permissionAction.getAttribute("id")).endsWith(tool.id));
+    for (const [envelope, question] of [
+      [coordinator, header],
+      [coordinator, delimiter],
+      [owner, lineEnding],
+    ]) {
+      await visible(`Request ${envelope.id} · Question ${question.id}`);
+      await visible(
+        `Choices · ${question.options.map((option) => option.label).join(" / ")}`,
+      );
+    }
+    await page
+      .locator("#issue-242:visible")
+      .getByText("Question pending", { exact: true })
+      .waitFor();
+    await page
+      .locator("#issue-243:visible")
+      .getByText("Permission pending", { exact: true })
+      .waitFor();
+    await visible("Command · touch permission-probe.txt");
+  }
+
+  await overviewGroup();
+  async function captureOrigin(view, heading, filename, expectedActions) {
+    const card = view
+      .getByText(heading, { exact: true })
+      .filter({ visible: true })
+      .locator("..");
+    assert.equal(await card.getByRole("button").count(), expectedActions);
+    const overflow = await card.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) {
+          if (
+            rect.width &&
+            (rect.left < Math.max(0, bounds.left) - 1 ||
+              rect.right > Math.min(innerWidth, bounds.right) + 1)
+          )
+            return node.textContent;
+        }
+      }
+      return null;
+    });
+    assert.equal(
+      overflow,
+      null,
+      `Clipped text at ${view.viewportSize().width}px`,
+    );
+    const viewport = view.viewportSize();
+    const bounds = await card.boundingBox();
+    // Keep the tested width. A tall card inside the native scroll container
+    // needs a taller capture canvas so the shell header cannot cover its top.
+    if (bounds.height + 300 > viewport.height)
+      await view.setViewportSize({
+        width: viewport.width,
+        height: Math.ceil(bounds.height) + 300,
+      });
+    try {
+      await card.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await card.screenshot({
+        path: join(output, filename + ".png"),
+        animations: "disabled",
+      });
+    } finally {
+      await view.setViewportSize(viewport);
+    }
+  }
+  await capture("native-questions-independent");
+  // Capture only the extension card for publication; all displayed IDs were
+  // issued to these disposable fixture sessions.
+  await captureOrigin(
+    page,
+    "Questions · Demo coordinator",
+    "grouped-question-card",
+    1,
+  );
+  await captureOrigin(
+    page,
+    "Questions · Demo owner",
+    "native-question-card",
+    1,
+  );
+  for (const width of [390, 320]) {
+    const compact = await browser.newPage({
+      viewport: { width, height: 844 },
+    });
+    try {
+      await compact.goto(html);
+      await compact
+        .getByRole("button", { name: "Open menu", exact: true })
+        .click();
+      await compact
+        .getByRole("button", { name: "DevCanon", exact: true })
+        .click();
+      const origin = compact.locator("#ask-241:visible");
+      await origin.click({ trial: true });
+      await compact.getByText(delimiter.question, { exact: true }).waitFor();
+      assert(
+        await compact.evaluate(
+          () => document.documentElement.scrollWidth === innerWidth,
+        ),
+      );
+      await captureOrigin(
+        compact,
+        "Questions · Demo coordinator",
+        "grouped-question-card-" + width,
+        1,
+      );
+    } finally {
+      await compact.close();
+    }
+  }
+  // Disconnect a separate viewer after it has read the same genuine SDK
+  // state; leave the daemon and its other browser connections running.
+  const offlineView = await browser.newPage();
+  const connections = [];
+  let offline = false;
+  try {
+    await offlineView.routeWebSocket("**/*", (socket) => {
+      if (offline) {
+        socket.close({ code: 1001 });
+        return;
+      }
+      socket.connectToServer();
+      connections.push(socket);
+    });
+    await offlineView.goto(html);
+    await offlineView
+      .getByRole("button", { name: "DevCanon", exact: true })
+      .click();
+    await offlineView.locator("#ask-241:visible").waitFor();
+    await offlineView
+      .locator(`#question-${fixture.agents.owner.agentId}:visible`)
+      .waitFor();
+    offline = true;
+    await Promise.all(
+      connections.map((socket) => socket.close({ code: 1001 })),
+    );
+    await offlineView
+      .getByText("Host offline. Showing last observed sources.", {
+        exact: true,
+      })
+      .waitFor();
+    await offlineView
+      .getByText("Last observed questions · Demo owner", { exact: true })
+      .waitFor();
+    await offlineView.getByText(lineEnding.question, { exact: true }).waitFor();
+    assert.equal(
+      await offlineView
+        .locator(
+          "[role=button]:is([id^=question-],[id^=permission-],[id^=ask-]):visible",
+        )
+        .count(),
+      0,
+    );
+  } finally {
+    await offlineView.close();
+  }
+  await nativeRoundTrip(ledgerAction, "coordinator");
+  await nativeRoundTrip(nativeAction, "owner");
+  await button(/^#241 ·/).click();
+  await one(originalQuestion);
+  assert.equal(await prompt(header.question).count(), 0);
+  assert.equal(await prompt(delimiter.question).count(), 0);
+  await button("Back to project").click();
+  await button(/^#242 ·/).click();
+  await one(lineEnding.question);
+  assert.equal(await permissionAction.count(), 0);
+  await button("Back to project").click();
+
+  // Equal display text does not establish identity. Preserve both source
+  // records under the single coordinator destination until the ledger links them.
+  record.question = header.question;
+  await save();
+  await ready();
+  await ledgerAction.waitFor();
+  await prompt(header.question).nth(1).waitFor();
+  assert.equal(await prompt(header.question).count(), 2);
+  assert.equal(await ledgerAction.count(), 1);
+  record.question = originalQuestion;
+  record.native_question = {
+    request_id: coordinator.id,
+    question_id: header.id,
+  };
+  await save();
+  // Explicit identity allows a link even when the two sources use different
+  // wording. Both source texts survive.
+  await overviewGroup();
+  await button(/^#241 ·/).click();
+  await one(originalQuestion);
+  await one(header.question);
+  assert.equal(await prompt(delimiter.question).count(), 0);
+  await button("Back to project").click();
+  record.question = header.question;
+  await save();
+  await one(header.question);
+  await one(delimiter.question);
+  await one(lineEnding.question);
+  await ledgerAction.waitFor();
+  await ready();
+  assert.equal(await prompt(originalQuestion).count(), 0);
+  assert.equal(await nativeAction.count(), 1);
+  await capture("native-questions-correlated");
+  await captureOrigin(
+    page,
+    "Questions · Demo coordinator",
+    "correlated-question-card",
+    1,
+  );
+
+  // A native-only question remains available when a separate ledger file
+  // disappears. Its response action still requires a live origin/session.
+  await rename(ledgerFile, ledgerFile + ".away");
+  try {
+    await refresh();
+    await visible("Current workflow state unavailable");
+    await one(lineEnding.question);
+    assert.equal(await ledgerAction.count(), 0);
+  } finally {
+    await rename(ledgerFile + ".away", ledgerFile);
+  }
+  await refresh();
+  await ledgerAction.waitFor();
+  await ready();
+
+  // Retire only these isolated question envelopes. A rejection cancels the
+  // question without choosing a product option or authorizing an operation.
+  cli(
+    "permit",
+    "deny",
+    fixture.agents.owner.agentId,
+    owner.id,
+    "--interrupt",
+    "--message",
+    "Cancel isolated question",
+  );
+  await nativeAction.click();
+  await prompt(lineEnding.question).waitFor({ state: "hidden" });
+  assert(!page.url().includes("/workspace/"));
+  cli(
+    "permit",
+    "deny",
+    fixture.agents.coordinator.agentId,
+    coordinator.id,
+    "--interrupt",
+    "--message",
+    "Cancel isolated question",
+  );
+  await ledgerAction.click();
+  await ledgerAction.waitFor({ state: "hidden" });
+  await permissionAction.waitFor();
+  await ready();
+  assert(!page.url().includes("/workspace/"));
+  assert.equal(await nativeAction.count(), 0);
+  assert.equal(await permissionAction.count(), 1);
+  assert.equal(await ledgerAction.count(), 0);
+  await capture("native-questions-cleared");
+  // After explicit correlation is removed, the independently current ledger
+  // can still direct the operator to the verified coordinator.
+  delete record.native_question;
+  record.question = originalQuestion;
+  await save();
+  await one(originalQuestion);
+  await ledgerAction.waitFor();
+  await nativeRoundTrip(ledgerAction, "coordinator");
+}
 async function testPermission() {
   const agent = fixture.agents.focused.agentId;
   const permissions = () =>
@@ -477,6 +828,7 @@ try {
       empty: testEmpty,
       single: testSingle,
       permission: testPermission,
+      "native-questions": testNativeQuestions,
       "permission-handoff": () => testPermissionEvidence("handoff"),
       "permission-ledger": () => testPermissionEvidence("ledger"),
     }[name];

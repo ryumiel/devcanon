@@ -24,6 +24,7 @@ export function useProjectSource(
   online: boolean,
   revision: string,
   refresh: number,
+  projects: Project[],
 ) {
   const ledgerRead = useRpc(projectLedger);
   const ledgerRequest = useCallback(async () => {
@@ -68,6 +69,7 @@ export function useProjectSource(
   );
   return {
     project,
+    projects,
     host,
     online,
     refresh,

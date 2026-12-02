@@ -81,6 +81,11 @@ for installation acceptance and isolated demonstration instructions.
   owned by a different session. Open the coordinator for that question and
   retain the owner link for Issue work. An unverified or stale request shows
   its last observation and available context without an actionable destination.
+- **W2, native questions.** Show a pending product question and its response
+  destination even when the ledger has no decision. When both sources name
+  the same session, group them under one response destination. Preserve
+  distinct prompts and their sources. A shared session alone cannot identify
+  two records as the same question. Only current requests can enable a response.
 - **W2, permissions.** An observed pending permission opens the originating
   session. Once a refresh observes resolution it leaves attention. A lost
   source shows uncertainty instead of clearing a pending request as resolved.

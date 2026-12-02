@@ -11,7 +11,7 @@ export function scenario(name, root, { serverId, agents }) {
   const project = { repository, mainDiscussion: binding("main"), issues: [] };
   let items = [];
   let ledger;
-  if (["batch", "accepted"].includes(name)) {
+  if (["batch", "accepted", "native-questions"].includes(name)) {
     const accepted = name === "accepted";
     project.coordinator = binding("coordinator");
     project.ledgerPath = join(root, "ledger.json");
@@ -78,6 +78,17 @@ export function scenario(name, root, { serverId, agents }) {
         next_actor: "Documentation owner",
       },
     ];
+    if (name === "native-questions") {
+      // The coordinator is project-wide. Its 241 decision is the only
+      // issue-specific authority for one of its native question prompts.
+      project.issues = [
+        { number: 241, owner: binding("cli") },
+        { number: 242, owner: binding("owner") },
+        { number: 243, owner: binding("focused") },
+      ];
+      items[0].decision_request.question =
+        "Approve the compatibility policy for the first CSV record?";
+    }
     ledger = {
       repository,
       controller: { host: "local", thread_id: "demo-controller" },

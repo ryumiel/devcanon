@@ -18,6 +18,8 @@ import {
 import { Conversation, useRoutes, type Detail } from "./project-actions.tsx";
 import { type Issue, useData, useMetadata } from "./project-source.ts";
 
+import { questionGroup } from "./question-group.ts";
+
 export function IssueRow({
   issue,
   compact,
@@ -25,7 +27,7 @@ export function IssueRow({
   issue: Issue;
   compact: boolean;
 }) {
-  const { ledger, lookup, sessions } = useData();
+  const { project, projects, ledger, lookup, sessions } = useData();
   const { visit } = useRoutes();
   const metadata = useMetadata(issue.number);
   const item = ledger.last?.items.find((i) => i.number === issue.number);
@@ -47,18 +49,29 @@ export function IssueRow({
     : observations.some((s) => s.state === "current" && s.resolved)
       ? "Permission cleared"
       : undefined;
-  const liveRequest =
-    !!item?.decision &&
-    ledger.status === "ready" &&
-    Date.parse(item.decision.expiresAt) > Date.now() &&
-    lookup(item.decision.session).state === "current";
+  const groups = sessions
+    .filter((s) => s.issues.includes(issue.number))
+    .map((s) =>
+      questionGroup(
+        project,
+        s.binding,
+        ledger.status === "ready" ? (ledger.last?.items ?? []) : [],
+        lookup(s.binding),
+        issue.number,
+        projects,
+      ),
+    );
+  const liveRequest = groups.some((g) => g.records.some((r) => r.actionable));
+  const nativeQuestion = groups.some((g) => g.actionableQuestions.length > 0);
   const workflowChip = liveRequest
     ? "Decision needed"
-    : item?.predecessor
-      ? `Depends on #${item.predecessor}`
-      : !item?.wait && item?.next && item.state !== "CLOSED"
-        ? "Next action"
-        : status;
+    : nativeQuestion
+      ? "Question pending"
+      : item?.predecessor
+        ? `Depends on #${item.predecessor}`
+        : !item?.wait && item?.next && item.state !== "CLOSED"
+          ? "Next action"
+          : status;
   const chip =
     permission ??
     workflowChip ??
@@ -111,6 +124,7 @@ export function IssueRow({
   const badge = (
     <Stamp>
       {!permission &&
+      !nativeQuestion &&
       ((workflowChip && ledger.status !== "ready") ||
         (!workflowChip &&
           !issue.context?.evidence &&

@@ -32,10 +32,12 @@ An offline host never supplies an actionable conversation destination.
 
 The optional extension reads the project's selected ledger on the daemon.
 The client joins each returned row to a configured GitHub issue. Tracker
-state, ledger waits and Paseo permission requests keep separate source
+state, ledger waits and native Paseo requests keep separate source
 labels and observation times. Operator-maintained handoff notes carry the
-time and source recorded by the operator. Only the current ledger request
-or a current Paseo permission can supply a decision action.
+time and source recorded by the operator. A current ledger decision, native
+question or native permission can supply a link to its verified response
+destination. The native request kind
+determines whether the user is answering a question or reviewing permission.
 
 ## Sources and components
 
@@ -44,7 +46,7 @@ or a current Paseo permission can supply a decision action.
 | Project configuration      | Select the repository, allowed host and optional delegated batch ledger. Store explicit discussion references where a supported binding is unavailable. Validate a reference before enabling navigation. |
 | Tracker reader             | Read Issue identity, title and lifecycle from the tracker and PR facts from the forge. First adapter targets GitHub.                                                                                     |
 | Coordination reader        | Read the selected ledger through an authorized read path. Resolve current Issue ownership, batch waits and next actor using the existing routing contract.                                               |
-| Paseo reader and navigator | Resolve a workspace or session on a specific host, observe accessible permission requests, and open an existing destination through a supported client action.                                           |
+| Paseo reader and navigator | Resolve a workspace or session on a specific host, read pending questions and permissions, and open an existing destination through a supported client action.                                           |
 | Project view               | Join observations, show their origin and freshness, render decision requests separately from machine waits, and link back to sources.                                                                    |
 
 ## Data flow and identity
@@ -77,7 +79,7 @@ Issue owner. Missing authority or evidence stays unknown.
 
 Resolve an actionable question from the authoritative request and its verified
 destination. This can be Main Discussion, the coordinator, the owner, or the
-native permission session. Keep that destination separate from the accountable
+session that issued the native request. Keep that destination separate from the accountable
 Issue owner. On stale, missing or unreachable request bindings, show the
 available context and last observation and suppress the decision action.
 
@@ -96,8 +98,8 @@ loads and refreshes.
    hosted outside Paseo. Label the destination when it opens another application.
 2. **Human attention.** The controller publishes and retires structured
    requests through the existing digest-checked ledger writer. A bare wait
-   reason cannot identify a question or recipient. For native permissions,
-   the SDK exposes pending requests for reachable sessions. A cleared request
+   reason cannot identify a question or recipient. For native questions and
+   permissions, the SDK exposes pending requests for reachable sessions. A cleared request
    establishes that it is no longer pending. Verification and the user's
    decision remain separate source facts.
 3. **W3, authorized launch.** After runtime routing is qualified for the

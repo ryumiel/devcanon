@@ -10,7 +10,7 @@ Paseo 0.18.2 can replace the browser history entry when opening an agent,
 so browser Back can lead to an earlier Paseo screen.
 
 The extension joins explicit conversation references, the configured coordination
-ledger and native Paseo permission requests on one host. GitHub
+ledger and pending Paseo questions and permissions on one host. GitHub
 supplies the title and open/closed state beside each configured number. The
 source link opens the full issue. Paseo checks
 the configured host and agent on the first lookup and again when you open the
@@ -126,8 +126,16 @@ and can publish or retire decision requests there. The project reads that
 file again on refresh and checks the request before opening a conversation.
 See the [ledger setup and request format](ledger.md).
 
-Paseo 0.18.2 exposes pending permissions on a freshly fetched agent. The
-overview checks bound sessions, including a delegated verifier when configured.
+Paseo 0.18.2 returns product questions and execution permissions in the
+same pending-request list. The overview uses the SDK request kind to
+distinguish them. It shows the question text and opens the originating
+conversation for a response. When a ledger decision and native questions
+share a conversation, the source labels show what each reported. The
+[ledger guide](ledger.md#live-product-decisions) describes how a coordinator
+can identify a specific native question.
+
+For execution permissions, the overview checks bound sessions, including a
+delegated verifier when configured.
 A permission opens the session where it arose. The first refresh that finds
 a previously pending session clear shows an acknowledgement. The next clear
 refresh removes it. Recorded results and their next actions remain available

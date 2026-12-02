@@ -55,6 +55,95 @@ function permission(request: Request) {
 }
 export type PermissionObservation = ReturnType<typeof permission>;
 
+export interface QuestionObservation {
+  binding: Binding;
+  requestId: string;
+  index: number;
+  id: string | null;
+  header: string | null;
+  question: string | null;
+  options: string[];
+  totalOptions: number;
+  isOther: boolean | null;
+  verifiable: boolean;
+  contextKey: string | null;
+}
+
+const maxItems = 16;
+const maxOptions = 12;
+
+function object(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+// Compare the original values, including text and options beyond the display
+// excerpt. Keep verification bounded independently for each prompt.
+function questionKey(
+  request: Request,
+  q: Record<string, unknown>,
+): string | null {
+  if (
+    typeof request.id !== "string" ||
+    !request.id ||
+    typeof q.question !== "string" ||
+    !q.question.trim() ||
+    (q.isOther !== undefined && typeof q.isOther !== "boolean")
+  )
+    return null;
+  const options = q.options === undefined ? [] : q.options;
+  if (!Array.isArray(options) || options.length > 128) return null;
+  const fields = [
+    request.id,
+    request.name,
+    request.title,
+    request.description,
+    q.id,
+    q.header,
+    q.question,
+  ];
+  for (const option of options) {
+    const { label, description } = object(option);
+    if (typeof label !== "string" || !label.trim()) return null;
+    fields.push(label, description);
+  }
+  let length = 0;
+  for (const field of fields) {
+    if (field === undefined) continue;
+    if (typeof field !== "string") return null;
+    length += field.length;
+    if (length > 65536) return null;
+  }
+  return JSON.stringify([fields, q.isOther]);
+}
+
+function projectQuestion(
+  binding: Binding,
+  request: Request,
+  value: unknown,
+  index: number,
+): QuestionObservation {
+  const q = object(value);
+  const options = Array.isArray(q.options) ? q.options : [];
+  const contextKey = questionKey(request, q);
+  return {
+    binding,
+    requestId: request.id,
+    index,
+    id: typeof q.id === "string" && q.id.length <= 65536 ? q.id : null,
+    header: excerpt(q.header, 180),
+    question: excerpt(q.question, 960),
+    options: options
+      .slice(0, maxOptions)
+      .flatMap((option) => excerpt(object(option).label, 240) ?? []),
+    totalOptions: options.length,
+    isOther: typeof q.isOther === "boolean" ? q.isOther : null,
+    verifiable: contextKey !== null,
+    contextKey,
+  };
+}
+
 export interface SessionObservation {
   binding: Binding;
   title: string | null;
@@ -62,6 +151,8 @@ export interface SessionObservation {
   observedAt: string;
   permissions: PermissionObservation[];
   totalPermissions: number;
+  questions: QuestionObservation[];
+  totalQuestions: number;
 }
 
 export async function readSessionObservation(
@@ -76,17 +167,73 @@ export async function readSessionObservation(
     if (!snapshot || !matchesDestination(binding, snapshot)) return null;
     const { title, status, pendingPermissions } = snapshot.agent;
     if (!Array.isArray(pendingPermissions)) return null;
+    const permissions: PermissionObservation[] = [];
+    const questions: QuestionObservation[] = [];
+    let totalPermissions = 0;
+    let totalQuestions = 0;
+    for (const request of pendingPermissions) {
+      if (request.kind === "question") {
+        const prompts = request.input?.questions;
+        const entries =
+          Array.isArray(prompts) && prompts.length ? prompts : [null];
+        totalQuestions += entries.length;
+        for (const [index, prompt] of entries
+          .slice(0, maxItems - questions.length)
+          .entries()) {
+          questions.push(projectQuestion(binding, request, prompt, index));
+        }
+      } else {
+        totalPermissions++;
+        if (permissions.length < maxItems)
+          permissions.push(permission(request));
+      }
+    }
     return {
       binding,
       title: excerpt(title, 180),
       status,
       observedAt: new Date().toISOString(),
-      permissions: pendingPermissions.slice(0, 16).map(permission),
-      totalPermissions: pendingPermissions.length,
+      permissions,
+      totalPermissions,
+      questions,
+      totalQuestions,
     };
   } catch {
     return null;
   }
+}
+
+export function matchesPendingQuestions(
+  observation: SessionObservation | null,
+  expected: readonly QuestionObservation[],
+  unique: readonly QuestionObservation[] = [],
+) {
+  if (!observation || !expected.length) return false;
+  const { questions, binding } = observation;
+  if (unique.length && observation.totalQuestions !== questions.length)
+    return false;
+  const stillPending = (q: QuestionObservation) =>
+    q.binding.serverId === binding.serverId &&
+    q.binding.agentId === binding.agentId &&
+    q.verifiable &&
+    q.contextKey !== null &&
+    questions.some(
+      (next) =>
+        next.requestId === q.requestId &&
+        next.index === q.index &&
+        next.contextKey === q.contextKey,
+    );
+  return (
+    expected.every(stillPending) &&
+    unique.every(
+      (q) =>
+        q.id !== null &&
+        stillPending(q) &&
+        questions.filter(
+          (next) => next.requestId === q.requestId && next.id === q.id,
+        ).length === 1,
+    )
+  );
 }
 
 export type SessionState = {
