@@ -21,18 +21,11 @@ codex_sidecar:
 
 ## Batch reporting preflight
 
-When batch-routed, before Phase 0 or any other adapter stage that can produce
-an adapter-owned coordinator report, validate the received reporting context
-using the owning shared
-[`issue-priming-workflow` Inputs](../issue-priming-workflow/SKILL.md#inputs)
-procedure, reusing compatible retained validation.
-Apply that contract without starting the shared workflow. This includes reports
-for fetch, setup, evidence capture, and handoff failures before shared entry.
-Retain validated evidence through shared handoff; compatible proof needs no
-routine human reapproval. Direct non-batch invocation is unchanged.
-
-Apply Inputs for missing evidence, transport failures and rejected sends; it
-owns the affected-action hold and safe gap surface before and after handoff.
+On batch entry, before Phase 0 or any adapter-owned report, apply
+[shared Inputs](../issue-priming-workflow/SKILL.md#inputs) without starting
+the shared workflow. Reuse compatible reporting validation through handoff.
+This adapter reports pre-handoff failures under that contract. Direct entry
+omits batch context.
 
 For the public Node fallback and the shared worktree-provisioning and
 `.ephemeral/` write-guard mechanics, use the
@@ -185,8 +178,9 @@ no merge authority.
 When invoked by `issue-batch-routing`, this entrypoint produces
 issue-batch-routing reports only for source-specific fetch, comment-evidence
 capture, worktree setup, and handoff blockers before `issue-priming-workflow`
-starts. Use only the path validated by Batch reporting preflight; failed or
-unverifiable validation holds that report and uses the safe gap surface above.
+starts. Use only the path validated by Batch reporting preflight; if validation
+fails, hold the report and expose the gap through the surface specified in
+[shared Inputs](../issue-priming-workflow/SKILL.md#inputs).
 Report the source provider, source issue identifier, delegated
 owner-thread identity when known, branch/worktree evidence when known, gate kind,
 blocking evidence, requested parent action, and next safe command or workflow.

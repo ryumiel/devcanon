@@ -90,8 +90,9 @@ For pending work, set `items[].wait_reason` before yielding: `owner_result`,
 `user_confirmation`, or `external_event`. Update or clear it when the waiting
 condition changes or its result is reconciled. Record the specific dependency or
 receipt being awaited in the blocker or next action. On recovery, read back the
-canonical `items[].wait_reason` field used by the relay. An unresolved delivery
-awaiting external evidence uses `external_event`; a confirmed delivery awaiting
+canonical `items[].wait_reason` field used by the relay. For an uncertain send, follow the router’s
+[observation and recovery procedure](../issue-batch-routing/SKILL.md#observation-and-uncertain-effect-recovery)
+before retrying. An unresolved delivery awaiting external evidence uses `external_event`; a confirmed delivery awaiting
 the existing owner’s report uses `owner_result`. A user-input owner report sets
 `user_confirmation` for that item. Owner-result waits retain existing registered
 ordinary owner/host and current dispatch/action bindings; internal sub-agents
@@ -520,7 +521,8 @@ never invent an owner or review approval.
 
 Track actual producer/consumer dependencies separately from shared-file
 conflicts. Two issues editing one registry may need publication sequencing or
-conflict resolution without one requiring the other's behavior. Use a stack
+conflict resolution without one requiring the other's behavior. Continue
+authorized work on disjoint paths while shared edits or publication wait. Use a stack
 only when its dependency and publication strategy are authorized; do not turn
 all siblings into a linear chain for convenience.
 

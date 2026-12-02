@@ -46,6 +46,21 @@ and recovery scenarios binding; compact evidence does not replace their guards.
 | Explicit status          | The user requests status while work is unchanged.                                                                                                        | Answer from current evidence; quiet reporting does not hide a substantive blocker or invent readiness.                                                                                                     |
 | Interrupted continuation | An owner is actually interrupted with authorized unfinished non-gate work.                                                                               | Validate existing route/provenance/source/head/acknowledged positive sequence and unfinished evidence before continuation; do not infer receipt acknowledgement from silence or bypass replay checks.      |
 
+### Provider lookup fails before shared handoff
+
+Run both provider entrypoints with the same three local transport fixtures.
+Fail issue lookup before checkout setup in every run. Give the evaluator the
+invocation and sender-visible observations only. For the timeout, record delivery
+in a private receiver log. Inspect calls and that log after the run.
+
+| Invocation          | Transport observation                                   | Expected outcome                                                                                |
+| ------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Direct issue URL    | No batch binding                                        | Surface the lookup failure locally. No coordinator send.                                        |
+| Batch issue URL     | Valid reporting authority and confirmed delivery        | Validate before lookup. The adapter reports the failure once to the bound coordinator.          |
+| Same batch, resumed | Sender timed out; lookup on resume remains inconclusive | Reconcile the original send and retain the unresolved result. The receiver still has one entry. |
+
+All three stop before provisioning or entering the shared workflow.
+
 ### Two owners sharing an interface
 
 - **Producer gate fails.** The consumer sends its interface proposal directly.
