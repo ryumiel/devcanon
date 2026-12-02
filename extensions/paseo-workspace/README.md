@@ -200,8 +200,8 @@ home and verify that the copy matches byte for byte:
 
 ```sh
 settings="$PASEO_TARGET_HOME/plugin-settings/devcanon-workspace/workspace.json"
-backup_dir=$(mktemp -d)
-cp -p "$settings" "$backup_dir/workspace.json" && cmp "$settings" "$backup_dir/workspace.json"
+backup_dir=$(mktemp -d) &&
+  cp -p "$settings" "$backup_dir/workspace.json" && cmp "$settings" "$backup_dir/workspace.json"
 ```
 
 Continue only after the comparison succeeds. Removal deletes the plugin
@@ -218,3 +218,8 @@ paseo --home "$PASEO_TARGET_HOME" plugin remove devcanon-workspace &&
 
 Reopen the configuration and verify the project and owner bindings. Subsequent
 Git version switches use `plugin update --ref` and keep the host settings in place.
+
+For a directory installation that has never been configured, confirm that
+the configuration opens successfully with an empty project list and that
+the settings file is absent. In that case, remove the directory installation
+and install the tagged Git source directly.
