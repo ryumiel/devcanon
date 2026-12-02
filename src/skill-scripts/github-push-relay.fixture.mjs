@@ -179,10 +179,10 @@ function fixture(t, issue, secret) {
     queries,
     sent,
     sign,
-    status: (pathOverride = ledger) =>
+    status: (pathOverride = ledger, ...flags) =>
       execFileSync(
         process.execPath,
-        [script, "status", "--ledger", pathOverride, "--state-dir", dir],
+        [script, "status", "--ledger", pathOverride, "--state-dir", dir, ...flags],
         { encoding: "utf8", stdio: "pipe" },
       ),
     receipts: () =>
@@ -467,8 +467,23 @@ test("a restarted relay preserves an unresolved owner notice and uses the saved 
     };
     assert.equal(await deliver("issue_comment", 60, review), 503);
     assert.equal(await deliver("issue_comment", 61, review), 503);
+    const lookup = (n) => JSON.parse(instance.status(undefined, "--delivery-id", id(n)));
+    assert.equal(lookup(60).stage, "unresolved");
+    assert.deepEqual(lookup(61), {
+      delivery: id(61), stage: "duplicate", canonical_delivery: id(60), canonical_stage: "unresolved",
+    });
     assert.deepEqual(instance.sent.map(({ target }) => target), [instance.owner]);
 
+    instance.item.owner_host_id = "remote";
+    instance.saveLedger();
+    for (const n of [60, 61]) {
+      assert.equal(await deliver("issue_comment", n, review), 202);
+      assert.deepEqual(lookup(n), {
+        delivery: id(n), stage: "filtered", reason: "unsupported_owner_host",
+        prior_queue: { delivery: id(60), stage: "unresolved" },
+      });
+    }
+    instance.item.owner_host_id = "local";
     const workflow = { action: "completed", repository, workflow_run: instance.run };
     delete instance.item.wait_reason;
     instance.item.wait = "owner_result";
@@ -532,6 +547,101 @@ test("closures route to the coordinator and an ambiguous queue result is retaine
     instance.receipts().map((row) => row.state),
     ["queued", "unresolved"],
   );
+});
+
+test("failed diagnostic storage rolls back a new claim before queue submission", async (t) => {
+  const f = fixture(t, 114, "diagnostic-failure");
+  f.options.database.exec(
+    "CREATE TRIGGER fail_record BEFORE INSERT ON delivery_outcomes BEGIN SELECT RAISE(ABORT, 'fixture fault'); END;",
+  );
+  assert.equal(await f.deliver("issue_comment", 1, f.reviewEvent()), 503);
+  assert.equal(f.receipts().length, 0);
+  assert.equal(f.sent.length, 0);
+  f.options.database.exec("DROP TRIGGER fail_record");
+  assert.equal(await f.deliver("issue_comment", 1, f.reviewEvent()), 202);
+  assert.equal(await f.deliver("issue_comment", 1, f.reviewEvent()), 202);
+  assert.equal(f.sent.length, 1);
+});
+
+test("delivery lookup preserves signed routing observations across configuration changes", async (t) => {
+  const f = fixture(t, 112, "delivery-diagnostic-fixture");
+  const lookup = (n) => JSON.parse(f.status(undefined, "--delivery-id", id(n)));
+  const workflow = {
+    action: "completed",
+    repository,
+    workflow_run: { ...f.run, workflow_id: 999 },
+  };
+  assert.equal(await f.deliver("workflow_run", 1, workflow), 202);
+  f.pull.baseRefName = "release";
+  assert.equal(await f.deliver("pull_request", 2, f.lifecycle("opened")), 202);
+  f.pull.baseRefName = "main";
+  f.item.owner_host_id = "remote";
+  f.saveLedger();
+  assert.equal(await f.deliver("issue_comment", 3, f.reviewEvent()), 202);
+  f.item.owner_host_id = "local";
+  f.saveLedger();
+  assert.equal(await f.deliver("issue_comment", 4, f.reviewEvent()), 202);
+  assert.equal(await f.deliver("issue_comment", 5, f.reviewEvent()), 202);
+  assert.equal(
+    await f.deliver("issue_comment", 6, {
+      ...f.reviewEvent(),
+      repository: { id: 0 },
+    }),
+    204,
+  );
+  const raw = Buffer.from(JSON.stringify(f.reviewEvent()));
+  assert.equal(
+    await f.relay.receive("issue_comment", "invalid", id(7), raw),
+    403,
+  );
+  writeFileSync(
+    path.join(path.dirname(f.options.ledger), "config.json"),
+    JSON.stringify({
+      ...f.options.config,
+      base_branch: "release",
+      ci_workflow_id: 999,
+    }),
+  );
+  assert.deepEqual([1, 2, 3].map(lookup), [
+    { delivery: id(1), stage: "filtered", reason: "unmonitored_workflow" },
+    { delivery: id(2), stage: "filtered", reason: "base_mismatch" },
+    { delivery: id(3), stage: "filtered", reason: "unsupported_owner_host" },
+  ]);
+  assert.deepEqual(lookup(4), {
+    delivery: id(4),
+    stage: "queued",
+    queue_id: id(700),
+  });
+  assert.deepEqual(lookup(5), {
+    delivery: id(5),
+    stage: "duplicate",
+    canonical_delivery: id(4),
+    canonical_stage: "queued",
+  });
+  for (const n of [6, 7, 8])
+    assert.deepEqual(lookup(n), { delivery: id(n), stage: "unknown" });
+  assert.equal(f.sent.length, 1);
+});
+
+test("expired and pre-upgrade diagnostics remain unknown while operational receipts guard replay", async (t) => {
+  const f = fixture(t, 113, "retention-fixture");
+  const lookup = (n) => JSON.parse(f.status(undefined, "--delivery-id", id(n)));
+  assert.equal(await f.deliver("issue_comment", 1, f.reviewEvent()), 202);
+  const workflow = { repository, workflow_run: { workflow_id: 0 } };
+  f.options.database.exec("BEGIN");
+  for (let n = 2; n <= 1025; n++) await f.deliver("workflow_run", n, workflow);
+  f.options.database.exec("COMMIT");
+  assert.deepEqual(lookup(1), { delivery: id(1), stage: "unknown" });
+  assert.equal(lookup(1025).stage, "filtered");
+  assert.equal(await f.deliver("issue_comment", 1026, f.reviewEvent()), 202);
+  assert.equal(lookup(1026).canonical_delivery, id(1));
+  f.options.database.exec("DROP TRIGGER record_delivery_claim; DROP TABLE delivery_outcomes");
+  assert.deepEqual(lookup(1), { delivery: id(1), stage: "unknown" });
+  assert.equal(JSON.parse(f.status()).state, "queued");
+  new Relay(f.options);
+  assert.equal(await f.deliver("issue_comment", 1027, f.reviewEvent()), 202);
+  assert.equal(lookup(1027).canonical_delivery, id(1));
+  assert.equal(f.sent.length, 1);
 });
 
 test("CLI requires the ledger parameter and reports usage", () => {

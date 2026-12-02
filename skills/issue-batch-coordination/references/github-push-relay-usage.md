@@ -69,6 +69,25 @@ resolves relative ledger and state paths against the current working directory.
 message ID returned by Codex. Use the delivery ID and target chat to verify
 whether a Desktop turn started.
 
+To look up a delivery, append `--delivery-id <lowercase-uuid>` to the same
+`status --ledger ... --state-dir ...` command. It opens the bound database
+read-only and prints one JSON object. A filtered delivery includes the reason
+observed during processing, such as `base_mismatch`, `unmonitored_workflow`,
+or `unsupported_owner_host`. A confirmed queue admission reports `queued`
+with its queue ID. A claim without confirmation reports `unresolved`.
+A `duplicate` points to the canonical delivery and its recorded queue stage
+only when the complete semantic identity matches. If a redelivery is filtered
+after a known queue claim, `prior_queue` retains its canonical delivery and
+queue stage alongside the latest filter reason.
+
+The relay retains diagnostic entries for the last 1,024 recorded observations
+in its bound local database. Recording the same delivery replaces its previous
+observation. Missing, expired, pre-upgrade or ambiguous evidence reports
+`unknown`. Diagnostic eviction leaves queue receipts and replay protection
+intact. The lookup uses stored decisions and receipt state, even after routing
+settings change or the relay restarts. It reads no payload, sends no notice
+and does not establish that the target host processed a queued message.
+
 ## Refusal and failures
 
 The CLI refuses an invalid configuration or reuse of receipt state bound to a
