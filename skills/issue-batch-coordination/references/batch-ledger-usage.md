@@ -64,6 +64,25 @@ readiness and blockers where present. A changed local candidate keeps any
 independently valid published evidence. Skip writes for duplicates or
 superseded observations.
 
+### Recording a wait for a predecessor merge
+
+When the remaining condition is a particular predecessor PR merge, set
+`wait_reason` to `external_event` and use a structured `wait_detail`:
+
+```json
+{
+  "kind": "pr_merge",
+  "predecessor": "github:example/project#12",
+  "pr": "https://github.com/example/project/pull/34"
+}
+```
+
+The predecessor row's `pr_url` identifies its registered PR. Record the
+provider-verified PR URL and full merge commit in `closeout.merge.pr` and
+`closeout.merge.commit`. These fields are evidence retained by the controller.
+Use the existing acceptance wait detail when the successor needs product
+proof. Replace the detail when the outstanding condition changes.
+
 ## Side effects
 
 The helper locks sibling writers, checks the expected file digest, replaces
@@ -83,6 +102,13 @@ after sending, resolve the original binding through the owner or host.
 ## Outputs
 
 Inspect and successful apply print the digest and current item projection as JSON. Failures exit nonzero and report the reason on stderr.
+
+For an explicit external PR merge wait, the item projection includes
+`merge_wait.state`. A unique predecessor, matching registered and recorded
+PR URLs and a full merge SHA yield `recorded_merge`. Inspect the reported
+evidence before reconciling the wait. An incomplete or mismatched reference
+yields `insufficient_evidence` with a reason. Other wait types and legacy
+text keep their original projection. Inspection makes no provider calls.
 
 Run `node scripts/batch-ledger.mjs coverage LEDGER CONFIG FACTS` using
 the existing relay configuration and a JSON file with the registered

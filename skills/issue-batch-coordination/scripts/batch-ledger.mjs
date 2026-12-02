@@ -37,6 +37,48 @@ function ledger(file) {
   return snapshot;
 }
 
+function diagnoseMergeWait(item, items) {
+  const wait = item.wait_detail;
+  if (item.wait_reason !== "external_event" || wait?.kind !== "pr_merge")
+    return {};
+  const { predecessor, pr } = wait;
+  const uncertain = (reason) => ({
+    merge_wait: { state: "insufficient_evidence", reason },
+  });
+  if (
+    typeof predecessor !== "string" ||
+    !predecessor.trim() ||
+    predecessor === item.source_issue_identifier ||
+    typeof pr !== "string" ||
+    !/^https:\/\/[^/\s?#]+\/[^/\s?#]+\/[^/\s?#]+\/pull\/[1-9]\d*$/.test(pr)
+  ) {
+    return uncertain("invalid_wait_reference");
+  }
+  const matches = items.filter(
+    (producer) => producer.source_issue_identifier === predecessor,
+  );
+  if (matches.length !== 1)
+    return uncertain("missing_or_ambiguous_predecessor");
+  const producer = matches[0];
+  const merge = producer.closeout?.merge;
+  if (pr !== producer.pr_url || pr !== merge?.pr)
+    return uncertain("unconfirmed_pr_merge");
+  if (
+    typeof merge.commit !== "string" ||
+    !/^[0-9a-f]{40}$/i.test(merge.commit)
+  ) {
+    return uncertain("missing_merge_commit");
+  }
+  return {
+    merge_wait: {
+      state: "recorded_merge",
+      predecessor,
+      pr,
+      commit: merge.commit,
+    },
+  };
+}
+
 export function inspect(file) {
   const { digest, value } = ledger(file);
   return {
@@ -50,6 +92,7 @@ export function inspect(file) {
       wait: item.wait_reason ?? null,
       detail: item.wait_detail ?? null,
       next: item.next_action ?? null,
+      ...diagnoseMergeWait(item, value.items),
     })),
   };
 }
