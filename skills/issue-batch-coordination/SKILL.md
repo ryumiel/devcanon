@@ -88,7 +88,11 @@ blocked item does not hold independently eligible siblings.
 
 For pending work, set `items[].wait_reason` before yielding: `owner_result`,
 `user_confirmation`, or `external_event`. Update or clear it when the waiting
-condition changes or its result is reconciled. A user-input owner report sets
+condition changes or its result is reconciled. Record the specific dependency or
+receipt being awaited in the blocker or next action. On recovery, read back the
+canonical `items[].wait_reason` field used by the relay. An unresolved delivery
+awaiting external evidence uses `external_event`; a confirmed delivery awaiting
+the existing owner’s report uses `owner_result`. A user-input owner report sets
 `user_confirmation` for that item. Owner-result waits retain existing registered
 ordinary owner/host and current dispatch/action bindings; internal sub-agents
 are excluded. Handle mixed item waits independently. Normalize missing/unknown
