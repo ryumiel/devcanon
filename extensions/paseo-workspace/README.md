@@ -192,10 +192,29 @@ dereferenced tag in the remote repository.
 git ls-remote --tags https://github.com/ryumiel/devcanon.git 'refs/tags/paseo-workspace-v*^{}'
 ```
 
-When migrating an existing **directory** installation, first save a private
-copy of the current configuration from **Open configuration → Edit configuration
-JSON**. Remove the directory installation with `paseo --home "$PASEO_TARGET_HOME"
-plugin remove devcanon-workspace`, install the tagged Git source using the
-steps above, and restore the saved configuration in the editor. Removal
-deletes the plugin settings. Subsequent Git version switches use `plugin
-update --ref` and keep the host settings in place.
+When migrating an existing **directory** installation, open the configuration
+and confirm that the saved project and owner bindings are visible. Stop if
+the configuration is invalid or unavailable. Before removing the plugin,
+back up the daemon's settings file to a private directory outside the plugin
+home and verify that the copy matches byte for byte:
+
+```sh
+settings="$PASEO_TARGET_HOME/plugin-settings/devcanon-workspace/workspace.json"
+backup_dir=$(mktemp -d)
+cp -p "$settings" "$backup_dir/workspace.json" && cmp "$settings" "$backup_dir/workspace.json"
+```
+
+Continue only after the comparison succeeds. Removal deletes the plugin
+settings. Remove the directory installation, restore the saved file, and
+install the tagged Git source on the same host:
+
+```sh
+paseo --home "$PASEO_TARGET_HOME" plugin remove devcanon-workspace &&
+  mkdir -p "$(dirname "$settings")" &&
+  cp -p "$backup_dir/workspace.json" "$settings" &&
+  cmp "$settings" "$backup_dir/workspace.json" &&
+  paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.1.1
+```
+
+Reopen the configuration and verify the project and owner bindings. Subsequent
+Git version switches use `plugin update --ref` and keep the host settings in place.
