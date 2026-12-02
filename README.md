@@ -87,6 +87,17 @@ pnpm run setup:cli
 devcanon sync
 ```
 
+After syncing, you can run this read-only check from the same stable checkout
+to compare its generated outputs with the installed managed outputs:
+
+```sh
+devcanon diff --check
+```
+
+Exit status `0` means the comparison succeeded and found no drift. Status `4`
+means it detected drift. Statuses `1`–`3` indicate errors. See the
+[`diff` command specification](docs/specs/cli-commands.md#diff) for details.
+
 ### Selecting the checkout config from another directory
 
 To run the registered CLI from another directory with the stable checkout's
