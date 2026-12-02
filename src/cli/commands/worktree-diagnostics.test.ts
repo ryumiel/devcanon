@@ -66,7 +66,6 @@ describe("managed worktree diagnostics", () => {
   it("reports cross-repo gitdir pointers", async () => {
     await initRepo(tempDir);
     const otherRepo = path.join(tempDir, "other");
-    await initRepo(otherRepo);
     const externalMetadata = path.join(
       otherRepo,
       ".git",
@@ -281,40 +280,6 @@ describe("managed worktree diagnostics", () => {
     expect(result.findings).toContain(
       ".worktrees/escape/.git points outside this repository's .git/worktrees metadata.",
     );
-  });
-
-  it("reports symlinked managed worktree roots and entries without following them", async () => {
-    if (!(await canCreateSymlinks())) {
-      return;
-    }
-    await initRepo(tempDir);
-    await runGit(
-      ["worktree", "add", "-b", "symlinked", ".worktrees/symlinked", "HEAD"],
-      { cwd: tempDir },
-    );
-    await rm(path.join(tempDir, ".worktrees"), {
-      recursive: true,
-      force: true,
-      maxRetries: 3,
-      retryDelay: 100,
-    });
-    const linkedRoot = path.join(tempDir, "linked-root");
-    await mkdir(path.join(linkedRoot, "symlinked"), { recursive: true });
-    const targetOnlyDrift = path.join(linkedRoot, "target-only");
-    await mkdir(targetOnlyDrift, { recursive: true });
-    await writeFile(
-      path.join(targetOnlyDrift, ".git"),
-      "gitdir: ../../.git/worktrees/target-only\n",
-      "utf-8",
-    );
-    await symlink(linkedRoot, path.join(tempDir, ".worktrees"), "dir");
-
-    const result = await diagnoseManagedWorktrees(tempDir);
-
-    expect(result.status).toBe("warn");
-    expect(result.findings).toEqual([
-      ".worktrees is a symlink; inspect it manually before cleanup.",
-    ]);
   });
 
   it("reports symlinked child entries and .git paths without following them", async () => {

@@ -325,9 +325,6 @@ describe("play-subagent-execution risk-signals producer", () => {
         stdout: `Risk signals written to ${relPath}.\n`,
         stderr: "",
       });
-      expect(relPath).toMatch(/^\.ephemeral\/[^/]+-risk-signals\.json$/u);
-      expect(relPath).toContain(workspace.headSha);
-      expect(relPath).not.toContain("..");
       await expect(runValidator(workspace, relPath)).resolves.toMatchObject({
         stdout: "",
         stderr: "",

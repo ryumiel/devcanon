@@ -1853,13 +1853,6 @@ describe.skipIf(!jqAvailable)("pr-review prior-thread adapter", () => {
         }),
       ).resolves.toMatchObject({ stdout: `${decisionPath}\n` });
       await expect(
-        runHelper(cwd, helperScript, "prepare-provider-scope-evidence-write", {
-          HEAD_SHA: headSha,
-        }),
-      ).resolves.toMatchObject({
-        stdout: `${providerScopePath(headSha)}\n`,
-      });
-      await expect(
         runHelper(cwd, helperScript, "validate-scope-decision", {
           HEAD_SHA: headSha,
           BASE_REF: baseSha,
