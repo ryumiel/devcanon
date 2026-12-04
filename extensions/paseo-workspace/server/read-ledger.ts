@@ -188,7 +188,12 @@ function projectItem(
     row.head_oid != null &&
     text(row.current_head_sha)?.toLowerCase() !==
       text(row.head_oid)?.toLowerCase();
-  if (conflictingHeads)
+  const invalidHead =
+    scope === "cleanup" &&
+    [row.current_head_sha, row.head_oid].some(
+      (value) => value != null && !commit.test(text(value) ?? ""),
+    );
+  if (conflictingHeads || invalidHead)
     evidence.push({ label: "Ledger head records disagree" });
   else if (head && commit.test(head))
     evidence.push({

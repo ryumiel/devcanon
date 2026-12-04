@@ -424,3 +424,13 @@ test("cleanup retains conflicts between two recorded merge commits", async (t) =
     ),
   );
 });
+
+test("cleanup holds a supplied malformed owner head without PR evidence", async (t) => {
+  const f = await fixture(t);
+  await f.write([{ source_issue_identifier: id(1), head_oid: "invalid" }]);
+  assert.ok(
+    (await readProjectLedger(f.project, "cleanup")).items[0].evidence.some(
+      (e) => e.label === "Ledger head records disagree",
+    ),
+  );
+});
