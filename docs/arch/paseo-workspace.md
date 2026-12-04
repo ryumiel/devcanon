@@ -102,10 +102,26 @@ loads and refreshes.
    permissions, the SDK exposes pending requests for reachable sessions. A cleared request
    establishes that it is no longer pending. Verification and the user's
    decision remain separate source facts.
-3. **W3, authorized launch.** After runtime routing is qualified for the
+3. **W3, owner reuse and authorized launch.** After runtime routing is qualified for the
    selected host, the coordinator may delegate an approved route to the existing
-   router. Preserve its original binding on an uncertain create and reconcile
-   before any retry. Prefer explicit host capability mappings.
+   [router](../../skills/issue-batch-routing/SKILL.md). Resolve the repository,
+   Issue and assignment against its current route and handoff. For read-only
+   navigation, confirm the current ledger and configured host/session binding
+   and open the verified session. Before dispatching work, the coordinator
+   also verifies the recipient's role and expected worktree.
+   A missing settings entry or a matching title cannot establish owner absence
+   or identity. Reconcile inconsistent records before offering creation.
+   Prefer explicit host capability mappings.
+
+   When creation is necessary, pass the Issue number and the approved
+   assignment summary to the host adapter for the native task title. Keep
+   that display title separate from the route key. Record the returned host
+   and session against the original assignment before exposing the binding in
+   the workspace. A verifier gets its own role binding. If creation or naming
+   returns an uncertain result, reconcile the original attempt; repair the
+   title on the verified task if needed. Never launch a second task to fix
+   its label.
+
 4. **W4, event integration.** Treat a tracker or Hub event as a signal for the
    coordinator to reread authoritative state and its route key. Repeated events
    cannot grant authority or create another owner.
@@ -114,5 +130,31 @@ loads and refreshes.
    direction, rationale, remaining questions and Issue update to the origin.
    W1 can already display such links when supplied by existing sources.
 
-The initial extension uses operator-managed settings and no central service
-or workflow database.
+W3 assignment routing uses the existing coordinator conversation. Completed
+Issue cleanup uses a separate daemon-side preview and execute RPC. Only a
+host operator can enable cleanup for a repository by pinning its primary
+checkout, canonical coordination ledger, daemon home and trusted tools.
+Client input identifies the project, Issue scope and opaque preview selections.
+Filesystem paths, commands and resource identities are resolved on the host.
+
+The adapter cross-checks closed ledger records and terminal handoffs against
+GitHub, Paseo and Git. Resolve each role against a unique session and dedicated
+checkout. Protect primary, shared, dirty, locked and unmerged resources. Use
+the existing selected-target cleanup helper and exact host archive APIs.
+Bind each short-lived selection to immutable observed identities. Serialize
+execution, revalidate before each effect and journal progress in host-private
+storage. Reconcile incomplete effects against current state before offering
+further action. Outside the supported host/tool configuration, show a hold.
+Only exceptions link to coordinator discussion.
+
+Direct cleanup is disabled by default. Enabling the host endpoint grants
+its connected clients disposal authority for released targets in the pinned
+repository. Enable it only on a daemon whose clients may exercise that
+authority. Store the host configuration, coordinator releases and receipts
+outside client-editable settings and agent checkouts. A coordinator release
+records terminal acceptance, no outstanding gate or follow-up, original host,
+project, Issue, role, session, workspace, checkout, branch and **delivery**
+commit. Never infer disposal authority or expected HEAD from a closed Issue,
+idle session, mutable title or current checkout tip. Missing or conflicting
+release evidence holds the item. The host binds opaque selections to this
+scope and release identity and accepts only explicitly confirmed selections.

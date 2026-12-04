@@ -1,4 +1,5 @@
 import type { Binding, Project } from "../shared/settings.ts";
+import { resolvedOwner } from "../shared/coordinator-request.ts";
 import type { LedgerItem } from "../shared/ledger.ts";
 export const sameBinding = (a: Binding | undefined, b: Binding | undefined) =>
   !!a && !!b && a.serverId === b.serverId && a.agentId === b.agentId;
@@ -39,7 +40,16 @@ export function projectRoles(
   add(project.coordinator, "Coordinator");
   for (const issue of project.issues) {
     add(issue.context?.verifier, `#${issue.number} verifier`, issue.number);
-    add(issue.owner, `#${issue.number} owner`, issue.number);
+    add(
+      resolvedOwner(
+        issue.owner,
+        inactiveLedger
+          ? undefined
+          : items.find((i) => i.number === issue.number),
+      ),
+      `#${issue.number} owner`,
+      issue.number,
+    );
     add(
       issue.context?.focused?.session,
       `#${issue.number} focused discussion`,

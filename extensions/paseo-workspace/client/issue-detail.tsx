@@ -18,6 +18,12 @@ import {
 import { Conversation, useRoutes, type Detail } from "./project-actions.tsx";
 import { type Issue, useData, useMetadata } from "./project-source.ts";
 
+import { CompletedCleanup } from "./cleanup.tsx";
+import { CoordinatorRequest } from "./coordinator-request.tsx";
+import { resolvedOwner } from "../shared/coordinator-request.ts";
+import { useRpc } from "@getpaseo/plugin/client";
+import { projectLedger } from "../shared/ledger.ts";
+import { sameBinding } from "./project-roles.ts";
 import { questionGroup } from "./question-group.ts";
 
 export function IssueRow({
@@ -31,7 +37,9 @@ export function IssueRow({
   const { visit } = useRoutes();
   const metadata = useMetadata(issue.number);
   const item = ledger.last?.items.find((i) => i.number === issue.number);
-  const owner = lookup(issue.owner);
+  const owner = lookup(
+    resolvedOwner(issue.owner, ledger.status === "ready" ? item : undefined),
+  );
   const title =
     metadata.last?.title ??
     item?.title ??
@@ -88,13 +96,19 @@ export function IssueRow({
       : !metadata.last && issue.context?.scope
         ? "Handoff"
         : undefined;
-  const ownerLabel = owner.last?.title
-    ? `Owner · ${owner.last.title}`
-    : issue.owner
-      ? "Owner bound"
-      : item?.ownerThreadId
-        ? "Owner recorded in ledger"
-        : "Owner unbound";
+  const unresolved =
+    ledger.status === "ready" &&
+    (item?.ownerHostId || item?.ownerThreadId) &&
+    !resolvedOwner(issue.owner, item);
+  const ownerLabel = unresolved
+    ? "Owner route unresolved"
+    : owner.last?.title
+      ? `Owner · ${owner.last.title}`
+      : issue.owner
+        ? "Owner bound"
+        : item?.ownerThreadId
+          ? "Owner recorded in ledger"
+          : "Owner unbound";
   const githubStatus =
     metadata.status === "unavailable"
       ? "GitHub details unavailable"
@@ -209,17 +223,72 @@ const roleNames: Record<ContextRole, string> = {
   coordinator: "coordinator",
 };
 
+function OwnerConversation({
+  issue,
+  returning = false,
+}: {
+  issue: Issue;
+  returning?: boolean;
+}) {
+  const { project, ledger } = useData();
+  const item = ledger.last?.items.find((i) => i.number === issue.number);
+  const confirmedOwner = resolvedOwner(
+    issue.owner,
+    ledger.status === "ready" ? item : undefined,
+  );
+  const readLedger = useRpc(projectLedger);
+  async function verifyOwner() {
+    if (!project.ledgerPath) return !!issue.owner;
+    const current = await readLedger({ repository: project.repository });
+    return (
+      current.status === "ready" &&
+      sameBinding(
+        confirmedOwner,
+        resolvedOwner(
+          issue.owner,
+          current.items.find((i) => i.number === issue.number),
+        ),
+      )
+    );
+  }
+  if (project.ledgerPath && ledger.status !== "ready")
+    return (
+      <Copy small>
+        Owner route unavailable · refresh the coordination ledger.
+      </Copy>
+    );
+  if (!confirmedOwner && (item?.ownerThreadId || item?.ownerHostId))
+    return (
+      <Copy small>
+        Owner route unresolved · reconcile the configured and recorded handoff.
+      </Copy>
+    );
+  return (
+    <Conversation
+      role="Owner"
+      id={returning ? "return-owner" : "detail-owner"}
+      label={returning ? "Open current owner" : undefined}
+      binding={confirmedOwner}
+      eligible={verifyOwner}
+    />
+  );
+}
+
 function ReturnTo({ issue, role }: { issue: Issue; role?: ContextRole }) {
   const { project } = useData();
   return role ? (
     <View>
       <Copy small>Recorded return role · {roleNames[role]}</Copy>
-      <Conversation
-        binding={contextDestination(project, issue, role)}
-        role={roleNames[role]}
-        label={`Open current ${roleNames[role]}`}
-        id={"return-" + role}
-      />
+      {role === "owner" ? (
+        <OwnerConversation issue={issue} returning />
+      ) : (
+        <Conversation
+          binding={contextDestination(project, issue, role)}
+          role={roleNames[role]}
+          label={`Open current ${roleNames[role]}`}
+          id={"return-" + role}
+        />
+      )}
     </View>
   ) : (
     <Copy small>Return destination unrecorded.</Copy>
@@ -331,6 +400,7 @@ export function IssueDetail({
           {meta.last?.title ?? item?.title ?? `Issue #${issue.number}`}
         </Title>
       </View>
+      <CompletedCleanup key={`cleanup-${issue.number}`} issueNumber={issue.number} />
       <Attention issueNumber={issue.number} />
       <Panel>
         <Title>Issue workflow</Title>
@@ -386,7 +456,8 @@ export function IssueDetail({
       </Panel>
       <Panel>
         <Title>Conversations</Title>
-        <Conversation role="Owner" id="detail-owner" binding={issue.owner} />
+        <OwnerConversation issue={issue} />
+        <CoordinatorRequest key={issue.number} issue={issue} />
         {focus && (
           <Action
             id="detail-focus"

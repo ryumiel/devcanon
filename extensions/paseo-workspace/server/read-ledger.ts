@@ -124,6 +124,7 @@ function projectItem(
   number: number,
   registered: Set<number>,
   present: Set<number>,
+  scope: LedgerScope,
 ): LedgerItem {
   const base = githubUrl(repository);
   const wait =
@@ -135,19 +136,42 @@ function projectItem(
   const evidence: LedgerItem["evidence"] = [];
   const prId = identifierNumber(row.pr_identifier, repository);
   const prFromUrl = pullNumber(row.pr_url, base);
-  const pr =
-    (row.pr_identifier == null || prId) &&
-    (row.pr_url == null || prFromUrl) &&
-    (!prId || !prFromUrl || prId === prFromUrl)
-      ? (prId ?? prFromUrl)
-      : undefined;
-  if (pr)
-    evidence.push({ label: `Pull request #${pr}`, url: `${base}/pull/${pr}` });
+  const closeoutMerge = z
+    .object({ merge: z.unknown().optional() })
+    .safeParse(row.closeout);
+  const hasMerge = closeoutMerge.success && closeoutMerge.data.merge != null;
   const merge = z
     .object({
       merge: z.object({ pr: z.string(), commit: z.string().regex(commit) }),
     })
     .safeParse(row.closeout);
+  const closeoutPr = merge.success
+    ? pullNumber(merge.data.merge.pr, base)
+    : undefined;
+  const numbers = [
+    prId,
+    prFromUrl,
+    ...(scope === "cleanup" ? [closeoutPr] : []),
+  ].filter((n) => n !== undefined);
+  const conflict =
+    (row.pr_identifier != null && !prId) ||
+    (row.pr_url != null && !prFromUrl) ||
+    (scope === "cleanup" && hasMerge && !closeoutPr) ||
+    new Set(numbers).size > 1;
+  const pr = conflict ? undefined : numbers[0];
+  if (scope === "cleanup" && conflict)
+    evidence.push({ label: "Ledger PR records are invalid or disagree" });
+  if (pr)
+    evidence.push({ label: `Pull request #${pr}`, url: `${base}/pull/${pr}` });
+  if (
+    scope === "cleanup" &&
+    row.merge_evidence != null &&
+    (!text(row.merge_evidence)?.match(commit) ||
+      (merge.success &&
+        text(row.merge_evidence)?.toLowerCase() !==
+          merge.data.merge.commit.toLowerCase()))
+  )
+    evidence.push({ label: "Ledger merge records disagree" });
   const merged =
     text(row.merge_evidence) ??
     (pr && merge.success && pullNumber(merge.data.merge.pr, base) === pr
@@ -164,7 +188,12 @@ function projectItem(
     row.head_oid != null &&
     text(row.current_head_sha)?.toLowerCase() !==
       text(row.head_oid)?.toLowerCase();
-  if (conflictingHeads)
+  const invalidHead =
+    scope === "cleanup" &&
+    [row.current_head_sha, row.head_oid].some(
+      (value) => value != null && !commit.test(text(value) ?? ""),
+    );
+  if (conflictingHeads || invalidHead)
     evidence.push({ label: "Ledger head records disagree" });
   else if (head && commit.test(head))
     evidence.push({
@@ -225,7 +254,9 @@ function projectItem(
   };
 }
 
-function projectDocument(data: unknown, project: Project) {
+type LedgerScope = "dashboard" | "cleanup";
+
+function projectDocument(data: unknown, project: Project, scope: LedgerScope) {
   const ledger = envelope.parse(data);
   if (ledger.repository !== project.repository)
     throw Error("Repository mismatch");
@@ -248,17 +279,34 @@ function projectDocument(data: unknown, project: Project) {
   }
   const present = new Set(rows.keys());
   const registered = new Set(project.issues.map((issue) => issue.number));
-  return project.issues.flatMap(({ number }) => {
+  const numbers = scope === "cleanup" ? present : registered;
+  const items = Array.from(numbers).flatMap((number) => {
     const row = rows.get(number);
     return row
-      ? [projectItem(row, project.repository, number, registered, present)]
+      ? [
+          projectItem(
+            row,
+            project.repository,
+            number,
+            registered,
+            present,
+            scope,
+          ),
+        ]
       : [];
   });
+  return {
+    items,
+    ...(scope === "cleanup" ? { controller: ledger.controller } : {}),
+  };
 }
 
 export async function readProjectLedger(
   project?: Project,
-): Promise<LedgerSnapshot> {
+  scope: LedgerScope = "dashboard",
+): Promise<
+  LedgerSnapshot & { controller?: { host: string; thread_id: string } }
+> {
   const observedAt = new Date().toISOString();
   if (!project?.ledgerPath)
     return { status: "unconfigured", observedAt, items: [] };
@@ -311,15 +359,16 @@ export async function readProjectLedger(
         (await realpath(file)) !== file
       )
         throw Error("Ledger changed");
-      const items = projectDocument(
+      const projection = projectDocument(
         JSON.parse(bytes.toString("utf8", 0, length).replace(/^\uFEFF/, "")),
         project,
+        scope,
       );
       return {
         status: "ready",
         observedAt,
         modifiedAt: start.mtime.toISOString(),
-        items,
+        ...projection,
       };
     } finally {
       await handle.close();

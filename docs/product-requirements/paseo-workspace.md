@@ -44,6 +44,25 @@ destination for action. On a phone the maintainer can follow the same path
 without knowing a worktree name. A quiet project and an unreadable source
 must remain distinguishable.
 
+## W3: Returning to an Issue owner
+
+A maintainer returning to an Issue should reach the same accountable owner
+through implementation, verification, review corrections and handoff. Routine
+steps should not add conversations to the maintainer’s task list. A separate
+user-facing task is warranted when authorized work needs its own accountable
+owner or a separately addressable recipient, such as a verifier on another host.
+The new task’s visible title must identify the Issue number and the work
+assigned to that conversation.
+
+Validate W3 by asking a returning maintainer to find the owner and distinguish
+a separately assigned verifier from the task list without opening either
+conversation. Continuing the original assignment should return to its owner
+without adding a task.
+
+After delivery, maintainers can preview completed Issue resources, select
+what to retire and verify the outcome in the workspace. Only exceptions
+require a conversation with the coordinator.
+
 ## Scope and assumptions
 
 The proposed first release is an optional DevCanon extension for Paseo, with

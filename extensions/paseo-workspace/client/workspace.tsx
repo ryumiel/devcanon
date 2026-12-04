@@ -10,6 +10,7 @@ import {
   workspaceSettings,
   type Project,
 } from "../shared/settings.ts";
+import { CompletedCleanup } from "./cleanup.tsx";
 import { Attention } from "./attention.tsx";
 import { IssueDetail, IssueRow } from "./issue-detail.tsx";
 import {
@@ -331,6 +332,7 @@ function ProjectWorkspace({
               <Action label="Refresh sources" onPress={reload} />
             </View>
           </View>
+          {!issue && <CompletedCleanup />}
           {issue ? (
             <IssueDetail detail={detail} issue={issue} compact={compact} />
           ) : (

@@ -30,7 +30,7 @@ start, the host must be reachable to load that configuration.
 
    ```sh
    paseo --home "$PASEO_TARGET_HOME" daemon status
-   paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.1.1
+   paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.2.0
    paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace
    ```
 
@@ -116,6 +116,62 @@ source link and owner. Refresh the project to fetch details again. Navigation an
 Paseo state and open links. They do not submit work, change GitHub or the ledger,
 or create conversations.
 
+## Continue Issue work and retire completed tasks
+
+In an Issue, choose **Open owner** to return to the existing conversation.
+When the owner is recorded only in the configured coordination ledger, the
+extension checks that binding before opening it. Refresh and reconcile
+conflicting handoffs with the coordinator.
+
+To request new or separately delegated work, choose **Request coordinator
+routing**, select the owner or verifier, and enter the assigned work. Check
+the proposed title, then choose **Open coordinator draft**. Review and send
+the draft in the native conversation. The coordinator checks for an existing
+recipient first. A newly authorized task should appear as, for example,
+`#1015 Windows rollback verification` in the native task list.
+
+At the top of the project, **Preview completed Issue cleanup** shows the count
+of closed Issues. On a closed Issue, **Preview cleanup for Issue #…** selects
+only that Issue. Check the exact resources, select eligible rows, choose
+**Review selection**, then **Confirm and execute**. Read the session, worktree,
+local branch and native workspace results on the same screen. Refreshing the
+preview restores verified outcomes. A held row explains what needs attention
+and offers the configured coordinator conversation for exceptions.
+
+### Enable direct cleanup on a trusted Mac
+
+Every connected client of the enabled host can confirm released targets.
+The host operator creates a private directory (mode 0700) at
+`~/.config/devcanon/paseo-cleanup/<serverId>/<owner>/<repository>/` and a
+user-owned `host.json` (0600) inside it. Keep this authority outside checkout
+directories. Use canonical absolute paths. The ledger must match project
+settings, and the configured Paseo CLI and selected-target cleanup helper
+must belong to the trusted installation. Use a DevCanon runtime with
+`--expected-registration` support for checkout identity checks. The daemon needs Git and authenticated
+read access to GitHub through `gh`.
+
+```json
+{
+  "repository": "example/project",
+  "root": "/Users/operator/project",
+  "ledger": "/Users/operator/project/.ephemeral/batch/ledger.json",
+  "home": "/Users/operator/.paseo",
+  "paseo": "/Applications/Paseo.app/Contents/Resources/bin/paseo",
+  "helper": "/Users/operator/.agents/skills/git-workspace-cleanup/scripts/git-workspace-cleanup.sh",
+  "releases": []
+}
+```
+
+At accepted terminal handoff the coordinator adds a release containing
+`issue`, `role` (owner or verifier), `session`, `workspace`, `checkout`,
+`branch` (null for detached), `head` (full original delivery commit), `pr`
+(number, or null for work without a PR), and `accepted: true`. Acceptance
+attests that the assignment has no outstanding follow-up. Withdraw conflicting
+or obsolete releases. Never substitute the current tip for delivery evidence.
+A missing release shows a hold. Verified receipts live alongside the configuration.
+If an operation is interrupted, check the host and Git outcomes before clearing
+a stale host-level `executing` lock or reconciling an unconfirmed operation.
+
 ## Connect live workflow sources
 
 Use **Open configuration → Connect coordination ledger** and paste the canonical
@@ -176,12 +232,12 @@ selected home and `devcanon-workspace` after making source changes.
 ## Roll back
 
 For a Git installation, switch versions in place on the same host. Roll back
-to the baseline, inspect the running revision, and return to 0.1.1 with:
+to the previous release, inspect the running revision, and return to 0.2.0 with:
 
 ```sh
-paseo --home "$PASEO_TARGET_HOME" plugin update devcanon-workspace --ref paseo-workspace-v0.1.0
-paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace --json
 paseo --home "$PASEO_TARGET_HOME" plugin update devcanon-workspace --ref paseo-workspace-v0.1.1
+paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace --json
+paseo --home "$PASEO_TARGET_HOME" plugin update devcanon-workspace --ref paseo-workspace-v0.2.0
 paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace --json
 ```
 
@@ -213,7 +269,7 @@ paseo --home "$PASEO_TARGET_HOME" plugin remove devcanon-workspace &&
   mkdir -p "$(dirname "$settings")" &&
   cp -p "$backup_dir/workspace.json" "$settings" &&
   cmp "$settings" "$backup_dir/workspace.json" &&
-  paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.1.1
+  paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.2.0
 ```
 
 Reopen the configuration and verify the project and owner bindings. Subsequent

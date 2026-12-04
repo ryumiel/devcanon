@@ -349,3 +349,88 @@ test("expired or retired native references carry only their original scope", asy
   ]);
   assert.equal((await f.read()).items[0].historicalNativeQuestion, undefined);
 });
+
+test("cleanup sees unregistered owner assignments while dashboard rows stay scoped", async (t) => {
+  const f = await fixture(t);
+  const owner = { owner_host_id: "local", owner_thread_id: "shared" };
+  await f.write([
+    { source_issue_identifier: id(1), source_state: "CLOSED", ...owner },
+    { source_issue_identifier: id(3), source_state: "OPEN", ...owner },
+  ]);
+  const dashboard = await f.read();
+  const cleanup = await readProjectLedger(f.project, "cleanup");
+  assert.deepEqual(cleanup.controller, controller);
+  assert.equal(dashboard.controller, undefined);
+  assert.deepEqual(
+    dashboard.items.map((i) => i.number),
+    [1],
+  );
+  assert.deepEqual(
+    cleanup.items
+      .filter((i) => i.ownerThreadId === "shared")
+      .map((i) => i.number),
+    [1, 3],
+  );
+});
+
+test("cleanup distinguishes missing PR evidence from conflicting PR evidence", async (t) => {
+  const f = await fixture(t);
+  await f.write([
+    {
+      source_issue_identifier: id(1),
+      pr_identifier: id(7),
+      pr_url: url + "/pull/8",
+    },
+    { source_issue_identifier: id(2) },
+  ]);
+  const source = await readProjectLedger(f.project, "cleanup");
+  assert.ok(
+    source.items[0].evidence.some(
+      (e) => e.label === "Ledger PR records are invalid or disagree",
+    ),
+  );
+  assert.deepEqual(source.items[1].evidence, []);
+});
+
+test("cleanup checks a PR supplied only by closeout and holds disagreement", async (t) => {
+  const f = await fixture(t);
+  const closeout = { merge: { pr: url + "/pull/8", commit: sha } };
+  await f.write([
+    { source_issue_identifier: id(1), closeout },
+    { source_issue_identifier: id(2), closeout, pr_identifier: id(9) },
+  ]);
+  const snapshot = await readProjectLedger(f.project, "cleanup");
+  assert.ok(snapshot.items[0].evidence.some((e) => e.url === url + "/pull/8"));
+  assert.ok(
+    snapshot.items[1].evidence.some(
+      (e) => e.label === "Ledger PR records are invalid or disagree",
+    ),
+  );
+});
+
+test("cleanup retains conflicts between two recorded merge commits", async (t) => {
+  const f = await fixture(t);
+  await f.write([
+    {
+      source_issue_identifier: id(1),
+      merge_evidence: "ab".repeat(20),
+      closeout: { merge: { pr: url + "/pull/8", commit: sha } },
+    },
+  ]);
+  const snapshot = await readProjectLedger(f.project, "cleanup");
+  assert.ok(
+    snapshot.items[0].evidence.some(
+      (e) => e.label === "Ledger merge records disagree",
+    ),
+  );
+});
+
+test("cleanup holds a supplied malformed owner head without PR evidence", async (t) => {
+  const f = await fixture(t);
+  await f.write([{ source_issue_identifier: id(1), head_oid: "invalid" }]);
+  assert.ok(
+    (await readProjectLedger(f.project, "cleanup")).items[0].evidence.some(
+      (e) => e.label === "Ledger head records disagree",
+    ),
+  );
+});

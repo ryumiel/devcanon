@@ -759,13 +759,24 @@ async function streamedPatchId(
   return found;
 }
 
+export async function checkoutRegistration(target: string): Promise<string> {
+  const admin = (
+    await git(["rev-parse", "--absolute-git-dir"], target)
+  ).stdout.trim();
+  const [tree, registration] = await Promise.all([
+    lstat(target, { bigint: true }),
+    lstat(admin, { bigint: true }),
+  ]);
+  return [tree.dev, tree.ino, registration.dev, registration.ino].join(":");
+}
+
 /** Called only for an authorized ordinary linked checkout, never a host lifecycle bypass. */
 export async function removeLinkedWorktree(
   primary: string,
   target: string,
   allowDirty = false,
   disposableDirectories: readonly string[] = [],
-  expected?: { head: string; branch: string },
+  expected?: { head: string; branch: string; registration?: string },
   disposableFiles: readonly string[] = [],
 ): Promise<void> {
   const records = await collectWorktrees(primary);
@@ -798,6 +809,11 @@ export async function removeLinkedWorktree(
   if ((await worktreeStatus(canonicalTarget)) && !allowDirty) {
     throw new Error(`linked worktree became dirty before removal: ${target}`);
   }
+  if (
+    expected?.registration &&
+    (await checkoutRegistration(canonicalTarget)) !== expected.registration
+  )
+    throw Error("worktree registration changed before removal");
   const removal = await git(
     [
       "worktree",

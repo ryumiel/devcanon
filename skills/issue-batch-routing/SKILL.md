@@ -647,7 +647,14 @@ For each affected batch item:
    attempt and creating one separate top-level owner task with the
    source-specific priming prompt as its initial work. Missing or unknown
    creation capability waits or reports before creation; do not invent an
-   identity from a checkout. Host confirmation must identify the actual depth-0
+   identity from a checkout. For a newly authorized, user-visible Issue
+   conversation, name the native task with the Issue identifier and the
+   assigned result (for example, `#1015 Verify rollback on Windows`). On a
+   host that lists a dedicated workspace separately, verify its visible title
+   as well. Preserve a shared workspace name. Use the confirmed host/session
+   binding for reuse even if the old title is unclear; a naming failure
+   requires repairing the existing task, never another creation.
+   Host confirmation must identify the actual depth-0
    owner and scoped host before the binding is released.
    A nested controller child is never an owner substitute. Reuse a confirmed
    compatible owner and its branch or checkout continuity without re-priming
