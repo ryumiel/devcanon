@@ -136,25 +136,33 @@ function projectItem(
   const evidence: LedgerItem["evidence"] = [];
   const prId = identifierNumber(row.pr_identifier, repository);
   const prFromUrl = pullNumber(row.pr_url, base);
-  const pr =
-    (row.pr_identifier == null || prId) &&
-    (row.pr_url == null || prFromUrl) &&
-    (!prId || !prFromUrl || prId === prFromUrl)
-      ? (prId ?? prFromUrl)
-      : undefined;
-  if (
-    scope === "cleanup" &&
-    !pr &&
-    (row.pr_identifier != null || row.pr_url != null)
-  )
-    evidence.push({ label: "Ledger PR records are invalid or disagree" });
-  if (pr)
-    evidence.push({ label: `Pull request #${pr}`, url: `${base}/pull/${pr}` });
+  const closeoutMerge = z
+    .object({ merge: z.unknown().optional() })
+    .safeParse(row.closeout);
+  const hasMerge = closeoutMerge.success && closeoutMerge.data.merge != null;
   const merge = z
     .object({
       merge: z.object({ pr: z.string(), commit: z.string().regex(commit) }),
     })
     .safeParse(row.closeout);
+  const closeoutPr = merge.success
+    ? pullNumber(merge.data.merge.pr, base)
+    : undefined;
+  const numbers = [
+    prId,
+    prFromUrl,
+    ...(scope === "cleanup" ? [closeoutPr] : []),
+  ].filter((n) => n !== undefined);
+  const conflict =
+    (row.pr_identifier != null && !prId) ||
+    (row.pr_url != null && !prFromUrl) ||
+    (scope === "cleanup" && hasMerge && !closeoutPr) ||
+    new Set(numbers).size > 1;
+  const pr = conflict ? undefined : numbers[0];
+  if (scope === "cleanup" && conflict)
+    evidence.push({ label: "Ledger PR records are invalid or disagree" });
+  if (pr)
+    evidence.push({ label: `Pull request #${pr}`, url: `${base}/pull/${pr}` });
   const merged =
     text(row.merge_evidence) ??
     (pr && merge.success && pullNumber(merge.data.merge.pr, base) === pr

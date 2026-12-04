@@ -389,3 +389,19 @@ test("cleanup distinguishes missing PR evidence from conflicting PR evidence", a
   );
   assert.deepEqual(source.items[1].evidence, []);
 });
+
+test("cleanup checks a PR supplied only by closeout and holds disagreement", async (t) => {
+  const f = await fixture(t);
+  const closeout = { merge: { pr: url + "/pull/8", commit: sha } };
+  await f.write([
+    { source_issue_identifier: id(1), closeout },
+    { source_issue_identifier: id(2), closeout, pr_identifier: id(9) },
+  ]);
+  const snapshot = await readProjectLedger(f.project, "cleanup");
+  assert.ok(snapshot.items[0].evidence.some((e) => e.url === url + "/pull/8"));
+  assert.ok(
+    snapshot.items[1].evidence.some(
+      (e) => e.label === "Ledger PR records are invalid or disagree",
+    ),
+  );
+});
