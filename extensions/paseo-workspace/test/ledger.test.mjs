@@ -349,3 +349,24 @@ test("expired or retired native references carry only their original scope", asy
   ]);
   assert.equal((await f.read()).items[0].historicalNativeQuestion, undefined);
 });
+
+test("cleanup sees unregistered owner assignments while dashboard rows stay scoped", async (t) => {
+  const f = await fixture(t);
+  const owner = { owner_host_id: "local", owner_thread_id: "shared" };
+  await f.write([
+    { source_issue_identifier: id(1), source_state: "CLOSED", ...owner },
+    { source_issue_identifier: id(3), source_state: "OPEN", ...owner },
+  ]);
+  const dashboard = await f.read();
+  const cleanup = await readProjectLedger(f.project, "cleanup");
+  assert.deepEqual(
+    dashboard.items.map((i) => i.number),
+    [1],
+  );
+  assert.deepEqual(
+    cleanup.items
+      .filter((i) => i.ownerThreadId === "shared")
+      .map((i) => i.number),
+    [1, 3],
+  );
+});

@@ -225,7 +225,9 @@ function projectItem(
   };
 }
 
-function projectDocument(data: unknown, project: Project) {
+type LedgerScope = "dashboard" | "cleanup";
+
+function projectDocument(data: unknown, project: Project, scope: LedgerScope) {
   const ledger = envelope.parse(data);
   if (ledger.repository !== project.repository)
     throw Error("Repository mismatch");
@@ -248,7 +250,8 @@ function projectDocument(data: unknown, project: Project) {
   }
   const present = new Set(rows.keys());
   const registered = new Set(project.issues.map((issue) => issue.number));
-  return project.issues.flatMap(({ number }) => {
+  const numbers = scope === "cleanup" ? present : registered;
+  return Array.from(numbers).flatMap((number) => {
     const row = rows.get(number);
     return row
       ? [projectItem(row, project.repository, number, registered, present)]
@@ -258,6 +261,7 @@ function projectDocument(data: unknown, project: Project) {
 
 export async function readProjectLedger(
   project?: Project,
+  scope: LedgerScope = "dashboard",
 ): Promise<LedgerSnapshot> {
   const observedAt = new Date().toISOString();
   if (!project?.ledgerPath)
@@ -314,6 +318,7 @@ export async function readProjectLedger(
       const items = projectDocument(
         JSON.parse(bytes.toString("utf8", 0, length).replace(/^\uFEFF/, "")),
         project,
+        scope,
       );
       return {
         status: "ready",

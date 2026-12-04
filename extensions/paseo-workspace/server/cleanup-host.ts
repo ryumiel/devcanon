@@ -227,7 +227,7 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
       (await realpath(dirname(r.checkout))) === dirname(r.checkout),
     "Checkout path identity changed.",
   );
-  const ledger = await readProjectLedger(h.project);
+  const ledger = await readProjectLedger(h.project, "cleanup");
   const item = ledger.items.find((i) => i.number === r.issue);
   const issue = h.project.issues.find((i) => i.number === r.issue);
   requireFact(
@@ -263,7 +263,7 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
       const source =
         project.repository === c.repository
           ? ledger
-          : await readProjectLedger(project);
+          : await readProjectLedger(project, "cleanup");
       requireFact(
         source.status === "ready",
         "Cannot verify other ledger assignments.",
