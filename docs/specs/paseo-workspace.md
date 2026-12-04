@@ -140,7 +140,8 @@ conversation. Recheck terminal Issue/PR and owner state, outstanding work,
 active consumers and checkout identity before execution. Keep dirty, shared,
 protected or uncertain targets. Report archive and checkout results separately
 and preserve the handoff when the same request is repeated. Remove a residual
-workspace row only when it was confirmed and has no other consumers. Verify a mixed
+workspace row only after confirming its exact ID, the absence of its
+selected checkout and Git registration, and the absence of other consumers. Verify a mixed
 batch with an eligible checkout and an independently held checkout. Repeat
 after partial success and confirm the completed target is not removed twice.
 
