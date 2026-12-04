@@ -146,3 +146,15 @@ execution, revalidate before each effect and journal progress in host-private
 storage. Reconcile incomplete effects against current state before offering
 further action. Outside the supported host/tool configuration, show a hold.
 Only exceptions link to coordinator discussion.
+
+Direct cleanup is disabled by default. Enabling the host endpoint grants
+its connected clients disposal authority for released targets in the pinned
+repository. Enable it only on a daemon whose clients may exercise that
+authority. Store the host configuration, coordinator releases and receipts
+outside client-editable settings and agent checkouts. A coordinator release
+records terminal acceptance, no outstanding gate or follow-up, original host,
+project, Issue, role, session, workspace, checkout, branch and **delivery**
+commit. Never infer disposal authority or expected HEAD from a closed Issue,
+idle session, mutable title or current checkout tip. Missing or conflicting
+release evidence holds the item. The host binds opaque selections to this
+scope and release identity and accepts only explicitly confirmed selections.
