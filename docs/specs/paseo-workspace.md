@@ -119,6 +119,12 @@ continues to be read-only.
   distinguish the primary deliverable and the verifier's assignment. A
   repository name, branch or generic role alone fails this check.
 
+Preparing a request verifies the configured coordinator on the selected host
+and opens that exact composer. Preserve unsent text and leave sending to the
+operator. Preparing or reopening a draft submits no work. The request alone
+grants no execution authority. Verify the visible native list row as well as
+the destination conversation ID; some hosts label the workspace separately.
+
 Verify with an existing owner, a fresh assignment, a separately delegated
 verifier, and a lost creation response. Compare the native task count, visible
 titles and actual session IDs before and after repeating each action. The
@@ -133,7 +139,9 @@ for each hold. The operator confirms the selected plan in the coordinator
 conversation. Recheck terminal Issue/PR and owner state, outstanding work,
 active consumers and checkout identity before execution. Keep dirty, shared,
 protected or uncertain targets. Report archive and checkout results separately
-and preserve the handoff when the same request is repeated.
+and preserve the handoff when the same request is repeated. Verify a mixed
+batch with an eligible checkout and an independently held checkout. Repeat
+after partial success and confirm the completed target is not removed twice.
 
 ## Verification and evidence
 
