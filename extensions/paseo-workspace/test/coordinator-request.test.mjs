@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   assignmentRequest,
-  cleanupRequest,
   completedIssues,
   resolvedOwner,
 } from "../shared/coordinator-request.ts";
@@ -30,13 +29,6 @@ test("a separate verifier draft identifies the work and preserves the primary ow
   assert.match(draft, /Preserve the primary owner/);
   assert.match(draft, /Reuse the existing compatible recipient/);
 });
-test("batch cleanup requests a preview for the specific repository and Issue numbers", () => {
-  const draft = cleanupRequest("example/project", [42, 43]);
-  assert.match(draft, /example\/project: #42, #43/);
-  assert.match(draft, /wait for explicit confirmation/);
-  assert.match(draft, /Reconcile partial results before retrying/);
-});
-
 test("project cleanup includes closed Issues; a detail preview never includes siblings", () => {
   const rows = [
     { number: 42, state: "CLOSED" },

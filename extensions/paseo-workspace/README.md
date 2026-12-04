@@ -132,14 +132,45 @@ recipient first. A newly authorized task should appear as, for example,
 
 At the top of the project, **Preview completed Issue cleanup** shows the count
 of closed Issues. On a closed Issue, **Preview cleanup for Issue #…** selects
-only that Issue. Open the coordinator draft to review the selected scope.
-The project action prepares a draft for
-the coordinator covering configured Issues marked closed in the current
-ledger. The coordinator checks live completion and worktree ownership,
-lists eligible and held items, and waits for your selection before archiving
-and removing selected worktrees. Include the dedicated workspace row in the
-selection to retire its sidebar entry. Shared workspace rows stay visible. Inspect per-Issue results in that same
-conversation. Both actions require a configured coordinator on this host.
+only that Issue. Check the exact resources, select eligible rows, choose
+**Review selection**, then **Confirm and execute**. Read the session, worktree,
+local branch and native workspace results on the same screen. Refreshing the
+preview restores verified outcomes. A held row explains what needs attention
+and offers the configured coordinator conversation for exceptions.
+
+### Enable direct cleanup on a trusted Mac
+
+Every connected client of the enabled host can confirm released targets.
+The host operator creates a private directory (mode 0700) at
+`~/.config/devcanon/paseo-cleanup/<serverId>/<owner>/<repository>/` and a
+user-owned `host.json` (0600) inside it. Keep this authority outside checkout
+directories. Use canonical absolute paths. The ledger must match project
+settings, and the configured Paseo CLI and selected-target cleanup helper
+must belong to the trusted installation. Use a DevCanon runtime with
+`--expected-registration` support for checkout identity checks. The daemon needs Git and authenticated
+read access to GitHub through `gh`.
+
+```json
+{
+  "repository": "example/project",
+  "root": "/Users/operator/project",
+  "ledger": "/Users/operator/project/.ephemeral/batch/ledger.json",
+  "home": "/Users/operator/.paseo",
+  "paseo": "/Applications/Paseo.app/Contents/Resources/bin/paseo",
+  "helper": "/Users/operator/.agents/skills/git-workspace-cleanup/scripts/git-workspace-cleanup.sh",
+  "releases": []
+}
+```
+
+At accepted terminal handoff the coordinator adds a release containing
+`issue`, `role` (owner or verifier), `session`, `workspace`, `checkout`,
+`branch` (null for detached), `head` (full original delivery commit), `pr`
+(number, or null for work without a PR), and `accepted: true`. Acceptance
+attests that the assignment has no outstanding follow-up. Withdraw conflicting
+or obsolete releases. Never substitute the current tip for delivery evidence.
+A missing release shows a hold. Verified receipts live alongside the configuration.
+If an operation is interrupted, check the host and Git outcomes before clearing
+a stale host-level `executing` lock or reconciling an unconfirmed operation.
 
 ## Connect live workflow sources
 

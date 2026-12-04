@@ -2,6 +2,7 @@ import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   CleanupUsageError,
+  checkoutRegistration,
   collectWorktrees,
   commitIsMerged,
   git,
@@ -25,6 +26,7 @@ export interface CleanupTarget {
   worktree: string;
   branch: string;
   expectedHead: string;
+  registration?: string;
   kind?: "paired" | "detached" | "branch-only";
   disposableDirectories?: string[];
   disposableFiles?: string[];
@@ -186,6 +188,8 @@ async function inspectAndCleanTarget(
     if (
       (await requireCanonicalDirectory(selected, "target worktree")) !==
         selected ||
+      (target.registration &&
+        (await checkoutRegistration(selected)) !== target.registration) ||
       record.branch !== target.branch ||
       (await revParse(selected, "HEAD")) !== target.expectedHead
     ) {
@@ -223,7 +227,11 @@ async function inspectAndCleanTarget(
             selected,
             false,
             target.disposableDirectories,
-            { head: target.expectedHead, branch: target.branch },
+            {
+              head: target.expectedHead,
+              branch: target.branch,
+              registration: target.registration,
+            },
             target.disposableFiles,
           );
           worktree = {

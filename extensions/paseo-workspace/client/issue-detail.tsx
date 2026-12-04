@@ -18,6 +18,7 @@ import {
 import { Conversation, useRoutes, type Detail } from "./project-actions.tsx";
 import { type Issue, useData, useMetadata } from "./project-source.ts";
 
+import { CompletedCleanup } from "./cleanup.tsx";
 import { CoordinatorRequest } from "./coordinator-request.tsx";
 import { resolvedOwner } from "../shared/coordinator-request.ts";
 import { useRpc } from "@getpaseo/plugin/client";
@@ -399,7 +400,7 @@ export function IssueDetail({
           {meta.last?.title ?? item?.title ?? `Issue #${issue.number}`}
         </Title>
       </View>
-      <CoordinatorRequest key={`cleanup-${issue.number}`} cleanupIssue={issue.number} />
+      <CompletedCleanup key={`cleanup-${issue.number}`} issueNumber={issue.number} />
       <Attention issueNumber={issue.number} />
       <Panel>
         <Title>Issue workflow</Title>

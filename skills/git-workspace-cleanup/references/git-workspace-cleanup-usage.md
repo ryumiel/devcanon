@@ -54,6 +54,12 @@ An unselected resource reports `skipped` with `not-selected`. All selected commi
 tips need ancestry or squash-equivalence to the remote default branch. Squash
 inspection is read-only, without synthetic commit writes.
 
+Paired and detached callers can supply `--expected-registration` with the
+checkout device, inode, Git administrative directory device and inode joined
+by colons. The helper rechecks this preview identity before removal. Use
+`absent` to finish a branch disposition after a verified worktree removal.
+A reappearing checkout or registration then blocks the operation.
+
 The branch is a local short name and expected HEAD is its full
 commit SHA. Partial inputs, invalid identities and broad force flags are rejected;
 there is no fallback to repository-wide cleanup. Resolve the expected commit

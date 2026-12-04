@@ -1,11 +1,7 @@
 import { useAgents, useComposers, useSettings } from "@getpaseo/plugin/client";
 import { useLayoutEffect, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
-import {
-  assignmentRequest,
-  cleanupRequest,
-  completedIssues,
-} from "../shared/coordinator-request.ts";
+import { assignmentRequest } from "../shared/coordinator-request.ts";
 import { verifyDestination } from "../shared/destination.ts";
 import { workspaceSettings } from "../shared/settings.ts";
 import { Action, Copy, Panel, Title } from "./overview-ui.tsx";
@@ -13,14 +9,8 @@ import { useRoutes } from "./project-actions.tsx";
 import { useData, sameBinding, type Issue } from "./project-source.ts";
 import { readAgent } from "./read-agent.ts";
 
-export function CoordinatorRequest({
-  issue,
-  cleanupIssue,
-}: {
-  issue?: Issue;
-  cleanupIssue?: number;
-}) {
-  const { project, online, host, ledger } = useData();
+export function CoordinatorRequest({ issue }: { issue: Issue }) {
+  const { project, online, host } = useData();
   const { remember } = useRoutes();
   const settings = useSettings(workspaceSettings);
   const recipient = project.coordinator;
@@ -50,11 +40,6 @@ export function CoordinatorRequest({
   useLayoutEffect(() => {
     latestComposers.current = composers;
   }, [composers]);
-  const closed = completedIssues(
-    ledger.status === "ready" ? ledger.last?.items : undefined,
-    cleanupIssue,
-  );
-  const selectionKey = closed.join(",");
   useLayoutEffect(() => {
     const controller = new AbortController();
     lifetime.current = eligible ? controller : null;
@@ -66,28 +51,15 @@ export function CoordinatorRequest({
     recipient?.agentId,
     settings.status === "ready" ? settings.revision : null,
     issue?.number,
-    selectionKey,
     expanded,
     role,
     work,
   ]);
-  if (
-    !recipient ||
-    !online ||
-    recipient.serverId !== host.id ||
-    (!issue && !closed.length)
-  )
-    return null;
+  if (!recipient || !online || recipient.serverId !== host.id) return null;
   const recipientBinding = recipient;
-  const label = issue
-    ? "Request coordinator routing"
-    : cleanupIssue
-      ? `Preview cleanup for Issue #${cleanupIssue}`
-      : `Preview completed Issue cleanup (${closed.length})`;
-  const actionId = issue ? "coordinator-request" : "cleanup-preview";
-  const draft = issue
-    ? assignmentRequest(project.repository, issue.number, role, work)
-    : cleanupRequest(project.repository, closed);
+  const label = "Request coordinator routing";
+  const actionId = "coordinator-request";
+  const draft = assignmentRequest(project.repository, issue.number, role, work);
   async function prepare() {
     if (lock.current) return;
     const signal = lifetime.current?.signal;
@@ -125,50 +97,41 @@ export function CoordinatorRequest({
       lock.current = false;
     }
   }
-  const Wrapper = issue ? Panel : View;
+
   return (
-    <Wrapper>
+    <Panel>
       <Action
         id={actionId}
-        primary={!issue}
         label={label}
         onPress={() => setExpanded(!expanded)}
       />
       {expanded && (
         <View style={{ gap: 8 }}>
-          {issue ? (
-            <>
-              <Title>Assignment</Title>
-              <Action
-                label={
-                  role === "owner"
-                    ? "Role: Issue owner (change to verifier)"
-                    : "Role: separate verifier (change to owner)"
-                }
-                onPress={() => setRole(role === "owner" ? "verifier" : "owner")}
-              />
-              <TextInput
-                accessibilityLabel="Assigned work"
-                placeholder="Assigned work"
-                value={work}
-                maxLength={100}
-                onChangeText={setWork}
-                style={{ borderWidth: 1, padding: 8 }}
-              />
-              {work.trim() && (
-                <Copy>
-                  Task title · #{issue.number} {work.trim()}
-                </Copy>
-              )}
-            </>
-          ) : (
-            <Copy>
-              Review {closed.map((n) => "#" + n).join(", ")} with the
-              coordinator. Archive and worktree removal require confirmation of
-              the preview.
-            </Copy>
-          )}
-          {!issue || work.trim() ? (
+          <>
+            <Title>Assignment</Title>
+            <Action
+              label={
+                role === "owner"
+                  ? "Role: Issue owner (change to verifier)"
+                  : "Role: separate verifier (change to owner)"
+              }
+              onPress={() => setRole(role === "owner" ? "verifier" : "owner")}
+            />
+            <TextInput
+              accessibilityLabel="Assigned work"
+              placeholder="Assigned work"
+              value={work}
+              maxLength={100}
+              onChangeText={setWork}
+              style={{ borderWidth: 1, padding: 8 }}
+            />
+            {work.trim() && (
+              <Copy>
+                Task title · #{issue.number} {work.trim()}
+              </Copy>
+            )}
+          </>
+          {work.trim() ? (
             <Action
               label="Open coordinator draft"
               onPress={() => void prepare()}
@@ -177,6 +140,6 @@ export function CoordinatorRequest({
           {message && <Copy>{message}</Copy>}
         </View>
       )}
-    </Wrapper>
+    </Panel>
   );
 }

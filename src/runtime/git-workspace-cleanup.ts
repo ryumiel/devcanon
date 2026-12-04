@@ -148,6 +148,7 @@ function parseArgs(args: readonly string[]): Args {
         break;
       case "--worktree":
       case "--branch":
+      case "--expected-registration":
       case "--expected-head":
         if (target.has(arg))
           throw new CleanupUsageError(`${arg} requires one value`);
@@ -165,7 +166,13 @@ function parseArgs(args: readonly string[]): Args {
   );
   parsed.disposableFiles = validateDisposableFiles(parsed.disposableFiles);
   if (target.size || kind !== "paired") {
+    const registration = target.get("--expected-registration");
+    target.delete("--expected-registration");
     const valid =
+      (registration === undefined ||
+        (kind !== "branch-only" &&
+          (registration === "absent" ||
+            /^\d+:\d+:\d+:\d+$/.test(registration)))) &&
       target.has("--expected-head") &&
       (kind === "paired"
         ? target.size === 3 &&
@@ -190,6 +197,7 @@ function parseArgs(args: readonly string[]): Args {
       kind,
       worktree: target.get("--worktree") ?? "",
       branch: target.get("--branch") ?? "",
+      ...(registration ? { registration } : {}),
       expectedHead: target.get("--expected-head") ?? "",
       disposableDirectories: parsed.disposableDirectories,
       disposableFiles: parsed.disposableFiles,

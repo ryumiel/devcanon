@@ -10,7 +10,7 @@ import {
   workspaceSettings,
   type Project,
 } from "../shared/settings.ts";
-import { CoordinatorRequest } from "./coordinator-request.tsx";
+import { CompletedCleanup } from "./cleanup.tsx";
 import { Attention } from "./attention.tsx";
 import { IssueDetail, IssueRow } from "./issue-detail.tsx";
 import {
@@ -332,7 +332,7 @@ function ProjectWorkspace({
               <Action label="Refresh sources" onPress={reload} />
             </View>
           </View>
-          {!issue && <CoordinatorRequest />}
+          {!issue && <CompletedCleanup />}
           {issue ? (
             <IssueDetail detail={detail} issue={issue} compact={compact} />
           ) : (

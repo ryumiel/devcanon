@@ -4,8 +4,26 @@ import { projectLedger } from "./shared/ledger.ts";
 import { issueMetadata, readMetadata } from "./shared/metadata.ts";
 import { workspaceSettings } from "./shared/settings.ts";
 
+import { cleanup } from "./server/cleanup.ts";
+import { cleanupPreview, cleanupExecute } from "./shared/cleanup.ts";
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(workspaceSettings);
+  async function readProjects() {
+    const saved = await settings.read();
+    return saved.status === "ready" ? saved.values.projects : [];
+  }
+  server.handle(cleanupPreview, (input, ctx) =>
+    cleanup(readProjects, ctx.paseo, input.repository, input.issue),
+  );
+  server.handle(cleanupExecute, (input, ctx) =>
+    cleanup(
+      readProjects,
+      ctx.paseo,
+      input.repository,
+      input.issue,
+      input.selections,
+    ),
+  );
   server.handle(issueMetadata, async ({ repository, number }) => {
     const saved = await settings.read();
     return saved.status === "ready"
