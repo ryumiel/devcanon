@@ -105,8 +105,10 @@ loads and refreshes.
 3. **W3, owner reuse and authorized launch.** After runtime routing is qualified for the
    selected host, the coordinator may delegate an approved route to the existing
    [router](../../skills/issue-batch-routing/SKILL.md). Resolve the repository,
-   Issue and assignment against its current route and handoff. Verify the
-   recorded host, worktree and session before opening the existing recipient.
+   Issue and assignment against its current route and handoff. For read-only
+   navigation, confirm the current ledger and configured host/session binding
+   and open the verified session. Before dispatching work, the coordinator
+   also verifies the recipient's role and expected worktree.
    A missing settings entry or a matching title cannot establish owner absence
    or identity. Reconcile inconsistent records before offering creation.
    Prefer explicit host capability mappings.
