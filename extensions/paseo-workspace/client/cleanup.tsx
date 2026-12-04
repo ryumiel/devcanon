@@ -38,7 +38,7 @@ export function CompletedCleanup({ issueNumber }: { issueNumber?: number }) {
     };
   }, [sourceKey, refresh, online, issueNumber, closed.join(",")]);
   if (!closed.length || !online) return null;
-  const scope = { repository: project.repository, issue: issueNumber };
+  const repository = project.repository;
   async function run(confirm: boolean) {
     if (lock.current || (confirm && (!review || !selected.length))) return;
     const turn = epoch.current;
@@ -46,15 +46,49 @@ export function CompletedCleanup({ issueNumber }: { issueNumber?: number }) {
     setBusy(true);
     report("");
     try {
-      const result = confirm
-        ? await execute({ ...scope, confirmed: true, selections: selected })
-        : await preview(scope);
-      if (turn !== epoch.current) return;
-      if (confirm) {
-        const untouched = (rows ?? []).filter((r) => !selected.includes(r.key));
-        setRows([...result.rows, ...untouched]);
-        report("Cleanup results");
-      } else setRows(result.rows);
+      if (!confirm) {
+        const snapshots: CleanupRow[] = [];
+        for (const issue of closed) {
+          if (turn !== epoch.current) return;
+          const result = await preview({ repository, issue });
+          snapshots.push(...result.rows);
+        }
+        if (turn === epoch.current) setRows(snapshots);
+        return;
+      }
+      // One request per confirmed target keeps independent completions visible
+      // across the native client's per-request deadline.
+      let current = [...(rows ?? [])];
+      setReview(false);
+      for (const target of current.filter((r) => selected.includes(r.key))) {
+        if (turn !== epoch.current) return;
+        let replacement: CleanupRow[];
+        try {
+          const result = await execute({
+            repository,
+            issue: target.issue,
+            confirmed: true,
+            selections: [target.key],
+          });
+          replacement = result.rows;
+        } catch {
+          replacement = [
+            {
+              ...target,
+              key: "",
+              status: "held",
+              reason:
+                "Result unconfirmed. Refresh the preview to reconcile before retrying.",
+            },
+          ];
+        }
+        if (turn !== epoch.current) return;
+        current = current.flatMap((r) =>
+          r.key === target.key ? replacement : [r],
+        );
+        setRows(current);
+      }
+      report("Cleanup results");
     } catch (e) {
       if (turn === epoch.current) {
         setRows(null);
@@ -91,7 +125,7 @@ export function CompletedCleanup({ issueNumber }: { issueNumber?: number }) {
       )}
       {busy && (
         <Copy>
-          {review
+          {selected.length
             ? "Checking and retiring selected resources…"
             : "Checking cleanup targets…"}
         </Copy>
