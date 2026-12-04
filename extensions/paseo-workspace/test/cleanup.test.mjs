@@ -35,6 +35,8 @@ test("a live decision protects the released session even when another owner hold
   };
   assert.equal(hasOtherAssignment([row], release, true, "mac"), true);
   assert.equal(hasOtherAssignment([row], release, true, "other"), false);
+  row.decision.session.serverId = "local";
+  assert.equal(hasOtherAssignment([row], release, true, "mac"), true);
 });
 
 test("a matching owner on an unspecified host holds disposal", async () => {

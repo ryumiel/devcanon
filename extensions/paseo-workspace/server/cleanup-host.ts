@@ -207,6 +207,11 @@ const sameOrInside = (p: string, root: string) =>
 function localPath(p: string) {
   return p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
 }
+// Ambiguous or local host labels can protect an assignment. Disposal authority
+// itself always requires the exact server ID from the private release.
+function mayBeLocal(host: string | undefined, serverId: string) {
+  return !host || host === "local" || host === serverId;
+}
 export function hasOtherAssignment(
   items: LedgerItem[],
   release: Release,
@@ -215,13 +220,13 @@ export function hasOtherAssignment(
 ) {
   return items.some(
     (item) =>
-      (item.decision?.session.serverId === serverId &&
-        item.decision.session.agentId === release.session) ||
+      (item.decision?.session.agentId === release.session &&
+        mayBeLocal(item.decision.session.serverId, serverId)) ||
       ((!sameRepository ||
         item.number !== release.issue ||
         release.role !== "owner") &&
         item.ownerThreadId === release.session &&
-        (!item.ownerHostId || item.ownerHostId === serverId)),
+        mayBeLocal(item.ownerHostId, serverId)),
   );
 }
 export async function facts(h: Host, r: Release): Promise<Facts> {
@@ -309,7 +314,7 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
       requireFact(
         source.controller &&
           !(
-            source.controller.host === h.serverId &&
+            mayBeLocal(source.controller.host, h.serverId) &&
             source.controller.thread_id === r.session
           ),
         "Session controls a configured coordination ledger.",
@@ -342,7 +347,9 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
       ]),
     ];
     requireFact(
-      !refs.some((b) => b?.serverId === h.serverId && b.agentId === r.session),
+      !refs.some(
+        (b) => b?.agentId === r.session && mayBeLocal(b.serverId, h.serverId),
+      ),
       "Session has another project role.",
     );
   }
