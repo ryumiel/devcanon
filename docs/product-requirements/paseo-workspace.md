@@ -59,6 +59,10 @@ a separately assigned verifier from the task list without opening either
 conversation. Continuing the original assignment should return to its owner
 without adding a task.
 
+After delivery, maintainers can preview completed Issue resources, select
+what to retire and verify the outcome in the workspace. Only exceptions
+require a conversation with the coordinator.
+
 ## Scope and assumptions
 
 The proposed first release is an optional DevCanon extension for Paseo, with

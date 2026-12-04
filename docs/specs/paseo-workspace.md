@@ -132,18 +132,24 @@ coordinator owns W3 acceptance on the target host.
 
 ### Completed Issue cleanup
 
-The coordinator can review a batch of closed Issues from the project. Before
-archiving or removing anything, present the exact Issue, conversation, dedicated native workspace,
-worktree, branch and expected commit for each eligible target, and the reason
-for each hold. The operator confirms the selected plan in the coordinator
-conversation. Recheck terminal Issue/PR and owner state, outstanding work,
-active consumers and checkout identity before execution. Keep dirty, shared,
-protected or uncertain targets. Report archive and checkout results separately
-and preserve the handoff when the same request is repeated. Remove a residual
-workspace row only after confirming its exact ID, the absence of its
-selected checkout and Git registration, and the absence of other consumers. Verify a mixed
-batch with an eligible checkout and an independently held checkout. Repeat
-after partial success and confirm the completed target is not removed twice.
+The project and closed-Issue actions open an in-page preview. Show each
+conversation, workspace, checkout, local branch and commit, including a
+reason for held items. Start with nothing selected. Execute only the
+eligible rows the operator selects and confirms. Never send a cleanup
+prompt as part of this flow. Offer the existing coordinator conversation
+for exceptions.
+
+The host verifies completed source and PR evidence, accepted terminal
+handoff, current session, dedicated worktree ownership, active consumers and
+clean checkout before acting. A changed binding, dirty checkout or unavailable
+source holds that row while independent rows continue. Report session archive,
+checkout removal, branch disposition and workspace retirement separately.
+Retire the exact empty workspace only after verifying the selected checkout
+and registration are absent. Reopening the preview reconciles observed state
+with retained receipts. Never repeat a completed or uncertain effect blindly.
+
+Verify selection isolation, a change between preview and execution, partial
+results, refresh and repeat on the actual Mac. Verify no chat input is sent.
 
 ## Verification and evidence
 

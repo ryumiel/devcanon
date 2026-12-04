@@ -130,13 +130,19 @@ loads and refreshes.
    direction, rationale, remaining questions and Issue update to the origin.
    W1 can already display such links when supplied by existing sources.
 
-W3 uses the existing coordinator conversation as the action surface. The
-extension prepares a visible request for the selected Issue and assignment;
-the operator sends it in Paseo. The coordinator owns discovery, launch,
-binding, terminal checks and cleanup through the existing router and
-[selected worktree cleanup](../../skills/git-workspace-cleanup/SKILL.md).
-Cleanup starts with a preview of the selected closed Issues. A separate
-confirmation in that conversation authorizes the reviewed resources.
+W3 assignment routing uses the existing coordinator conversation. Completed
+Issue cleanup uses a separate daemon-side preview and execute RPC. Only a
+host operator can enable cleanup for a repository by pinning its primary
+checkout, canonical coordination ledger, daemon home and trusted tools.
+Client input identifies the project, Issue scope and opaque preview selections.
+Filesystem paths, commands and resource identities are resolved on the host.
 
-The initial extension uses operator-managed settings and no central service
-or workflow database.
+The adapter cross-checks closed ledger records and terminal handoffs against
+GitHub, Paseo and Git. Resolve each role against a unique session and dedicated
+checkout. Protect primary, shared, dirty, locked and unmerged resources. Use
+the existing selected-target cleanup helper and exact host archive APIs.
+Bind each short-lived selection to immutable observed identities. Serialize
+execution, revalidate before each effect and journal progress in host-private
+storage. Reconcile incomplete effects against current state before offering
+further action. Outside the supported host/tool configuration, show a hold.
+Only exceptions link to coordinator discussion.
