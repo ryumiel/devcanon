@@ -94,6 +94,47 @@ Apply the decision, permission and ledger-wait cases to W2. W1 acceptance
 requires verified navigation, source availability and safe return. Batch
 state is eligible only after the ledger-read check in the architecture.
 
+## W3 acceptance: Continue or create an Issue task
+
+These cases apply to the proposed coordinator action after routing is enabled
+for the selected host. Opening an Issue in the released navigation view
+continues to be read-only.
+
+- **Continue existing work.** Given a verified owner for the project and
+  Issue, continuing the same assignment opens that conversation. Reopening
+  the Issue, addressing review feedback or repeating the action produces zero
+  new tasks, including when the owner's existing title is a branch name.
+- **Recover a missing link.** If the workspace has no saved owner but the
+  routing record identifies a live owner, verify and reuse that session. If
+  records conflict, the host is unreachable or a previous creation has an
+  unknown outcome, show the unresolved assignment and defer creation.
+- **Create only for a distinct need.** For an approved Issue with no reusable
+  owner, create one owner. For separately delegated work that needs its own
+  conversation, reuse its verified recipient if available. Otherwise create
+  one task for that assignment and preserve the primary Issue owner. Routine
+  verification or independent review can report back through the owner.
+- **Recognize the task in the native list.** Each newly created user-facing
+  Issue task shows `#<issue number> <assigned work>` in the native task list.
+  For example, `#1015 Paseo 확장 독립 릴리스` and `#1015 Windows 롤백 검증`
+  distinguish the primary deliverable and the verifier's assignment. A
+  repository name, branch or generic role alone fails this check.
+
+Verify with an existing owner, a fresh assignment, a separately delegated
+verifier, and a lost creation response. Compare the native task count, visible
+titles and actual session IDs before and after repeating each action. The
+coordinator owns W3 acceptance on the target host.
+
+### Completed Issue cleanup
+
+The coordinator can review a batch of closed Issues from the project. Before
+archiving or removing anything, present the exact Issue, conversation,
+worktree, branch and expected commit for each eligible target, and the reason
+for each hold. The operator confirms the selected plan in the coordinator
+conversation. Recheck terminal Issue/PR and owner state, outstanding work,
+active consumers and checkout identity before execution. Keep dirty, shared,
+protected or uncertain targets. Report archive and checkout results separately
+and preserve the handoff when the same request is repeated.
+
 ## Verification and evidence
 
 Use a fixture with known tracker, ledger and session bindings for positive and

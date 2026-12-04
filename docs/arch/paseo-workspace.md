@@ -102,10 +102,24 @@ loads and refreshes.
    permissions, the SDK exposes pending requests for reachable sessions. A cleared request
    establishes that it is no longer pending. Verification and the user's
    decision remain separate source facts.
-3. **W3, authorized launch.** After runtime routing is qualified for the
+3. **W3, owner reuse and authorized launch.** After runtime routing is qualified for the
    selected host, the coordinator may delegate an approved route to the existing
-   router. Preserve its original binding on an uncertain create and reconcile
-   before any retry. Prefer explicit host capability mappings.
+   [router](../../skills/issue-batch-routing/SKILL.md). Resolve the repository,
+   Issue and assignment against its current route and handoff. Verify the
+   recorded host, worktree and session before opening the existing recipient.
+   A missing settings entry or a matching title cannot establish owner absence
+   or identity. Reconcile inconsistent records before offering creation.
+   Prefer explicit host capability mappings.
+
+   When creation is necessary, pass the Issue number and the approved
+   assignment summary to the host adapter for the native task title. Keep
+   that display title separate from the route key. Record the returned host
+   and session against the original assignment before exposing the binding in
+   the workspace. A verifier gets its own role binding. If creation or naming
+   returns an uncertain result, reconcile the original attempt; repair the
+   title on the verified task if needed. Never launch a second task to fix
+   its label.
+
 4. **W4, event integration.** Treat a tracker or Hub event as a signal for the
    coordinator to reread authoritative state and its route key. Repeated events
    cannot grant authority or create another owner.
@@ -113,6 +127,14 @@ loads and refreshes.
    with purpose, artifact links, constraints and question. Return the accepted
    direction, rationale, remaining questions and Issue update to the origin.
    W1 can already display such links when supplied by existing sources.
+
+W3 uses the existing coordinator conversation as the action surface. The
+extension prepares a visible request for the selected Issue and assignment;
+the operator sends it in Paseo. The coordinator owns discovery, launch,
+binding, terminal checks and cleanup through the existing router and
+[selected worktree cleanup](../../skills/git-workspace-cleanup/SKILL.md).
+Cleanup starts with a preview of the selected closed Issues. A separate
+confirmation in that conversation authorizes the reviewed resources.
 
 The initial extension uses operator-managed settings and no central service
 or workflow database.
