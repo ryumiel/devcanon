@@ -265,10 +265,21 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
       [
         "Ledger PR records are invalid or disagree",
         "Ledger head records disagree",
+        "Ledger merge records disagree",
       ].includes(e.label),
     ),
     "Conflicting ledger delivery evidence.",
   );
+  if (r.role === "owner") {
+    const ownerHead = item.evidence.find(
+      (e) => e.url && e.label.startsWith("Recorded head "),
+    );
+    requireFact(
+      !ownerHead ||
+        ownerHead.url === `https://github.com/${c.repository}/commit/${r.head}`,
+      "Owner delivery head changed since release.",
+    );
+  }
   const ledgerPr = item.evidence.find((e) =>
     e.label.startsWith("Pull request #"),
   );
@@ -358,6 +369,20 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
         `https://github.com/${c.repository}/pull/${r.pr}` && pr.merged === true,
       "Linked PR is not verified merged.",
     );
+    const retainedMerge = item.evidence.find(
+      (e) => e.url && e.label.startsWith("Merge commit "),
+    );
+    requireFact(
+      !retainedMerge ||
+        retainedMerge.url?.toLowerCase() ===
+          `https://github.com/${c.repository}/commit/${pr.merge_commit_sha}`,
+      "Merge evidence differs from the merged PR.",
+    );
+    if (r.role === "owner")
+      requireFact(
+        [pr.head?.sha, pr.merge_commit_sha].includes(r.head),
+        "Owner delivery commit differs from the merged PR.",
+      );
   }
   const origin = await command(
     "git",

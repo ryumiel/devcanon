@@ -157,6 +157,19 @@ describe("targeted local cleanup", () => {
       expect(result.stdout).toContain("BRANCH_STATUS=removed");
       expect(result.exitCode).toBe(0);
       expect(await canonicalPath(target)).toBeNull();
+      await git(["branch", "feature/selected", head], repo);
+      const gone = await runGitWorkspaceCleanupCommand([...args, "--execute"]);
+      expect(gone.exitCode).toBe(1);
+      expect(gone.stdout).toContain("expected-registration-disappeared");
+      expect(await showRefExists(repo, "refs/heads/feature/selected")).toBe(
+        true,
+      );
+      const finish = await runGitWorkspaceCleanupCommand([
+        ...args.slice(0, -1),
+        "absent",
+        "--execute",
+      ]);
+      expect(finish.exitCode).toBe(0);
       expect(await showRefExists(repo, "refs/heads/feature/selected")).toBe(
         false,
       );

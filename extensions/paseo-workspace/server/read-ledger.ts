@@ -163,6 +163,15 @@ function projectItem(
     evidence.push({ label: "Ledger PR records are invalid or disagree" });
   if (pr)
     evidence.push({ label: `Pull request #${pr}`, url: `${base}/pull/${pr}` });
+  if (
+    scope === "cleanup" &&
+    row.merge_evidence != null &&
+    (!text(row.merge_evidence)?.match(commit) ||
+      (merge.success &&
+        text(row.merge_evidence)?.toLowerCase() !==
+          merge.data.merge.commit.toLowerCase()))
+  )
+    evidence.push({ label: "Ledger merge records disagree" });
   const merged =
     text(row.merge_evidence) ??
     (pr && merge.success && pullNumber(merge.data.merge.pr, base) === pr

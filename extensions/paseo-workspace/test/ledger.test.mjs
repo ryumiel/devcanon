@@ -359,6 +359,8 @@ test("cleanup sees unregistered owner assignments while dashboard rows stay scop
   ]);
   const dashboard = await f.read();
   const cleanup = await readProjectLedger(f.project, "cleanup");
+  assert.deepEqual(cleanup.controller, controller);
+  assert.equal(dashboard.controller, undefined);
   assert.deepEqual(
     dashboard.items.map((i) => i.number),
     [1],
@@ -402,6 +404,23 @@ test("cleanup checks a PR supplied only by closeout and holds disagreement", asy
   assert.ok(
     snapshot.items[1].evidence.some(
       (e) => e.label === "Ledger PR records are invalid or disagree",
+    ),
+  );
+});
+
+test("cleanup retains conflicts between two recorded merge commits", async (t) => {
+  const f = await fixture(t);
+  await f.write([
+    {
+      source_issue_identifier: id(1),
+      merge_evidence: "ab".repeat(20),
+      closeout: { merge: { pr: url + "/pull/8", commit: sha } },
+    },
+  ]);
+  const snapshot = await readProjectLedger(f.project, "cleanup");
+  assert.ok(
+    snapshot.items[0].evidence.some(
+      (e) => e.label === "Ledger merge records disagree",
     ),
   );
 });

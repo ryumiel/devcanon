@@ -102,6 +102,8 @@ async function inspect(h: Host, r: Release, j: Journal) {
       observed(s, f),
       "A previously retired resource reappeared. Reconcile before continuing.",
     );
+  if (f.treeAbsent && !j.done.includes("git") && j.pending !== "git")
+    throw Error("Checkout disappeared before a recorded Git operation.");
   if (j.pending)
     requireFact(
       observed(j.pending, f) ||

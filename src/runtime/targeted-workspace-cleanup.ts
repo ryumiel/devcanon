@@ -173,6 +173,16 @@ async function inspectAndCleanTarget(
       (entry) =>
         entry.realPath === selected || path.resolve(entry.path) === selected,
     );
+    if (
+      !present &&
+      !record &&
+      target.registration &&
+      target.registration !== "absent"
+    )
+      return {
+        status: "retained",
+        reason: "expected-registration-disappeared",
+      };
     if (!present && !record)
       return {
         status: "already-absent",
