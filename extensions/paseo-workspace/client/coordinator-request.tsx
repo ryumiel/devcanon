@@ -1,4 +1,4 @@
-import { useComposers, useSettings } from "@getpaseo/plugin/client";
+import { useAgents, useComposers, useSettings } from "@getpaseo/plugin/client";
 import { useLayoutEffect, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import {
@@ -23,22 +23,41 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
   const [role, setRole] = useState<"owner" | "verifier">("owner");
   const [expanded, setExpanded] = useState(false);
   const lock = useRef(false);
-  const current = useRef(false);
+  const candidates = useAgents({
+    where: (agent) => agent.id === recipient?.agentId,
+  });
+  const eligible =
+    online &&
+    candidates.length === 1 &&
+    candidates[0].hostId === host.id &&
+    sameBinding(
+      recipient,
+      settings.status === "ready"
+        ? settings.values.projects.find(
+            (p) => p.repository === project.repository,
+          )?.coordinator
+        : undefined,
+    );
+  const lifetime = useRef<AbortController | null>(null);
+  const latestComposers = useRef(composers);
   useLayoutEffect(() => {
-    current.current =
-      online &&
-      sameBinding(
-        recipient,
-        settings.status === "ready"
-          ? settings.values.projects.find(
-              (p) => p.repository === project.repository,
-            )?.coordinator
-          : undefined,
-      );
-    return () => {
-      current.current = false;
-    };
-  }, [recipient, settings, online, project.repository]);
+    latestComposers.current = composers;
+  }, [composers]);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = eligible ? controller : null;
+    return () => controller.abort();
+  }, [
+    eligible,
+    host.id,
+    project.repository,
+    recipient?.agentId,
+    settings.status === "ready" ? settings.revision : null,
+    issue?.number,
+    expanded,
+    role,
+    work,
+  ]);
   const closed =
     ledger.status === "ready"
       ? (ledger.last?.items
@@ -61,6 +80,11 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
     : cleanupRequest(project.repository, closed);
   async function prepare() {
     if (lock.current) return;
+    const signal = lifetime.current?.signal;
+    if (!signal) {
+      setMessage("Coordinator unavailable. Check the host and binding.");
+      return;
+    }
     lock.current = true;
     try {
       const verified = await verifyDestination(
@@ -69,12 +93,14 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
         online,
         readAgent,
       );
-      if (!current.current || verified !== "verified" || composers.length !== 1)
+      if (signal.aborted) return;
+      const available = latestComposers.current;
+      if (verified !== "verified" || available.length !== 1)
         throw Error(
           "Coordinator composer unavailable. Check the host and binding.",
         );
-      const composer = composers[0];
-      if (composer.prompt.trim())
+      const composer = available[0];
+      if (composer.prompt.length || composer.attachments.length)
         throw Error(
           "The coordinator already has an unsent draft. Finish or clear it first.",
         );

@@ -38,6 +38,6 @@ export function cleanupRequest(repo: string, numbers: number[]) {
   return [
     `Preview completed Issue cleanup for ${repo}: ${numbers.map((n) => "#" + n).join(", ")}.`,
     "Preview only. For each selected Issue, recheck live tracker/PR, terminal owner and handoff, outstanding work and active consumers using issue-batch-routing. List the exact session, registered worktree, local branch, expected commit, and any hold. Preserve dirty, shared, protected and uncertain targets.",
-    "Show the eligible selections and wait for explicit confirmation of that plan. After confirmation revalidate each selection, archive the terminal conversation and run git-workspace-cleanup in selected-target mode outside the checkout. Never use repository-wide or forced cleanup. Reconcile partial results before retrying. Report archive and worktree results separately per Issue.",
+    "Show the eligible selections and state whether the local branch will also be deleted and wait for explicit confirmation of that plan. After confirmation revalidate each selection, archive the terminal conversation and run git-workspace-cleanup in selected-target mode outside the checkout. Never use repository-wide or forced cleanup. Reconcile partial results before retrying. Report conversation archive, worktree removal and local branch disposition separately per Issue.",
   ].join("\n");
 }

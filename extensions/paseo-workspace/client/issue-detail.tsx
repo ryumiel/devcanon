@@ -95,13 +95,19 @@ export function IssueRow({
       : !metadata.last && issue.context?.scope
         ? "Handoff"
         : undefined;
-  const ownerLabel = owner.last?.title
-    ? `Owner · ${owner.last.title}`
-    : issue.owner
-      ? "Owner bound"
-      : item?.ownerThreadId
-        ? "Owner recorded in ledger"
-        : "Owner unbound";
+  const unresolved =
+    ledger.status === "ready" &&
+    (item?.ownerHostId || item?.ownerThreadId) &&
+    !resolvedOwner(issue.owner, item);
+  const ownerLabel = unresolved
+    ? "Owner route unresolved"
+    : owner.last?.title
+      ? `Owner · ${owner.last.title}`
+      : issue.owner
+        ? "Owner bound"
+        : item?.ownerThreadId
+          ? "Owner recorded in ledger"
+          : "Owner unbound";
   const githubStatus =
     metadata.status === "unavailable"
       ? "GitHub details unavailable"
@@ -216,36 +222,14 @@ const roleNames: Record<ContextRole, string> = {
   coordinator: "coordinator",
 };
 
-function ReturnTo({ issue, role }: { issue: Issue; role?: ContextRole }) {
-  const { project } = useData();
-  return role ? (
-    <View>
-      <Copy small>Recorded return role · {roleNames[role]}</Copy>
-      <Conversation
-        binding={contextDestination(project, issue, role)}
-        role={roleNames[role]}
-        label={`Open current ${roleNames[role]}`}
-        id={"return-" + role}
-      />
-    </View>
-  ) : (
-    <Copy small>Return destination unrecorded.</Copy>
-  );
-}
-
-export function IssueDetail({
+function OwnerConversation({
   issue,
-  detail,
-  compact,
+  returning = false,
 }: {
   issue: Issue;
-  detail: Detail;
-  compact: boolean;
+  returning?: boolean;
 }) {
   const { project, ledger } = useData();
-  const { visit } = useRoutes();
-  const meta = useMetadata(issue.number);
-  const ctx = issue.context;
   const item = ledger.last?.items.find((i) => i.number === issue.number);
   const confirmedOwner = resolvedOwner(
     issue.owner,
@@ -266,6 +250,64 @@ export function IssueDetail({
       )
     );
   }
+  if (project.ledgerPath && ledger.status !== "ready")
+    return (
+      <Copy small>
+        Owner route unavailable · refresh the coordination ledger.
+      </Copy>
+    );
+  if (!confirmedOwner && (item?.ownerThreadId || item?.ownerHostId))
+    return (
+      <Copy small>
+        Owner route unresolved · reconcile the configured and recorded handoff.
+      </Copy>
+    );
+  return (
+    <Conversation
+      role="Owner"
+      id={returning ? "return-owner" : "detail-owner"}
+      label={returning ? "Open current owner" : undefined}
+      binding={confirmedOwner}
+      eligible={verifyOwner}
+    />
+  );
+}
+
+function ReturnTo({ issue, role }: { issue: Issue; role?: ContextRole }) {
+  const { project } = useData();
+  return role ? (
+    <View>
+      <Copy small>Recorded return role · {roleNames[role]}</Copy>
+      {role === "owner" ? (
+        <OwnerConversation issue={issue} returning />
+      ) : (
+        <Conversation
+          binding={contextDestination(project, issue, role)}
+          role={roleNames[role]}
+          label={`Open current ${roleNames[role]}`}
+          id={"return-" + role}
+        />
+      )}
+    </View>
+  ) : (
+    <Copy small>Return destination unrecorded.</Copy>
+  );
+}
+
+export function IssueDetail({
+  issue,
+  detail,
+  compact,
+}: {
+  issue: Issue;
+  detail: Detail;
+  compact: boolean;
+}) {
+  const { project, ledger } = useData();
+  const { visit } = useRoutes();
+  const meta = useMetadata(issue.number);
+  const ctx = issue.context;
+  const item = ledger.last?.items.find((i) => i.number === issue.number);
   const focus = ctx?.focused;
   const evidence = ctx?.evidence;
   const fresh = ledger.status === "ready";
@@ -412,12 +454,7 @@ export function IssueDetail({
       </Panel>
       <Panel>
         <Title>Conversations</Title>
-        <Conversation
-          role="Owner"
-          id="detail-owner"
-          binding={confirmedOwner}
-          eligible={verifyOwner}
-        />
+        <OwnerConversation issue={issue} />
         <CoordinatorRequest key={issue.number} issue={issue} />
         {focus && (
           <Action
