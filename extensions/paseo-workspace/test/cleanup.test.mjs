@@ -23,3 +23,16 @@ test("only explicit opaque selected targets may cross the cleanup boundary", () 
   assert.equal(cleanupPreview.input.safeParse(scope).success, true);
   assert.equal(cleanupPreview.input.safeParse(confirm).success, false);
 });
+
+test("a live decision protects the released session even when another owner holds the Issue", async () => {
+  const { hasOtherAssignment } = await import("../server/cleanup-host.ts");
+  const release = { issue: 42, role: "owner", session: "agent" };
+  const row = {
+    number: 43,
+    ownerThreadId: "another",
+    ownerHostId: "mac",
+    decision: { session: { serverId: "mac", agentId: "agent" } },
+  };
+  assert.equal(hasOtherAssignment([row], release, true, "mac"), true);
+  assert.equal(hasOtherAssignment([row], release, true, "other"), false);
+});

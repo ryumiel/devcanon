@@ -12,6 +12,7 @@ import {
   type Project,
 } from "../shared/settings.ts";
 import { resolvedOwner } from "../shared/coordinator-request.ts";
+import type { LedgerItem } from "../shared/ledger.ts";
 import { readProjectLedger } from "./read-ledger.ts";
 
 const exec = promisify(execFile);
@@ -206,6 +207,23 @@ const sameOrInside = (p: string, root: string) =>
 function localPath(p: string) {
   return p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
 }
+export function hasOtherAssignment(
+  items: LedgerItem[],
+  release: Release,
+  sameRepository: boolean,
+  serverId: string,
+) {
+  return items.some(
+    (item) =>
+      (item.decision?.session.serverId === serverId &&
+        item.decision.session.agentId === release.session) ||
+      ((!sameRepository ||
+        item.number !== release.issue ||
+        release.role !== "owner") &&
+        item.ownerThreadId === release.session &&
+        item.ownerHostId === serverId),
+  );
+}
 export async function facts(h: Host, r: Release): Promise<Facts> {
   const c = h.config;
   const match = c.releases.filter(
@@ -278,13 +296,11 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
         "Cannot verify other ledger assignments.",
       );
       requireFact(
-        !source.items.some(
-          (i) =>
-            (project.repository !== c.repository ||
-              i.number !== r.issue ||
-              r.role !== "owner") &&
-            i.ownerThreadId === r.session &&
-            i.ownerHostId === h.serverId,
+        !hasOtherAssignment(
+          source.items,
+          r,
+          project.repository === c.repository,
+          h.serverId,
         ),
         "Session is assigned to another Issue or role.",
       );
