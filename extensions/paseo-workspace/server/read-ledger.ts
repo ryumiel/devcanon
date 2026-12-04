@@ -124,6 +124,7 @@ function projectItem(
   number: number,
   registered: Set<number>,
   present: Set<number>,
+  scope: LedgerScope,
 ): LedgerItem {
   const base = githubUrl(repository);
   const wait =
@@ -141,6 +142,12 @@ function projectItem(
     (!prId || !prFromUrl || prId === prFromUrl)
       ? (prId ?? prFromUrl)
       : undefined;
+  if (
+    scope === "cleanup" &&
+    !pr &&
+    (row.pr_identifier != null || row.pr_url != null)
+  )
+    evidence.push({ label: "Ledger PR records are invalid or disagree" });
   if (pr)
     evidence.push({ label: `Pull request #${pr}`, url: `${base}/pull/${pr}` });
   const merge = z
@@ -254,7 +261,16 @@ function projectDocument(data: unknown, project: Project, scope: LedgerScope) {
   return Array.from(numbers).flatMap((number) => {
     const row = rows.get(number);
     return row
-      ? [projectItem(row, project.repository, number, registered, present)]
+      ? [
+          projectItem(
+            row,
+            project.repository,
+            number,
+            registered,
+            present,
+            scope,
+          ),
+        ]
       : [];
   });
 }

@@ -370,3 +370,22 @@ test("cleanup sees unregistered owner assignments while dashboard rows stay scop
     [1, 3],
   );
 });
+
+test("cleanup distinguishes missing PR evidence from conflicting PR evidence", async (t) => {
+  const f = await fixture(t);
+  await f.write([
+    {
+      source_issue_identifier: id(1),
+      pr_identifier: id(7),
+      pr_url: url + "/pull/8",
+    },
+    { source_issue_identifier: id(2) },
+  ]);
+  const source = await readProjectLedger(f.project, "cleanup");
+  assert.ok(
+    source.items[0].evidence.some(
+      (e) => e.label === "Ledger PR records are invalid or disagree",
+    ),
+  );
+  assert.deepEqual(source.items[1].evidence, []);
+});

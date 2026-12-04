@@ -242,6 +242,15 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
     !item.next && !item.detail && !item.actor,
     "Ledger records outstanding work or a next actor.",
   );
+  requireFact(
+    !item.evidence.some((e) =>
+      [
+        "Ledger PR records are invalid or disagree",
+        "Ledger head records disagree",
+      ].includes(e.label),
+    ),
+    "Conflicting ledger delivery evidence.",
+  );
   const ledgerPr = item.evidence.find((e) =>
     e.label.startsWith("Pull request #"),
   );
