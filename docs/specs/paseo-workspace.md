@@ -133,13 +133,14 @@ coordinator owns W3 acceptance on the target host.
 ### Completed Issue cleanup
 
 The coordinator can review a batch of closed Issues from the project. Before
-archiving or removing anything, present the exact Issue, conversation,
+archiving or removing anything, present the exact Issue, conversation, dedicated native workspace,
 worktree, branch and expected commit for each eligible target, and the reason
 for each hold. The operator confirms the selected plan in the coordinator
 conversation. Recheck terminal Issue/PR and owner state, outstanding work,
 active consumers and checkout identity before execution. Keep dirty, shared,
 protected or uncertain targets. Report archive and checkout results separately
-and preserve the handoff when the same request is repeated. Verify a mixed
+and preserve the handoff when the same request is repeated. Remove a residual
+workspace row only when it was confirmed and has no other consumers. Verify a mixed
 batch with an eligible checkout and an independently held checkout. Repeat
 after partial success and confirm the completed target is not removed twice.
 

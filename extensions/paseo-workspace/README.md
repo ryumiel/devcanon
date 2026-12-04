@@ -134,7 +134,8 @@ From the project, **Preview completed Issue cleanup** prepares a draft for
 the coordinator covering configured Issues marked closed in the current
 ledger. The coordinator checks live completion and worktree ownership,
 lists eligible and held items, and waits for your selection before archiving
-and removing selected worktrees. Inspect per-Issue results in that same
+and removing selected worktrees. Include the dedicated workspace row in the
+selection to retire its sidebar entry. Shared workspace rows stay visible. Inspect per-Issue results in that same
 conversation. Both actions require a configured coordinator on this host.
 
 ## Connect live workflow sources
