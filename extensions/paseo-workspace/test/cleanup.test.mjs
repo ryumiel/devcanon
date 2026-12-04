@@ -36,3 +36,16 @@ test("a live decision protects the released session even when another owner hold
   assert.equal(hasOtherAssignment([row], release, true, "mac"), true);
   assert.equal(hasOtherAssignment([row], release, true, "other"), false);
 });
+
+test("a matching owner on an unspecified host holds disposal", async () => {
+  const { hasOtherAssignment } = await import("../server/cleanup-host.ts");
+  assert.equal(
+    hasOtherAssignment(
+      [{ number: 43, ownerThreadId: "agent" }],
+      { issue: 42, role: "owner", session: "agent" },
+      true,
+      "mac",
+    ),
+    true,
+  );
+});

@@ -266,7 +266,7 @@ function projectDocument(data: unknown, project: Project, scope: LedgerScope) {
   const present = new Set(rows.keys());
   const registered = new Set(project.issues.map((issue) => issue.number));
   const numbers = scope === "cleanup" ? present : registered;
-  return Array.from(numbers).flatMap((number) => {
+  const items = Array.from(numbers).flatMap((number) => {
     const row = rows.get(number);
     return row
       ? [
@@ -281,12 +281,18 @@ function projectDocument(data: unknown, project: Project, scope: LedgerScope) {
         ]
       : [];
   });
+  return {
+    items,
+    ...(scope === "cleanup" ? { controller: ledger.controller } : {}),
+  };
 }
 
 export async function readProjectLedger(
   project?: Project,
   scope: LedgerScope = "dashboard",
-): Promise<LedgerSnapshot> {
+): Promise<
+  LedgerSnapshot & { controller?: { host: string; thread_id: string } }
+> {
   const observedAt = new Date().toISOString();
   if (!project?.ledgerPath)
     return { status: "unconfigured", observedAt, items: [] };
@@ -339,7 +345,7 @@ export async function readProjectLedger(
         (await realpath(file)) !== file
       )
         throw Error("Ledger changed");
-      const items = projectDocument(
+      const projection = projectDocument(
         JSON.parse(bytes.toString("utf8", 0, length).replace(/^\uFEFF/, "")),
         project,
         scope,
@@ -348,7 +354,7 @@ export async function readProjectLedger(
         status: "ready",
         observedAt,
         modifiedAt: start.mtime.toISOString(),
-        items,
+        ...projection,
       };
     } finally {
       await handle.close();

@@ -221,7 +221,7 @@ export function hasOtherAssignment(
         item.number !== release.issue ||
         release.role !== "owner") &&
         item.ownerThreadId === release.session &&
-        item.ownerHostId === serverId),
+        (!item.ownerHostId || item.ownerHostId === serverId)),
   );
 }
 export async function facts(h: Host, r: Release): Promise<Facts> {
@@ -294,6 +294,14 @@ export async function facts(h: Host, r: Release): Promise<Facts> {
       requireFact(
         source.status === "ready",
         "Cannot verify other ledger assignments.",
+      );
+      requireFact(
+        source.controller &&
+          !(
+            source.controller.host === h.serverId &&
+            source.controller.thread_id === r.session
+          ),
+        "Session controls a configured coordination ledger.",
       );
       requireFact(
         !hasOtherAssignment(
