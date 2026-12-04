@@ -30,7 +30,7 @@ start, the host must be reachable to load that configuration.
 
    ```sh
    paseo --home "$PASEO_TARGET_HOME" daemon status
-   paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.1.1
+   paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.2.0
    paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace
    ```
 
@@ -232,12 +232,12 @@ selected home and `devcanon-workspace` after making source changes.
 ## Roll back
 
 For a Git installation, switch versions in place on the same host. Roll back
-to the baseline, inspect the running revision, and return to 0.1.1 with:
+to the previous release, inspect the running revision, and return to 0.2.0 with:
 
 ```sh
-paseo --home "$PASEO_TARGET_HOME" plugin update devcanon-workspace --ref paseo-workspace-v0.1.0
-paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace --json
 paseo --home "$PASEO_TARGET_HOME" plugin update devcanon-workspace --ref paseo-workspace-v0.1.1
+paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace --json
+paseo --home "$PASEO_TARGET_HOME" plugin update devcanon-workspace --ref paseo-workspace-v0.2.0
 paseo --home "$PASEO_TARGET_HOME" plugin ls devcanon-workspace --json
 ```
 
@@ -269,7 +269,7 @@ paseo --home "$PASEO_TARGET_HOME" plugin remove devcanon-workspace &&
   mkdir -p "$(dirname "$settings")" &&
   cp -p "$backup_dir/workspace.json" "$settings" &&
   cmp "$settings" "$backup_dir/workspace.json" &&
-  paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.1.1
+  paseo --home "$PASEO_TARGET_HOME" plugin install git:ryumiel/devcanon:extensions/paseo-workspace --ref paseo-workspace-v0.2.0
 ```
 
 Reopen the configuration and verify the project and owner bindings. Subsequent
