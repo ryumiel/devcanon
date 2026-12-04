@@ -41,3 +41,16 @@ export function cleanupRequest(repo: string, numbers: number[]) {
     "Show the eligible selections and state whether the local branch will also be deleted and wait for explicit confirmation of that plan. After confirmation revalidate each selection, archive the terminal conversation and run git-workspace-cleanup in selected-target mode outside the checkout. Reconcile any previously issued host operation before Git cleanup. After checking the selected path and Git registration are absent and recording the branch outcome, archive only the confirmed residual workspace ID with no remaining active sessions, terminals or schedules. Verify the row disappeared. Hold shared workspaces. Native removal of an existing checkout requires its own approved plan. Never use repository-wide or forced cleanup. Reconcile partial results before retrying. Report conversation archive, native workspace row, worktree removal and local branch disposition separately per Issue.",
   ].join("\n");
 }
+
+export function completedIssues(
+  items: readonly Pick<LedgerItem, "number" | "state">[] | undefined,
+  selected?: number,
+) {
+  return (items ?? [])
+    .filter(
+      (item) =>
+        item.state === "CLOSED" &&
+        (selected === undefined || item.number === selected),
+    )
+    .map((item) => item.number);
+}

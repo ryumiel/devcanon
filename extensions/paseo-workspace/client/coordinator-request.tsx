@@ -4,6 +4,7 @@ import { TextInput, View } from "react-native";
 import {
   assignmentRequest,
   cleanupRequest,
+  completedIssues,
 } from "../shared/coordinator-request.ts";
 import { verifyDestination } from "../shared/destination.ts";
 import { workspaceSettings } from "../shared/settings.ts";
@@ -12,7 +13,13 @@ import { useRoutes } from "./project-actions.tsx";
 import { useData, sameBinding, type Issue } from "./project-source.ts";
 import { readAgent } from "./read-agent.ts";
 
-export function CoordinatorRequest({ issue }: { issue?: Issue }) {
+export function CoordinatorRequest({
+  issue,
+  cleanupIssue,
+}: {
+  issue?: Issue;
+  cleanupIssue?: number;
+}) {
   const { project, online, host, ledger } = useData();
   const { remember } = useRoutes();
   const settings = useSettings(workspaceSettings);
@@ -43,6 +50,11 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
   useLayoutEffect(() => {
     latestComposers.current = composers;
   }, [composers]);
+  const closed = completedIssues(
+    ledger.status === "ready" ? ledger.last?.items : undefined,
+    cleanupIssue,
+  );
+  const selectionKey = closed.join(",");
   useLayoutEffect(() => {
     const controller = new AbortController();
     lifetime.current = eligible ? controller : null;
@@ -54,16 +66,11 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
     recipient?.agentId,
     settings.status === "ready" ? settings.revision : null,
     issue?.number,
+    selectionKey,
     expanded,
     role,
     work,
   ]);
-  const closed =
-    ledger.status === "ready"
-      ? (ledger.last?.items
-          .filter((i) => i.state === "CLOSED")
-          .map((i) => i.number) ?? [])
-      : [];
   if (
     !recipient ||
     !online ||
@@ -74,7 +81,10 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
   const recipientBinding = recipient;
   const label = issue
     ? "Request coordinator routing"
-    : "Preview completed Issue cleanup";
+    : cleanupIssue
+      ? `Preview cleanup for Issue #${cleanupIssue}`
+      : `Preview completed Issue cleanup (${closed.length})`;
+  const actionId = issue ? "coordinator-request" : "cleanup-preview";
   const draft = issue
     ? assignmentRequest(project.repository, issue.number, role, work)
     : cleanupRequest(project.repository, closed);
@@ -105,7 +115,7 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
           "The coordinator already has an unsent draft. Finish or clear it first.",
         );
       composer.setPrompt(draft);
-      remember("coordinator-request");
+      remember(actionId);
       await composer.focus();
     } catch (e) {
       setMessage(
@@ -115,10 +125,12 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
       lock.current = false;
     }
   }
+  const Wrapper = issue ? Panel : View;
   return (
-    <Panel>
+    <Wrapper>
       <Action
-        id="coordinator-request"
+        id={actionId}
+        primary={!issue}
         label={label}
         onPress={() => setExpanded(!expanded)}
       />
@@ -165,6 +177,6 @@ export function CoordinatorRequest({ issue }: { issue?: Issue }) {
           {message && <Copy>{message}</Copy>}
         </View>
       )}
-    </Panel>
+    </Wrapper>
   );
 }

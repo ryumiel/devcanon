@@ -399,6 +399,7 @@ export function IssueDetail({
           {meta.last?.title ?? item?.title ?? `Issue #${issue.number}`}
         </Title>
       </View>
+      <CoordinatorRequest key={`cleanup-${issue.number}`} cleanupIssue={issue.number} />
       <Attention issueNumber={issue.number} />
       <Panel>
         <Title>Issue workflow</Title>

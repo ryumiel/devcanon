@@ -130,7 +130,10 @@ the draft in the native conversation. The coordinator checks for an existing
 recipient first. A newly authorized task should appear as, for example,
 `#1015 Windows rollback verification` in the native task list.
 
-From the project, **Preview completed Issue cleanup** prepares a draft for
+At the top of the project, **Preview completed Issue cleanup** shows the count
+of closed Issues. On a closed Issue, **Preview cleanup for Issue #…** selects
+only that Issue. Open the coordinator draft to review the selected scope.
+The project action prepares a draft for
 the coordinator covering configured Issues marked closed in the current
 ledger. The coordinator checks live completion and worktree ownership,
 lists eligible and held items, and waits for your selection before archiving

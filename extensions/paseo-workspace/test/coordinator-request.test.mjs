@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   assignmentRequest,
   cleanupRequest,
+  completedIssues,
   resolvedOwner,
 } from "../shared/coordinator-request.ts";
 
@@ -34,4 +35,16 @@ test("batch cleanup requests a preview for the specific repository and Issue num
   assert.match(draft, /example\/project: #42, #43/);
   assert.match(draft, /wait for explicit confirmation/);
   assert.match(draft, /Reconcile partial results before retrying/);
+});
+
+test("project cleanup includes closed Issues; a detail preview never includes siblings", () => {
+  const rows = [
+    { number: 42, state: "CLOSED" },
+    { number: 43, state: "OPEN" },
+    { number: 44, state: "CLOSED" },
+  ];
+  assert.deepEqual(completedIssues(rows), [42, 44]);
+  assert.deepEqual(completedIssues(rows, 44), [44]);
+  assert.deepEqual(completedIssues(rows, 43), []);
+  assert.deepEqual(completedIssues(undefined, 42), []);
 });

@@ -332,6 +332,7 @@ function ProjectWorkspace({
               <Action label="Refresh sources" onPress={reload} />
             </View>
           </View>
+          {!issue && <CoordinatorRequest />}
           {issue ? (
             <IssueDetail detail={detail} issue={issue} compact={compact} />
           ) : (
@@ -351,7 +352,6 @@ function ProjectWorkspace({
                   }}
                 >
                   <Attention />
-                  <CoordinatorRequest />
                   <Panel>
                     <Title>
                       {project.ledgerPath ? "Batch workflow" : "Project issues"}
