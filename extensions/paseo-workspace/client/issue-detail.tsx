@@ -18,6 +18,11 @@ import {
 import { Conversation, useRoutes, type Detail } from "./project-actions.tsx";
 import { type Issue, useData, useMetadata } from "./project-source.ts";
 
+import { CoordinatorRequest } from "./coordinator-request.tsx";
+import { resolvedOwner } from "../shared/coordinator-request.ts";
+import { useRpc } from "@getpaseo/plugin/client";
+import { projectLedger } from "../shared/ledger.ts";
+import { sameBinding } from "./project-roles.ts";
 import { questionGroup } from "./question-group.ts";
 
 export function IssueRow({
@@ -31,7 +36,9 @@ export function IssueRow({
   const { visit } = useRoutes();
   const metadata = useMetadata(issue.number);
   const item = ledger.last?.items.find((i) => i.number === issue.number);
-  const owner = lookup(issue.owner);
+  const owner = lookup(
+    resolvedOwner(issue.owner, ledger.status === "ready" ? item : undefined),
+  );
   const title =
     metadata.last?.title ??
     item?.title ??
@@ -240,6 +247,25 @@ export function IssueDetail({
   const meta = useMetadata(issue.number);
   const ctx = issue.context;
   const item = ledger.last?.items.find((i) => i.number === issue.number);
+  const confirmedOwner = resolvedOwner(
+    issue.owner,
+    ledger.status === "ready" ? item : undefined,
+  );
+  const readLedger = useRpc(projectLedger);
+  async function verifyOwner() {
+    if (!project.ledgerPath) return !!issue.owner;
+    const current = await readLedger({ repository: project.repository });
+    return (
+      current.status === "ready" &&
+      sameBinding(
+        confirmedOwner,
+        resolvedOwner(
+          issue.owner,
+          current.items.find((i) => i.number === issue.number),
+        ),
+      )
+    );
+  }
   const focus = ctx?.focused;
   const evidence = ctx?.evidence;
   const fresh = ledger.status === "ready";
@@ -386,7 +412,13 @@ export function IssueDetail({
       </Panel>
       <Panel>
         <Title>Conversations</Title>
-        <Conversation role="Owner" id="detail-owner" binding={issue.owner} />
+        <Conversation
+          role="Owner"
+          id="detail-owner"
+          binding={confirmedOwner}
+          eligible={verifyOwner}
+        />
+        <CoordinatorRequest key={issue.number} issue={issue} />
         {focus && (
           <Action
             id="detail-focus"

@@ -10,6 +10,7 @@ import {
   workspaceSettings,
   type Project,
 } from "../shared/settings.ts";
+import { CoordinatorRequest } from "./coordinator-request.tsx";
 import { Attention } from "./attention.tsx";
 import { IssueDetail, IssueRow } from "./issue-detail.tsx";
 import {
@@ -350,6 +351,7 @@ function ProjectWorkspace({
                   }}
                 >
                   <Attention />
+                  <CoordinatorRequest />
                   <Panel>
                     <Title>
                       {project.ledgerPath ? "Batch workflow" : "Project issues"}

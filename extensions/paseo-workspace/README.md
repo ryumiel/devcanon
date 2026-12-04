@@ -116,6 +116,27 @@ source link and owner. Refresh the project to fetch details again. Navigation an
 Paseo state and open links. They do not submit work, change GitHub or the ledger,
 or create conversations.
 
+## Continue Issue work and retire completed tasks
+
+In an Issue, choose **Open owner** to return to the existing conversation.
+When the owner is recorded only in the configured coordination ledger, the
+extension checks that binding before opening it. Refresh and reconcile
+conflicting handoffs with the coordinator.
+
+To request new or separately delegated work, choose **Request coordinator
+routing**, select the owner or verifier, and enter the assigned work. Check
+the proposed title, then choose **Open coordinator draft**. Review and send
+the draft in the native conversation. The coordinator checks for an existing
+recipient first. A newly authorized task should appear as, for example,
+`#1015 Windows rollback verification` in the native task list.
+
+From the project, **Preview completed Issue cleanup** prepares a draft for
+the coordinator covering configured Issues marked closed in the current
+ledger. The coordinator checks live completion and worktree ownership,
+lists eligible and held items, and waits for your selection before archiving
+and removing selected worktrees. Inspect per-Issue results in that same
+conversation. Both actions require a configured coordinator on this host.
+
 ## Connect live workflow sources
 
 Use **Open configuration → Connect coordination ledger** and paste the canonical
