@@ -22,15 +22,19 @@ ordinary user reports separately from owner delivery and provider checks.
 1. Validate the owner completion, resume, then receive the lifecycle notice.
    Expect one milestone report followed by zero. Reverse the order and expect
    the same counts. Preserve the required owner report and validate both
-   inputs. Reconcile an uncertain send against its receipt before any retry.
+   inputs. In both orders expect zero repeated effects on the second input,
+   including routing and cleanup. Reconcile an uncertain send against its
+   receipt before any retry.
 2. Deliver a queued prior-head CI notice after merge. Check live PR and run
    state. Expect zero repeated effects or reports. On a separate current
    failure requiring intervention, expect one blocker report.
 3. Introduce a new cleanup blocker, repeat it unchanged, then request status.
    Expect one blocker report, zero repeats and one current answer. Preserve
-   required phase notices. Reopen the PR on another head with a new finding.
-   Refresh readiness and route the finding under current authority without
-   treating it as the earlier merge or repeating its effects.
+   required phase notices.
+4. Separately reopen a closed, unmerged PR on another head with a new finding
+   requiring user intervention. Refresh readiness, route under current
+   authority and expect one actionable report. Replay adds zero reports or
+   repeated effects.
 
 ## Reporting authority, evidence and reassessment
 
