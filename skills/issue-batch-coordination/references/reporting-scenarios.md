@@ -447,10 +447,13 @@ these are workflow acceptance cases, not a simulated Codex queue implementation.
    Preserve the reference in both runs. A new outstanding owner duty holds
    capacity until settled. A verified final return releases one reservation
    and admits one ready successor immediately. Replay changes neither count.
-2. Merge and idle alone produce zero owner reads. At first batch closeout,
+2. Merge and idle alone produce zero owner reads. At first batch closeout
+   with confirmed non-push mode,
    consume one bound read before lookup. A complete current return with
    explicit handoff permits normal settlement. Truncation holds the return.
-   Resume and duplicate evidence produce zero additional recovery reads.
+   Compact and transfer the ledger. Resume and duplicate evidence produce
+   zero additional recovery reads. With push mode enabled or mode unknown,
+   the same closeout allows zero recovery reads from the start.
 3. Fill four slots with unconfirmed returns. On verified merge with ready
    work and no known wake, alert once. Do not read or release. Deliver a
    current settled return and apply case 1.

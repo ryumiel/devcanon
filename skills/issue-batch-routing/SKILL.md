@@ -297,7 +297,9 @@ a current decision or one of these operational purposes:
   marker with the verified outcome and any still-needed duplicate guard.
 - **Route and receipt guards:** keep complete keys and each route's highest
   accepted sequence and acknowledged next sequence while delayed delivery,
-  resumed reconciliation or route eligibility still requires them. A binding
+  resumed reconciliation or route eligibility still requires them. Include
+  the consumed handoff lookup in that operation's duplicate guard, even
+  without a result. Apply the same route retirement rule. A binding
   change alone never removes another route's guard. Retire an entry only after
   all its effects/obligations resolve and that route cannot become eligible
   again under retained authority. A retired or unknown route cannot initialize
@@ -1072,6 +1074,14 @@ handoff remains required to establish existing routing facts. Explicit status
 requests receive current evidence. An active owner continues authorized work
 without a per-step report or acknowledgement wait.
 
+For every completion, including covered same-owner delivery, send one final
+report through the bound reporting path. A local final answer alone does
+not deliver it. Reference the assignment, PR, verified head and merge outcome
+where applicable, remaining duties and their owners, and explicit handoff or
+retention reason per resource. Reconcile uncertain transmission before retry.
+Send actionable prerequisite changes and published head invalidations promptly
+without waiting for closure.
+
 The compact delta carries provider-tagged issue/PR identity, owner, current head
 when applicable, changed state, requested coordinator action (or none for
 verified completion), and accessible evidence references. Existing owner,
@@ -1210,14 +1220,6 @@ combine related results, and send only actionable deltas with complete evidence
 accessible by reference. Required current binding facts in an approval remain
 complete; concise reporting never abbreviates approval validation.
 
-Instruct the owner to send one final report through the bound reporting path.
-A local final answer alone does not deliver it. Reference the assignment,
-PR, verified head and merge outcome where applicable, remaining duties and
-their owners, and explicit handoff or retention reason per resource.
-Reconcile uncertain transmission before retry. Successful delivery needs no
-routine acknowledgement. Send actionable prerequisite changes and published
-head invalidations promptly without waiting for closure.
-
 ### Plan execution approval
 
 Approve only the named owner thread to continue the current plan for the same
@@ -1348,7 +1350,7 @@ provider facts (source issue, branch, PR, CI, review threads, mergeability,
 branch protection or bot signals) needed to validate its current route and
 effect. Owner-thread reads require one of these bounded purposes: initial
 binding, received-report validation, an explicit user status request,
-the coordinator's [one-time handoff check](../issue-batch-coordination/SKILL.md#missing-terminal-handoff) outside push delivery, or
+the coordinator's [one-time handoff check](../issue-batch-coordination/SKILL.md#missing-terminal-handoff) outside push mode, or
 recovery of a concrete named uncertain operation. Each ends at its named
 fact/result or exact unresolved gap; resume alone is not a read purpose.
 

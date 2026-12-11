@@ -354,7 +354,7 @@ Bounded purpose-specific owner reads are allowed:
   stop at the established outcome or exhausted supported recovery/gap. Do not
   use recovery as a pretext to watch ordinary progress.
 - **Missing terminal handoff:** apply the one-read rule below outside push
-  delivery. A user status request alone never authorizes ledger changes.
+  mode. A user status request alone never authorizes ledger changes.
 
 ### Missing terminal handoff
 
@@ -364,9 +364,12 @@ references with later provider and owner evidence in either order. Record
 unresolved return facts under `owner_result`. Neither idle nor merge releases
 capacity or permits a lookup.
 
-Only separate terminal or handoff evidence for this operation or its first
+Check the current ledger first. In GitHub push mode or if mode is uncertain,
+skip this lookup even at closeout. Otherwise only separate terminal or
+handoff evidence for this operation or its first
 examination at batch closeout permits one scoped owner read. As sole writer,
-persist consumption against operation, owner, PR and head before reading.
+persist consumption against operation, owner, PR and head in the operation's
+duplicate guard and verify it before reading.
 If identity or prior use is uncertain, hold. Never reset on failure, duplicate,
 resume or controller transfer. No timer, unrelated event or progress scan.
 

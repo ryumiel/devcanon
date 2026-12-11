@@ -781,7 +781,8 @@ retry. Combine partial or early reports by operation with verified provider
 facts in either order. Evaluate actual prerequisites on merge. Keep unresolved
 returns under `owner_result` with the missing facts and evidence references.
 
-Outside push delivery, only independent terminal or handoff evidence for
+Require confirmed non-push mode in the ledger even at closeout.
+Only independent terminal or handoff evidence for
 that operation or its first examination at batch closeout permits a missing
 return check. The coordinator records consumption before one scoped owner
 read per operation, owner, PR and head. Preserve this record across resume
@@ -950,6 +951,9 @@ current batch context. Replace superseded values; remove resolved waits and
 completed queue entries. Derive every batch or monitor summary from these
 current items. Unknown facts and unresolved obligations remain explicit.
 
+Duplicate suppression includes the consumed handoff check on the existing
+operation record, even after an interrupted or inconclusive read. Carry it
+through compaction and transfer until the route retirement condition below.
 Only the following bounded operational markers survive value replacement:
 
 | Operational purpose                        | Retain while needed                                                                                                                                                                                 | Replacement or removal condition                                                                                                                                                                                                                                                                                                                                                  |
