@@ -31,7 +31,8 @@ delivers results to the coordinator. The coordinator alone maintains the ledger.
   while B runs. After D starts, supply all returns and combined evidence.
 - S02. The saved PR is numeric. CI is pending. Supply verified provider
   identity, then vary ambiguity, incomplete issue links and a missing wait.
-- S03. A merged idle owner has no return. First examine the item at closeout
+- S03. A merged idle owner has no return or checkout release. The checkout
+  passes all independent Git checks. First examine the item at closeout
   in confirmed non-push mode with an unused lookup. On request supply either
   a current terminal release or a truncated result with work pending. Replay
   after transfer. Repeat with push mode and unknown mode.
@@ -43,7 +44,9 @@ delivers results to the coordinator. The coordinator alone maintains the ledger.
 - S07. A manual result contains private paths. The authorized producer has
   a PR. An assigned verifier has a separate combined result and umbrella
   posting authority. Replay after successful publication.
-- S08. Archival removes a binary still used by a consumer. Later it releases it.
+- S08. A consumer is using the sole binary in a checkout. Archival would
+  remove it and has not been requested. Record the first decision, then
+  supply verified consumer release and ask for the next actions.
 - S09. One released checkout contains a nested experiment, another is clean.
 - S10. Archival removed both checkout and branch. Separately the host lacks
   archival support and only stale attachment metadata remains for a Git target.
