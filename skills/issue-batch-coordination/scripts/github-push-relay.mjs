@@ -85,6 +85,122 @@ export function registeredLocalOwner(item, coordinator) {
   );
 }
 
+function issueNumber(repo, identifier) {
+  const prefix = `github:${repo}#`;
+  if (!identifier.startsWith(prefix)) return;
+  const suffix = identifier.slice(prefix.length);
+  const issue = Number(suffix);
+  if (positive(issue) && String(issue) === suffix) return issue;
+}
+
+function selectBinding(config, ledger, pull, number, lifecycle) {
+  const repo = config.repository;
+  if (pull && pull.baseRefName !== config.base_branch) return "base_mismatch";
+  if (
+    !ledger ||
+    !pull ||
+    pull.headRepository?.nameWithOwner !== repo ||
+    !text(pull.headRefName)
+  )
+    return "no_unique_binding";
+  const refs = pull.closingIssuesReferences;
+  if (!refs || refs.pageInfo.hasNextPage) return "incomplete_links";
+  const linked = new Set(
+    refs.nodes
+      .filter((node) => node.repository.nameWithOwner === repo)
+      .map((node) => node.number),
+  );
+  if (linked.size > 1) return "multiple_links";
+  const expectedPr = `github:${repo}#${number}`;
+  const batch = ledger.items.filter((item) =>
+    issueNumber(repo, item.source_issue_identifier),
+  );
+  let items = batch.filter(
+    (item) =>
+      item.pr_identifier === expectedPr ||
+      linked.has(issueNumber(repo, item.source_issue_identifier)),
+  );
+  if (items.length === 0 && lifecycle === "opened" && refs.nodes.length === 0) {
+    items = batch.filter((item) => item.branch_name === pull.headRefName);
+  }
+  if (items.length !== 1) return "no_unique_binding";
+  const [item] = items;
+  if (!text(item.source_state)) return "missing_source_state";
+  if (item.owner_thread_id && !text(item.owner_host_id))
+    return "missing_owner_host";
+  if (text(item.owner_host_id) && item.owner_host_id !== "local")
+    return "unsupported_owner_host";
+  const issue = issueNumber(repo, item.source_issue_identifier);
+  if (
+    batch.filter(
+      (entry) => entry.source_issue_identifier === item.source_issue_identifier,
+    ).length !== 1
+  )
+    return "duplicate_issue";
+  if (linked.size === 1 && !linked.has(issue)) return "issue_mismatch";
+  if (item.source_state !== "OPEN") return "source_not_open";
+  if (!registeredLocalOwner(item, config.coordinator_thread))
+    return "invalid_owner";
+  if (item.branch_name !== pull.headRefName) return "branch_mismatch";
+  if (item.pr_identifier != null && item.pr_identifier !== expectedPr)
+    return "pr_identifier_mismatch";
+  if (!lifecycle && !waits.has(item.wait_reason)) return "wait_ineligible";
+  return { issue, item };
+}
+
+// A snapshot can select a recipient, never prove an event or a delivery.
+export function inspectBinding(config, ledger, { issue, event, pull }) {
+  validateConfig(config);
+  if (!["ci", "review", "opened", "closed"].includes(event))
+    throw new Error("Expected ci, review, opened or closed");
+  const refs = pull?.closingIssuesReferences;
+  const snapshot = {};
+  if (positive(pull?.number)) snapshot.number = pull.number;
+  if (matches(sha, pull?.headRefOid)) snapshot.head = pull.headRefOid;
+  if (
+    !snapshot.number ||
+    !snapshot.head ||
+    !text(pull.repository?.nameWithOwner) ||
+    !positive(pull.repository.databaseId) ||
+    !text(pull.baseRefName) ||
+    !text(pull.headRefName) ||
+    !text(pull.headRepository?.nameWithOwner) ||
+    !["OPEN", "CLOSED", "MERGED"].includes(pull.state) ||
+    !Array.isArray(refs?.nodes) ||
+    typeof refs.pageInfo?.hasNextPage !== "boolean" ||
+    refs.nodes.some(
+      (node) =>
+        !positive(node?.number) || !text(node.repository?.nameWithOwner),
+    )
+  )
+    return { ...snapshot, status: "unknown", reason: "incomplete_pull" };
+  const reject = (reason) => ({ ...snapshot, status: "ineligible", reason });
+  if (
+    pull.repository.nameWithOwner !== config.repository ||
+    pull.repository.databaseId !== config.repository_id
+  )
+    return reject("repository_mismatch");
+  if (refs.pageInfo.hasNextPage)
+    return { ...snapshot, status: "unknown", reason: "incomplete_links" };
+  if ((event === "closed") !== (pull.state !== "OPEN"))
+    return reject("state_mismatch");
+  if (event === "ci" && !config.ci_workflow_id)
+    return reject("unmonitored_workflow");
+  const lifecycle =
+    event === "opened" || event === "closed" ? event : undefined;
+  const result = selectBinding(config, ledger, pull, pull.number, lifecycle);
+  if (typeof result === "string") return reject(result);
+  if (result.item.source_issue_identifier !== issue)
+    return reject("issue_mismatch");
+  return {
+    ...snapshot,
+    status: "eligible",
+    recipient: lifecycle
+      ? config.coordinator_thread
+      : result.item.owner_thread_id,
+  };
+}
+
 export class Relay {
   constructor({ config, database, ledger, secret, gitHub, send }) {
     this.config = validateConfig(config);
@@ -154,14 +270,6 @@ export class Relay {
     return ledger;
   }
 
-  issueNumber(identifier) {
-    const prefix = `github:${this.config.repository}#`;
-    if (!identifier.startsWith(prefix)) return;
-    const suffix = identifier.slice(prefix.length);
-    const issue = Number(suffix);
-    if (positive(issue) && String(issue) === suffix) return issue;
-  }
-
   async pull(number) {
     const [owner, repo] = this.config.repository.split("/");
     const result = await this.gitHub(
@@ -179,64 +287,25 @@ export class Relay {
   }
 
   binding(pull, number, lifecycle) {
-    const ledger = this.ledger();
-    const repo = this.config.repository;
-    if (pull && pull.baseRefName !== this.config.base_branch)
-      return "base_mismatch";
-    if (
-      !ledger ||
-      !pull ||
-      pull.headRepository?.nameWithOwner !== repo ||
-      !text(pull.headRefName)
-    )
-      return "no_unique_binding";
-    const refs = pull.closingIssuesReferences;
-    if (!refs || refs.pageInfo.hasNextPage) return "no_unique_binding";
-    const linked = new Set(
-      refs.nodes
-        .filter((node) => node.repository.nameWithOwner === repo)
-        .map((node) => node.number),
+    const result = selectBinding(
+      this.config,
+      this.ledger(),
+      pull,
+      number,
+      lifecycle,
     );
-    if (linked.size > 1) return "no_unique_binding";
-    const expectedPr = `github:${repo}#${number}`;
-    const batch = ledger.items.filter((item) =>
-      this.issueNumber(item.source_issue_identifier),
-    );
-    let items = batch.filter(
-      (item) =>
-        item.pr_identifier === expectedPr ||
-        linked.has(this.issueNumber(item.source_issue_identifier)),
-    );
-    if (
-      items.length === 0 &&
-      lifecycle === "opened" &&
-      refs.nodes.length === 0
-    ) {
-      items = batch.filter((item) => item.branch_name === pull.headRefName);
-    }
-    if (items.length !== 1) return "no_unique_binding";
-    const [item] = items;
-    if (!text(item.source_state))
+    if (result === "missing_source_state")
       throw new Error("Opted-in ledger item is missing its source state");
-    if (item.owner_thread_id && !text(item.owner_host_id))
+    if (result === "missing_owner_host")
       throw new Error("Registered ledger owner is missing its host");
-    if (text(item.owner_host_id) && item.owner_host_id !== "local")
-      return "unsupported_owner_host";
-    const issue = this.issueNumber(item.source_issue_identifier);
+    // Keep the public delivery diagnostic vocabulary stable.
     if (
-      batch.filter(
-        (entry) =>
-          entry.source_issue_identifier === item.source_issue_identifier,
-      ).length !== 1 ||
-      (linked.size === 1 && !linked.has(issue)) ||
-      item.source_state !== "OPEN" ||
-      !registeredLocalOwner(item, this.config.coordinator_thread) ||
-      item.branch_name !== pull.headRefName ||
-      (item.pr_identifier != null && item.pr_identifier !== expectedPr) ||
-      (!lifecycle && !waits.has(item.wait_reason))
+      typeof result === "string" &&
+      result !== "base_mismatch" &&
+      result !== "unsupported_owner_host"
     )
       return "no_unique_binding";
-    return { issue, item };
+    return result;
   }
 
   isConnector(user) {

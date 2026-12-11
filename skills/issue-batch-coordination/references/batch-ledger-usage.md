@@ -17,6 +17,7 @@ batch-ledger.mjs --help
 batch-ledger.mjs inspect LEDGER
 batch-ledger.mjs apply LEDGER CHANGE
 batch-ledger.mjs coverage LEDGER CONFIG FACTS
+batch-ledger.mjs binding LEDGER CONFIG FACTS
 ```
 
 ## Working directory
@@ -33,7 +34,7 @@ After verifying an observation against its original binding, prepare a change
 file with the digest just read and the registered controller thread ID. Apply requires the actual
 host-provided `CODEX_THREAD_ID` to match. Never supply an expected ID
 as the executing identity. Without that host binding, the helper refuses the
-write. Inspect and coverage are read-only and accept no stdin.
+write. Inspect, coverage and binding are read-only and accept no stdin.
 Include each affected item exactly once. For example, after a verified
 merge, release the dependency only after verifying the artifact it consumes.
 
@@ -118,6 +119,51 @@ IDs. An empty array means a verified empty set. Compare base, owner host and
 any required workflows outside the configured monitor. The result describes
 configuration coverage; source state, PR/HEAD, unresolved conversations,
 workflow run/attempt and the other live gates still need independent checks.
+
+## Saved binding check
+
+Run `node scripts/batch-ledger.mjs binding LEDGER CONFIG FACTS` from the
+skill root with the saved ledger, full relay configuration and a JSON snapshot
+from the configured GitHub repository. Use the registered issue, intended
+event (`ci`, `review`, `opened` or `closed`) and verified PR fields.
+Include the target repository name and numeric ID separately from the head repository.
+Use UTF-8 without a byte order mark for the ledger and configuration, as required by the relay.
+
+```json
+{
+  "issue": "github:example/project#12",
+  "event": "ci",
+  "pull": {
+    "number": 34,
+    "repository": { "nameWithOwner": "example/project", "databaseId": 42 },
+    "state": "OPEN",
+    "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+    "headRefName": "topic",
+    "baseRefName": "main",
+    "headRepository": { "nameWithOwner": "example/project" },
+    "closingIssuesReferences": {
+      "nodes": [
+        { "number": 12, "repository": { "nameWithOwner": "example/project" } }
+      ],
+      "pageInfo": { "hasNextPage": false }
+    }
+  }
+}
+```
+
+Check `status` in the JSON output. Only `eligible` identifies a recipient.
+`ineligible` reports a mismatch and `unknown` identifies incomplete PR facts.
+An invalid configuration, ledger or requested registration fails the command.
+Use the digest, issue, event and available PR number and head to identify the
+observation. Refresh it after input changes. For example, a numeric PR in
+the saved row can cause `pr_identifier_mismatch`. Apply the verified decision
+through the helper to store the canonical identifier, then check again.
+
+This operation never contacts GitHub or opens a receipt database. It checks
+recipient selection only. An already reconciled event may still be suppressed.
+Verify workflow coverage separately. Ingress still checks the actual event,
+live head, run attempt or review and prior receipts. A correction cannot
+replay a missed delivery.
 
 ## Workflow boundary
 
