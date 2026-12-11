@@ -140,6 +140,10 @@ predecessor PR merge, record that reference in the wait detail. Inspect the
 matching closeout proof before changing the wait or routing the successor;
 keep separately outstanding acceptance conditions with their owner. Check the configured relay coverage
 when registering a PR or changing its base, owner host or required checks.
+After applying a PR, head, owner, branch or wait change, run the helper's
+[saved binding check](references/batch-ledger-usage.md#saved-binding-check)
+before relying on a push route. Reconcile a mismatch through the existing
+writer and check again. Hold only the affected route on incomplete evidence.
 
 1. **Reconcile the observation.** Match the item, operation, exact route or
    action binding, and affected revision against saved facts. Use verified

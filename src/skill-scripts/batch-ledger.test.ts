@@ -111,6 +111,103 @@ it("leaves the original bytes intact on invalid later rows and competing or inte
   expect(run("inspect", ledger).digest).toBe(digest);
 });
 
+it("checks the saved routing snapshot without correcting or delivering it", () => {
+  const repository = "example/project";
+  actor = "00000000-0000-4000-8000-000000000001";
+  const owner = "00000000-0000-4000-8000-000000000002";
+  const config = input("relay.json", {
+    repository,
+    repository_id: 1,
+    base_branch: "main",
+    coordinator_thread: actor,
+    ci_workflow_id: 42,
+    connector_id: 8,
+    connector_login: "bot",
+  });
+  const saved = JSON.parse(readFileSync(ledger, "utf8"));
+  saved.controller.thread_id = actor;
+  Object.assign(saved.items[0], {
+    owner_host_id: "local",
+    owner_thread_id: owner,
+    branch_name: "topic",
+    pr_identifier: 3,
+    wait_reason: "external_event",
+  });
+  const link = { number: 1, repository: { nameWithOwner: repository } };
+  const pull = {
+    number: 3,
+    state: "OPEN",
+    headRefOid: "a".repeat(40),
+    headRefName: "topic",
+    baseRefName: "main",
+    headRepository: link.repository,
+    closingIssuesReferences: {
+      nodes: [link],
+      pageInfo: { hasNextPage: false },
+    },
+  };
+  const check = (event = "ci", changes = {}) =>
+    run(
+      "binding",
+      ledger,
+      config,
+      input("facts.json", { issue, event, pull: { ...pull, ...changes } }),
+    );
+  input("ledger.json", saved);
+  const { digest } = run("inspect", ledger);
+  expect(check()).toMatchObject({
+    digest,
+    status: "ineligible",
+    reason: "pr_identifier_mismatch",
+  });
+  expect(run("inspect", ledger).digest).toBe(digest);
+  run(
+    "apply",
+    ledger,
+    input("change.json", {
+      digest,
+      controller: actor,
+      items: [{ issue, set: { pr_identifier: 3 } }],
+    }),
+  );
+  expect(check()).toMatchObject({
+    status: "eligible",
+    recipient: owner,
+    head: pull.headRefOid,
+    number: 3,
+  });
+  expect(check("review", { state: "MERGED" }).status).toBe("ineligible");
+  expect(check("ci", { headRefOid: null }).status).toBe("unknown");
+  expect(
+    check("ci", { headRepository: { nameWithOwner: "other/repo" } }).status,
+  ).toBe("ineligible");
+  const refs = (nodes: unknown[], hasNextPage = false) => ({
+    closingIssuesReferences: { nodes, pageInfo: { hasNextPage } },
+  });
+  expect(check("ci", refs([link], true)).status).toBe("unknown");
+  expect(check("ci", refs([link, { ...link, number: 2 }])).status).toBe(
+    "ineligible",
+  );
+  saved.items[0].pr_identifier = undefined;
+  input("ledger.json", saved);
+  expect(check("review").status).toBe("eligible");
+  expect(check("review", refs([])).status).toBe("ineligible");
+  saved.items[0].wait_reason = "user_confirmation";
+  input("ledger.json", saved);
+  expect(check().reason).toBe("wait_ineligible");
+  expect(check("opened", refs([]))).toMatchObject({
+    status: "eligible",
+    recipient: actor,
+  });
+  expect(
+    check(
+      "opened",
+      refs([{ number: 2, repository: { nameWithOwner: "other/repo" } }]),
+    ).status,
+  ).toBe("ineligible");
+  expect(check("closed", { state: "MERGED" }).status).toBe("eligible");
+});
+
 it("distinguishes uncovered workflows and an unknown required set at registration", () => {
   const config = input("config.json", {
     repository: "example/project",

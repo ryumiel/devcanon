@@ -264,10 +264,15 @@ if (
     if (action === "inspect" && file && !input) result = inspect(file);
     else if (action === "apply" && file && input && !factsFile)
       result = apply(file, read(input).value);
-    else if (action === "coverage" && file && input && factsFile) {
+    else if (
+      (action === "coverage" || action === "binding") &&
+      file &&
+      input &&
+      factsFile
+    ) {
       const config = read(input).value;
       const facts = read(factsFile).value;
-      const { value } = ledger(file);
+      const { value, digest } = ledger(file);
       check(
         value.monitor?.mode === "github_push" &&
           value.controller?.host === "local" &&
@@ -279,10 +284,26 @@ if (
         (item) => item.source_issue_identifier === facts.issue,
       );
       check(items.length === 1, "Missing or ambiguous registered issue");
-      result = await coverage(config, items[0], facts);
+      if (action === "binding") {
+        const { inspectBinding } = await import("./github-push-relay.mjs");
+        check(
+          value.items.every(
+            (item) =>
+              typeof item?.source_issue_identifier === "string" &&
+              item.source_issue_identifier.trim(),
+          ),
+          "Ledger item is missing its issue identity",
+        );
+        result = {
+          digest,
+          issue: facts.issue,
+          event: facts.event,
+          ...inspectBinding(config, value, facts),
+        };
+      } else result = await coverage(config, items[0], facts);
     } else
       throw new Error(
-        "Usage: batch-ledger.mjs inspect LEDGER | apply LEDGER CHANGE | coverage LEDGER CONFIG FACTS",
+        "Usage: batch-ledger.mjs inspect LEDGER | apply LEDGER CHANGE | coverage LEDGER CONFIG FACTS | binding LEDGER CONFIG FACTS",
       );
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {

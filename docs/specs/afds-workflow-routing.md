@@ -486,6 +486,11 @@ and owner host with verified requirements. Preserve an unknown required-check
 set explicitly and use owner or host evidence to establish processing after
 queue admission.
 
+Before relying on GitHub push delivery, check the saved recipient binding
+against the current provider snapshot separately from configuration coverage.
+Use the same selection rules as ingress. Missing or ambiguous evidence cannot
+establish eligibility. A match proves neither delivery nor gate completion.
+
 Retain local artifacts only for named active consumers or explicit workflow
 requirements with usable references and release conditions. Stable copies and
 GitHub delivery evidence may satisfy actual requirements; preserve the controller

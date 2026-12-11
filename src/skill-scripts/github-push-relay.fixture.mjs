@@ -375,6 +375,9 @@ test("CI verifies the exact current PR head, then sends one failure or success p
     202,
   );
   assert.equal(await instance.deliver("workflow_run", 14, event()), 202);
+  instance.pull.state = "MERGED";
+  instance.run.run_attempt = 3;
+  assert.equal(await instance.deliver("workflow_run", 15, event()), 202);
   assert.equal(instance.sent.length, 2);
   assert.ok(instance.sent.every((notice) => notice.target === instance.owner));
   assert.match(instance.sent[0].message, /CI failed/);
