@@ -909,6 +909,15 @@ without progress; user-facing notice selection remains concise and suppresses
 duplicates already delivered for the same outcome. Host notification
 suppression depends on supported controls.
 
+For the same audience, a validated owner report and a lifecycle notice in
+either order yield one ordinary milestone report when the bound target,
+verified outcome and remaining obligations match. Reuse the existing notice
+decision across resume. Reconcile uncertain delivery before retry. Always
+perform applicable provider checks, including for late queued events.
+Reassess changed heads, reopened PRs, new findings and distinct obligations
+under normal reporting rules. Preserve mandatory notices and answer explicit
+requests separately. Suppression changes neither event delivery nor effect keys.
+
 On a coordinated handoff, the router retains a complete internal monitor
 summary accessible by reference and sends only coordination-relevant deltas;
 coordination resolves required evidence and selects its user-facing notices. On a direct bounded

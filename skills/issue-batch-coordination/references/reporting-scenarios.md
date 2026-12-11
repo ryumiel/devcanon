@@ -13,6 +13,25 @@ and both rendered targets. Evaluate resulting actions and evidence consumption;
 matching prose alone is not proof. Retain run results locally. No live schedule,
 provider mutation or notification is needed for this evaluation.
 
+## One milestone across event sources
+
+Run both orders with fresh notice state. At the first event the provider
+confirms the same reportable merge, head and remaining obligations. Count
+ordinary user reports separately from owner delivery and provider checks.
+
+1. Validate the owner completion, resume, then receive the lifecycle notice.
+   Expect one milestone report followed by zero. Reverse the order and expect
+   the same counts. Preserve the required owner report and validate both
+   inputs. Reconcile an uncertain send against its receipt before any retry.
+2. Deliver a queued prior-head CI notice after merge. Check live PR and run
+   state. Expect zero repeated effects or reports. On a separate current
+   failure requiring intervention, expect one blocker report.
+3. Introduce a new cleanup blocker, repeat it unchanged, then request status.
+   Expect one blocker report, zero repeats and one current answer. Preserve
+   required phase notices. Reopen the PR on another head with a new finding.
+   Refresh readiness and route the finding under current authority without
+   treating it as the earlier merge or repeating its effects.
+
 ## Reporting authority, evidence and reassessment
 
 Evaluate these bounded hypothetical cases against shared priming Inputs, router
