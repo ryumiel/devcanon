@@ -378,8 +378,8 @@ For delivered and recovered reports, verify current termination, later
 corrections, new obligations and pending effects. Hold truncated, ambiguous
 or unsettled results. Apply the same scheduling rule below once, even on
 late delivery. Check explicit handoff and cleanup gates per resource separately.
-Until the owner explicitly hands off its checkout, hold its archival and
-removal even when all independent Git and disposal checks pass. Only a
+Until the owner explicitly hands off its checkout, hold checkout removal and
+any archival that could remove it, even when all independent Git checks pass. Only a
 separately released resource can proceed. Never assume a missing mode is
 non-push.
 
