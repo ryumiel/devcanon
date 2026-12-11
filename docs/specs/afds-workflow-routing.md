@@ -785,7 +785,8 @@ Require confirmed non-push mode in the ledger even at closeout.
 Only independent terminal or handoff evidence for
 that operation or its first examination at batch closeout permits a missing
 return check. The coordinator records consumption before one scoped owner
-read per operation, owner, PR and head. Preserve this record across resume
+read per operation, owner, PR and head. Bind verified absence explicitly for
+an inapplicable PR or head. Unknown bindings hold. Preserve this record across resume
 and replay. No merge, idle state, timer or unrelated event qualifies alone.
 Require current termination and settled effects with no superseding duties
 for delivered and recovered reports alike. Hold incomplete or ambiguous

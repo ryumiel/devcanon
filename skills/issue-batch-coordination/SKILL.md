@@ -369,7 +369,8 @@ skip this lookup even at closeout. Otherwise only separate terminal or
 handoff evidence for this operation or its first
 examination at batch closeout permits one scoped owner read. As sole writer,
 persist consumption against operation, owner, PR and head in the operation's
-duplicate guard and verify it before reading.
+duplicate guard and verify it before reading. Bind verified absence explicitly
+for an inapplicable PR or head.
 If identity or prior use is uncertain, hold. Never reset on failure, duplicate,
 resume or controller transfer. No timer, unrelated event or progress scan.
 

@@ -457,6 +457,12 @@ these are workflow acceptance cases, not a simulated Codex queue implementation.
 3. Fill four slots with unconfirmed returns. On verified merge with ready
    work and no known wake, alert once. Do not read or release. Deliver a
    current settled return and apply case 1.
+4. Before closeout in confirmed non-push mode, receive separate host handoff
+   evidence for another assignment, then for the exact pending operation.
+   The first permits zero reads. For the match, persist and verify consumption,
+   read once, and settle only a complete current return. Replay and subsequent
+   closeout add zero reads. Repeat with a verified no-PR assignment bound to
+   explicit absence. Unknown PR identity holds without a read.
 
 ## Repository obligations at milestone closeout
 
