@@ -136,6 +136,7 @@ it("checks the saved routing snapshot without correcting or delivering it", () =
   const link = { number: 1, repository: { nameWithOwner: repository } };
   const pull = {
     number: 3,
+    repository: { nameWithOwner: repository, databaseId: 1 },
     state: "OPEN",
     headRefOid: "a".repeat(40),
     headRefName: "topic",
@@ -178,6 +179,28 @@ it("checks the saved routing snapshot without correcting or delivering it", () =
   });
   expect(check("review", { state: "MERGED" }).status).toBe("ineligible");
   expect(check("ci", { headRefOid: null }).status).toBe("unknown");
+  expect(check("ci", { repository: null })).toMatchObject({
+    status: "unknown",
+    number: 3,
+    head: pull.headRefOid,
+  });
+  for (const target of [
+    { nameWithOwner: "other/repo", databaseId: 1 },
+    { nameWithOwner: repository, databaseId: 99 },
+  ]) {
+    expect(check("ci", { repository: target }).reason).toBe(
+      "repository_mismatch",
+    );
+  }
+  expect(check("ci", { headRefName: "elsewhere" }).reason).toBe(
+    "branch_mismatch",
+  );
+  saved.items[0].owner_host_id = "remote";
+  saved.items[0].pr_identifier = "github:example/project#3";
+  input("ledger.json", saved);
+  expect(check().reason).toBe("unsupported_owner_host");
+  saved.items[0].owner_host_id = "local";
+  input("ledger.json", saved);
   expect(
     check("ci", { headRepository: { nameWithOwner: "other/repo" } }).status,
   ).toBe("ineligible");

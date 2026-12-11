@@ -126,6 +126,7 @@ Run `node scripts/batch-ledger.mjs binding LEDGER CONFIG FACTS` from the
 skill root with the saved ledger, full relay configuration and a JSON snapshot
 from the configured GitHub repository. Use the registered issue, intended
 event (`ci`, `review`, `opened` or `closed`) and verified PR fields.
+Include the target repository name and numeric ID separately from the head repository.
 
 ```json
 {
@@ -133,6 +134,7 @@ event (`ci`, `review`, `opened` or `closed`) and verified PR fields.
   "event": "ci",
   "pull": {
     "number": 34,
+    "repository": { "nameWithOwner": "example/project", "databaseId": 42 },
     "state": "OPEN",
     "headRefOid": "0123456789abcdef0123456789abcdef01234567",
     "headRefName": "topic",

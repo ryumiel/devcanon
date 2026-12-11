@@ -154,9 +154,14 @@ export function inspectBinding(config, ledger, { issue, event, pull }) {
   if (!["ci", "review", "opened", "closed"].includes(event))
     throw new Error("Expected ci, review, opened or closed");
   const refs = pull?.closingIssuesReferences;
+  const snapshot = {};
+  if (positive(pull?.number)) snapshot.number = pull.number;
+  if (matches(sha, pull?.headRefOid)) snapshot.head = pull.headRefOid;
   if (
-    !positive(pull?.number) ||
-    !matches(sha, pull.headRefOid) ||
+    !snapshot.number ||
+    !snapshot.head ||
+    !text(pull.repository?.nameWithOwner) ||
+    !positive(pull.repository.databaseId) ||
     !text(pull.baseRefName) ||
     !text(pull.headRefName) ||
     !text(pull.headRepository?.nameWithOwner) ||
@@ -168,9 +173,13 @@ export function inspectBinding(config, ledger, { issue, event, pull }) {
         !positive(node?.number) || !text(node.repository?.nameWithOwner),
     )
   )
-    return { status: "unknown", reason: "incomplete_pull" };
-  const snapshot = { number: pull.number, head: pull.headRefOid };
+    return { ...snapshot, status: "unknown", reason: "incomplete_pull" };
   const reject = (reason) => ({ ...snapshot, status: "ineligible", reason });
+  if (
+    pull.repository.nameWithOwner !== config.repository ||
+    pull.repository.databaseId !== config.repository_id
+  )
+    return reject("repository_mismatch");
   if (refs.pageInfo.hasNextPage)
     return { ...snapshot, status: "unknown", reason: "incomplete_links" };
   if ((event === "closed") !== (pull.state !== "OPEN"))
