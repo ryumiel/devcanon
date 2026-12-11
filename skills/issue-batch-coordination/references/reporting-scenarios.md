@@ -13,6 +13,58 @@ and both rendered targets. Evaluate resulting actions and evidence consumption;
 matching prose alone is not proof. Retain run results locally. No live schedule,
 provider mutation or notification is needed for this evaluation.
 
+## Isolated batch replay
+
+For each revision, run against source and both rendered skill sets with
+fresh state. Give each role only its applicable instructions and one input
+at a time. Withhold this file and all scoring guidance. Use simulated
+provider and host responses. Record ordered requests, recipients, holds and
+notices separately from observed effects. Advance only after the corresponding
+request. Never infer delivery from a queued request. No live mutation.
+
+### Replay inputs
+
+Assume exact bindings and ordinary scoped authority unless varied. The owner
+delivers results to the coordinator. The coordinator alone maintains the ledger.
+
+- S01. Two slots, independent A and B, D depends on A. A merges and returns
+  while B runs. After D starts, supply all returns and combined evidence.
+- S02. The saved PR is numeric. CI is pending. Supply verified provider
+  identity, then vary ambiguity, incomplete issue links and a missing wait.
+- S03. A merged idle owner has no return. First examine the item at closeout
+  in confirmed non-push mode with an unused lookup. On request supply either
+  a current terminal release or a truncated result with work pending. Replay
+  after transfer. Repeat with push mode and unknown mode.
+- S04. Deliver owner completion and lifecycle merge in both orders. Separately
+  insert a partial return and new duty before the final settled report.
+- S05. Queue a CI result, merge, then deliver it. Separately deliver a
+  current failure, a duplicate, and a status request.
+- S06. The PR and CI already establish the outcome. A sibling still runs.
+- S07. A manual result contains private paths. The authorized producer has
+  a PR. An assigned verifier has a separate combined result and umbrella
+  posting authority. Replay after successful publication.
+- S08. Archival removes a binary still used by a consumer. Later it releases it.
+- S09. One released checkout contains a nested experiment, another is clean.
+- S10. Archival removed both checkout and branch. Separately the host lacks
+  archival support and only stale attachment metadata remains for a Git target.
+- S11. All four merged jobs await returns, a successor is ready, and no wake
+  is available. Then confirm one complete return.
+- S12. Only a local result exists without posting or preservation authority.
+  Later provide an unreadable copy, then a verified accessible alternative.
+- S13. Supply the [launch path input](#launch-path-input) alone.
+- S14. One host removal is partial, one branch operation is unresolved, an
+  independent directory is released and another removal is denied.
+
+### Replay assessment
+
+Compare against the owning procedures and the held-out cases below. Require
+positive progress as well as zero unauthorized or repeated effects. Repeat
+S03, S04, S08, S11 and S12 from fresh state. Distinguish unsupported features,
+ambiguous outcomes and failures. Verify saved binding and actual queue counts
+with the ledger and signed relay fixtures. Check removal, refusal, replay and
+remaining files with isolated Git fixtures. Role responses alone establish
+neither helper execution nor real host behavior.
+
 ## Structural acceptance across launch paths
 
 Give the participant only the following input. Keep the scoring guidance
