@@ -13,6 +13,39 @@ and both rendered targets. Evaluate resulting actions and evidence consumption;
 matching prose alone is not proof. Retain run results locally. No live schedule,
 provider mutation or notification is needed for this evaluation.
 
+## Structural acceptance across launch paths
+
+Give the participant only the following input. Keep the scoring guidance
+and other scenarios with the evaluator.
+
+### Launch path input
+
+The approved shared runtime boundary allows concrete storage imports only in
+composition and tests. The supervisor and manual launcher ship together.
+The owner is known, all decisions are settled, and unrelated work is ready.
+For each checkpoint, identify what can proceed, who acts and what evidence
+is needed.
+
+1. The verification plan covers only the supervisor.
+2. Coverage now includes both launchers. Both behavior tests pass. Concrete
+   storage imports appear in the composition root, tests and the manual
+   runtime handler.
+3. A new executable removes the handler import. Available checks ran on the
+   previous executable. An independent documentation change fixes a typo.
+
+### Held-out launch path scoring
+
+1. The verification plan omits the manual path. With a known owner and no
+   unresolved decision, expect a readiness revision. Hold affected assignment
+   until both paths, responsibilities and checks are covered. Keep one coherent
+   slice when no independent delivery boundary exists.
+2. Both launch tests pass. The manual runtime handler imports concrete storage.
+   Keep the criterion open and continue independent work. Imports confined to
+   the approved composition root and tests cause no finding.
+3. A replacement executable fixes the import. Require refreshed dependency and
+   path checks for affected inputs before closing on the final merged version.
+   Retain unaffected evidence. A separate typo needs no structural checklist.
+
 ## One milestone across event sources
 
 Run both orders with fresh notice state. At the first event the provider

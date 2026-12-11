@@ -132,6 +132,12 @@ Existing-spec work requires a named owning durable artifact and execution-ready
 scope, boundaries, acceptance criteria, verification expectations, and evidence.
 It must not bypass those requirements by relabeling the work as a proposal.
 
+For an approved structural constraint, readiness and implementation slicing
+must connect the acceptance requirement to relevant production paths, their
+responsibilities and a check capable of revealing a violation. Distinguish
+permitted composition and test dependencies. An already decided constraint
+does not itself require new architectural shaping, a matrix or a slice per path.
+
 Proposal work may draft, including before a feature spec exists, when confirmed
 behavior, scope, boundaries, acceptance criteria, verification expectations,
 relevant available current evidence, and affected documentation owners or
@@ -745,6 +751,14 @@ uses the intended current revisions and an existing appropriate validation
 owner; publication uses the router's current remote-state and approval gates.
 Neither green component tests nor an archived owner proves batch completion.
 Scope and repair decisions stay with existing proportionality and review owners.
+
+Before assigning affected implementation, coordination confirms the approved
+structural goal, relevant deployed entry points, verification owner and
+discriminating checks in existing acceptance evidence. The owner checks
+the actual implementation and path behavior. Missing coverage or a forbidden
+dependency keeps the affected goal open even with passing functional tests.
+Continue independent work. Require evidence applicable to the final merged
+inputs for closure and refresh only checks affected by changes.
 
 Entry, event delivery, resume, and handoff reload canonical applicable policy;
 material routing rechecks it before dispatch. Existing local state retains its

@@ -44,6 +44,9 @@ does not draft tracker text or mutate tracker state.
    inside readiness review.
 5. Review readiness: scope, boundaries, non-goals, acceptance criteria,
    verification expectations, evidence pointers, and unresolved owner links.
+   For approved structural goals, check coverage of relevant production
+   paths and how verification would detect a prohibited dependency or other
+   violation. Distinguish allowed composition points and test-only uses.
 6. Return `Ready`, `Needs revision`, or `Blocked`. Include slicing notes only
    when they clarify issue-slicing implications without drafting the issue.
 7. Handoff to external issue drafting only after the durable owner is clear and
