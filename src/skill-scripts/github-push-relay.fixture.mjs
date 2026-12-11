@@ -352,6 +352,43 @@ test("review skips stale heads, nonterminal verdicts, unrelated authors and inac
   assert.equal(instance.sent.length, 0);
 });
 
+test("the running relay observes a normalized ledger without replaying a missed CI attempt", async (t) => {
+  const instance = fixture(t, 112, "normalization-fixture-key");
+  const ledger = instance.options.ledger;
+  const helper = path.join(path.dirname(script), "batch-ledger.mjs");
+  const event = () => ({
+    action: "completed",
+    repository,
+    workflow_run: { ...instance.run },
+  });
+  instance.item.pr_identifier = instance.number;
+  instance.saveLedger();
+  assert.equal(await instance.deliver("workflow_run", 81, event()), 202);
+  assert.equal(instance.sent.length, 0);
+  const { digest } = JSON.parse(
+    execFileSync(process.execPath, [helper, "inspect", ledger], { encoding: "utf8" }),
+  );
+  const change = path.join(path.dirname(ledger), "change.json");
+  writeFileSync(change, JSON.stringify({
+    digest,
+    controller: instance.thread,
+    items: [{
+      issue: instance.item.source_issue_identifier,
+      set: { pr_identifier: instance.number },
+    }],
+  }));
+  execFileSync(process.execPath, [helper, "apply", ledger, change], {
+    env: { ...process.env, CODEX_THREAD_ID: instance.thread },
+  });
+  assert.equal(instance.sent.length, 0);
+  instance.run.run_attempt = 2;
+  assert.equal(await instance.deliver("workflow_run", 82, event()), 202);
+  assert.equal(await instance.deliver("workflow_run", 83, event()), 202);
+  assert.equal(instance.sent.length, 1);
+  assert.equal(instance.sent[0].target, instance.owner);
+  assert.match(instance.sent[0].message, /attempt 2\./);
+});
+
 test("CI verifies the exact current PR head, then sends one failure or success per run attempt to the owner", async (t) => {
   const instance = fixture(t, 104, "ci-fixture-key");
   const event = (fields = {}) => ({

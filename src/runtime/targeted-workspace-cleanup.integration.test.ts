@@ -51,6 +51,60 @@ async function readPreviewState(repo: string, indexPath: string) {
 }
 
 describe("targeted local cleanup", () => {
+  it("keeps an embedded repository while settling an independent released checkout once", async () => {
+    await withRepository(async (root, repo) => {
+      const head = await revParse(repo, "HEAD");
+      await git(["update-ref", "refs/remotes/origin/main", head], repo);
+      const run = (branch: string, registration: string) =>
+        runGitWorkspaceCleanupCommand([
+          "--repo",
+          repo,
+          "--worktree",
+          path.join(root, branch),
+          "--branch",
+          branch,
+          "--expected-head",
+          head,
+          "--expected-registration",
+          registration,
+          "--execute",
+        ]);
+      const kept = path.join(root, "kept");
+      const released = path.join(root, "released");
+      await git(["worktree", "add", "-b", "kept", kept], repo);
+      await git(["worktree", "add", "-b", "released", released], repo);
+      await writeFile(
+        path.join(repo, ".git", "info", "exclude"),
+        "/experiment/\n",
+        { flag: "a" },
+      );
+      const nested = path.join(kept, "experiment");
+      await git(["init", nested], kept);
+      const original = path.join(nested, "result");
+      await writeFile(original, "only copy");
+      const blocked = await run("kept", await checkoutRegistration(kept));
+      expect(blocked.exitCode).toBe(1);
+      expect(blocked.stdout).toContain("embedded-repository");
+      const settled = await run(
+        "released",
+        await checkoutRegistration(released),
+      );
+      expect(settled.exitCode).toBe(0);
+      expect(settled.stdout).toContain("WORKTREE_STATUS=removed");
+      const replay = await run("released", "absent");
+      expect(replay.exitCode).toBe(0);
+      expect(replay.stdout).toContain("WORKTREE_STATUS=already-absent");
+      expect(replay.stdout).toContain("BRANCH_STATUS=already-absent");
+      expect(await canonicalPath(released)).toBeNull();
+      expect(await showRefExists(repo, "refs/heads/released")).toBe(false);
+      expect(await revParse(repo, "refs/heads/kept")).toBe(head);
+      expect(await readFile(original, "utf8")).toBe("only copy");
+      expect(
+        (await collectWorktrees(repo, true)).map((entry) => entry.branch),
+      ).toEqual(["main", "kept"]);
+    });
+  });
+
   it("rejects a missing expected commit without lazy-fetching from a promisor", async () => {
     await withRepository(async (root, repo) => {
       await git(["config", "uploadpack.allowFilter", "true"], repo);
