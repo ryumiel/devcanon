@@ -58,6 +58,11 @@ not as authority that can override the owning durable artifact.
    executable issue requirements.
 6. Check whether verification expectations name tests, commands, review
    evidence, validation signals, or explicit not-applicable rationale.
+   For approved structural constraints, check that the artifact identifies
+   affected production entry points, responsibilities, allowed exceptions
+   and a check that would expose a violation. A functional pass alone cannot
+   establish dependency direction. Classify omissions with the existing
+   rubric. Review the plan here without auditing the implementation.
 7. Check whether evidence pointers identify the external system, stable
    reference, checked requirement, result state, and blocker or follow-up owner
    when incomplete.

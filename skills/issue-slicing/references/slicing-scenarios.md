@@ -9,6 +9,19 @@ explicit overrides after expanding its baselines; do not restore an expectation
 that an override removed. Keep expected outcomes separate. Request drafts only,
 with no tracker mutation.
 
+## Approved runtime boundary
+
+An accepted behavior spec requires the shared runtime to take a storage
+interface. Concrete storage imports are allowed only in the composition
+root and tests. Production starts through a supervisor or a manual launcher.
+Both share one delivery owner and one release. The spec requires exercising
+both launchers and inspecting production dependencies for concrete imports.
+All other readiness evidence is complete. Draft the minimum coherent work.
+
+In a separate readiness variant, only the supervisor appears in the
+verification plan. The spec owner is known and all decisions are settled.
+Assess readiness before drafting.
+
 ## Bounded Drill Specification
 
 A user confirms one local voice drill using an approved training card already

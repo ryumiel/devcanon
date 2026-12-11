@@ -121,6 +121,14 @@ evidence. They do not override the owning durable artifact.
 
 ## Cohesion and Dependencies
 
+Carry an approved structural constraint into the affected implementation
+criteria. Identify relevant production paths and responsibilities, allowed
+composition and test-only exceptions, and how to detect a violation alongside
+behavior checks. Reuse existing evidence. Keep missing acceptance details
+with the readiness owner and route genuinely undecided boundaries through
+shaping. An approved constraint alone requires neither a new decision nor a
+matrix or issue per path.
+
 Identify the smallest coherent, reviewable outcome before splitting work.
 Keep related decisions together when they jointly establish that outcome; for
 example, content, evaluation, and lifecycle may be acceptance criteria for one

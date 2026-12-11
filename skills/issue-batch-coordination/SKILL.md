@@ -396,6 +396,12 @@ or proof framework to clear a batch.
 
 ## Dependency and capacity scheduling
 
+Before the first affected implementation assignment, connect each approved
+structural goal to its production entry points, responsibilities, verification
+owner and checks in the existing issue or acceptance record. Resolve missing
+coverage for that scope before dispatch. No mandatory matrix or issue per
+path. Ordinary edits without structural goals need no such mapping.
+
 On authorized admission or a verified prerequisite change, reconcile tracker
 and routing effects. Reassess the affected issue's prerequisites and existing
 consumers, recording each required output and affected gate. Verify tracker
@@ -570,6 +576,15 @@ all siblings into a linear chain for convenience.
 
 Assess these readiness questions separately:
 
+- **Structural acceptance:** have the assigned owner trace the actual paths
+  and test their behavior alongside a check that could expose the prohibited
+  dependency or other violation. Distinguish approved composition points and
+  test-only uses. A missed path or violation keeps that criterion and its
+  dependents open even with green functional tests. Continue unrelated work
+  and route new scope for a separate decision. Reuse evidence applicable to
+  the final merged inputs. Refresh affected checks when components, contracts,
+  executables or deployment paths change. Preserve results under the same
+  owner handoff rules.
 - **Combined behavior:** where accepted behavior spans issues, use an existing
   appropriate owner to run bounded combined validation against the intended
   current revisions, including relevant uncommitted changes or build inputs.
