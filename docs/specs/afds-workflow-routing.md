@@ -538,6 +538,23 @@ selected worktree removal, then selected local-branch deletion. An explicit user
 order takes precedence. This order does not change terminal-owner gates or grant
 cleanup authority.
 
+Before final handoff the producing owner checks existing PR, review, CI and
+issue evidence. Sufficient records require zero additional comments. Under
+EVID-004 and existing publication gates, summarize only a missing material
+outcome and limitations once on the PR or issue. The assigned combined
+verification owner records a missing cross-PR result once on the umbrella.
+Keep required verification at its original gate. Check audience access and
+reconcile uncertain publication before retry. If sharing is unavailable,
+verify an authorized durable alternative or report the gap to the coordinator.
+The coordinator routes unresolved preservation to an authorized owner and
+does not certify a missing result.
+
+Process each eligible handoff in the same pass, independently of free space
+and batch completion. Before any archive that could remove a needed original
+or its sole required evidence, verify consumer release or accepted replacement
+and accessible preservation. Otherwise hold the destructive actions affecting
+that resource. Reassess on release or verified preservation.
+
 Before archival, the coordinator accepts the remaining cleanup obligation and
 ensures required evidence remains usable outside the removable checkout. No
 implementation, active gate, or follow-up may remain assigned to the owner.
@@ -569,6 +586,10 @@ absence before reporting Git cleanup complete; report host disposition separatel
 and never imply attachment reconciliation from filesystem removal.
 Delete the selected local branch only after its expected tip and lack of use by
 any worktree are verified. Chat archival does not clear remaining cleanup work.
+For dedicated external temporary directories, record custody and consumers
+at creation. Require separate exact disposal authority and verified absence.
+Track each residual target with its reason, responsible owner and resume
+condition. Continue independent cleanup without repeating unresolved effects.
 
 At batch closeout, the coordinator verifies accepted delivery against durable
 evidence and reconciles outstanding deliveries and effects before monitor

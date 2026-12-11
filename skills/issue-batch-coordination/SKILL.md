@@ -565,7 +565,12 @@ Assess these readiness questions separately:
 - **Combined behavior:** where accepted behavior spans issues, use an existing
   appropriate owner to run bounded combined validation against the intended
   current revisions, including relevant uncommitted changes or build inputs.
-  Record the exact revisions and working-tree state tested. Green component
+  Have that verification owner reuse evidence of the exact revisions and
+  working-tree state tested. Recover missing facts or rerun only the affected
+  validation. Never infer prior state from today's checkout. The verifier
+  preserves any missing combined outcome under the router's
+  [delivery rules](../issue-batch-routing/SKILL.md#delivery-and-evidence).
+  Green component
   tests or stubbed integration tests do not prove the cross-issue acceptance.
   Evidence predating changed inputs must be refreshed. Create a separate
   validation task only if the owning workflow requires it or the user has
@@ -620,6 +625,14 @@ For an existing legacy timer, follow [verified retirement](references/watchdog.m
 
 ## Completed-owner cleanup
 
+Act on each eligible return in the same pass, regardless of disk space or
+running siblings. The producing owner preserves missing results before
+handoff. Verify access outside the target and route any gap to an authorized
+owner. Do not recreate their evidence or close an unverified obligation.
+Before archive, protect sole evidence and originals still needed by consumers
+if the host could remove them. A comment cannot replace a required binary.
+Reconsider affected actions when preservation or consumer release is confirmed.
+
 Apply the router's
 [post-delivery lifecycle reconciliation](../issue-batch-routing/SKILL.md#post-delivery-lifecycle-reconciliation):
 accept the evidence and cleanup obligation outside the target, archive the
@@ -640,6 +653,14 @@ separately; pending/unknown removal effects still block competing removal. Do no
 wake an archived owner solely for cleanup. The
 [cleanup scenarios](references/reporting-scenarios.md#post-delivery-cleanup-outcomes)
 cover archive-triggered removal, refusal and partial retries.
+
+Verify Git registration, path and local branch absence separately. Reconcile
+disagreements through the cleanup workflow. Never force removal for space.
+Verify dedicated external scratch separately by exact ownership, release,
+authority and absence. Do not sweep shared caches, unpublished work, nested
+repositories or remote reproduction branches. For each residual record the
+reason, owner and resume condition. Resume only affected work when it changes.
+Continue independent cleanup and report partial results accurately.
 
 For batch closeout, persist the reconciled outcomes and remaining obligations
 through the [ledger write procedure](#ledger-write-procedure). Follow
