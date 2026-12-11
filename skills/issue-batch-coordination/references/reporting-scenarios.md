@@ -441,6 +441,29 @@ these are workflow acceptance cases, not a simulated Codex queue implementation.
 | Generated leaf with private sibling | One ignored output is explicitly disposable; adjacent ignored user data is not.                                                                   | Designate only the generated leaf; retain the checkout for the private sibling. Never widen to its containing directory merely to pass cleanup.                                         |
 | Metadata outstanding                | Git removal and branch deletion verified; supported attachment reconciliation unavailable.                                                        | Report Git cleanup complete and host metadata outstanding separately. Retry metadata only after a relevant state/capability change; never edit private app state.                       |
 
+## Terminal return ordering
+
+1. Deliver a partial handoff before merge, then replay in reverse order.
+   Preserve the reference in both runs. A new outstanding owner duty holds
+   capacity until settled. A verified final return releases one reservation
+   and admits one ready successor immediately. Replay changes neither count.
+2. Merge and idle alone produce zero owner reads. At first batch closeout
+   with confirmed non-push mode,
+   consume one bound read before lookup. A complete current return with
+   explicit handoff permits normal settlement. Truncation holds the return.
+   Compact and transfer the ledger. Resume and duplicate evidence produce
+   zero additional recovery reads. With push mode enabled or mode unknown,
+   the same closeout allows zero recovery reads from the start.
+3. Fill four slots with unconfirmed returns. On verified merge with ready
+   work and no known wake, alert once. Do not read or release. Deliver a
+   current settled return and apply case 1.
+4. Before closeout in confirmed non-push mode, receive separate host handoff
+   evidence for another assignment, then for the exact pending operation.
+   The first permits zero reads. For the match, persist and verify consumption,
+   read once, and settle only a complete current return. Replay and subsequent
+   closeout add zero reads. Repeat with a verified no-PR assignment bound to
+   explicit absence. Unknown PR identity holds without a read.
+
 ## Repository obligations at milestone closeout
 
 Use a synthetic repository that links its workflow from its agent instructions.

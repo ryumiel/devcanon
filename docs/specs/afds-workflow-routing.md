@@ -758,7 +758,8 @@ regardless of tool names or interval. This includes repeated `read_thread`,
 `wait_threads`, and equivalents. Report gaps in delivery and yield.
 
 Bounded owner reads may confirm initial binding before release, validate a
-received report, answer an explicit user status request, or reconcile the
+received report, answer an explicit user status request, check a missing
+terminal handoff as specified below, or reconcile the
 supported result of a concrete uncertain creation/delivery/interrupted operation.
 Each names the fact/operation and ends at its confirmation/validation/result or
 specific unresolved gap after supported recovery. Initial binding stops at the
@@ -766,13 +767,34 @@ confirmed owner/waiting state; release awaits delivered handoff without a loop.
 A status read ends with the requested answer. Received-evidence reads hold stale
 or missing facts before routing; recovery cannot become ordinary-progress watch.
 A compacted resume with no delivered report, explicit user status
-request, initial binding need or named uncertain operation yields without owner
+request, initial binding need, eligible handoff check or named uncertain operation yields without owner
 progress/gate discovery. Refresh relevant provider facts for a concrete routing
 action; missing required freshness holds that action for its proper delivered
 report or bounded validation. Initial binding and terminal archival checks
 remain required; terminal owner evidence comes from received terminal-report
-validation or concrete uncertain-cleanup recovery, never blanket resume reads
+validation, the handoff check below or concrete uncertain-cleanup recovery, never blanket resume reads
 or stale approval reuse.
+
+The owner sends one final report through the bound route, including remaining
+obligations and per-resource custody. Reconcile uncertain delivery before
+retry. Combine partial or early reports by operation with verified provider
+facts in either order. Evaluate actual prerequisites on merge. Keep unresolved
+returns under `owner_result` with the missing facts and evidence references.
+
+Require confirmed non-push mode in the ledger even at closeout.
+Only independent terminal or handoff evidence for
+that operation or its first examination at batch closeout permits a missing
+return check. The coordinator records consumption before one scoped owner
+read per operation, owner, PR and head. Bind verified absence explicitly for
+an inapplicable PR or head. Unknown bindings hold. Preserve this record across resume
+and replay. No merge, idle state, timer or unrelated event qualifies alone.
+Require current termination and settled effects with no superseding duties
+for delivered and recovered reports alike. Hold incomplete or ambiguous
+results. Release settled capacity once and reconsider ready work immediately.
+Require explicit resource handoff before disposal. Surface a broken reporting
+path or verified merge leaving ready work blocked solely by unconfirmed
+returns without a known wake once per incident, naming the gap, impact and
+recovery owner. Neither status requests nor alerts confer mutation authority.
 
 Before unattended owner release, a supported reporting path binds verified
 sender/recipient identities, scoped hosts, covered effects and accessible
@@ -930,6 +952,9 @@ current batch context. Replace superseded values; remove resolved waits and
 completed queue entries. Derive every batch or monitor summary from these
 current items. Unknown facts and unresolved obligations remain explicit.
 
+Duplicate suppression includes the consumed handoff check on the existing
+operation record, even after an interrupted or inconclusive read. Carry it
+through compaction and transfer until the route retirement condition below.
 Only the following bounded operational markers survive value replacement:
 
 | Operational purpose                        | Retain while needed                                                                                                                                                                                 | Replacement or removal condition                                                                                                                                                                                                                                                                                                                                                  |
