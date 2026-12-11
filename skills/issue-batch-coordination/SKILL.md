@@ -490,6 +490,14 @@ cleanup hold protects its affected resource, not unrelated eligible work.
    no-action notices and duplicate commentary/final reports for the same
    event, including a terminal outcome already reported with delivery or
    status; retain exact notices required by an owning phase or other consumer.
+   Compare the audience, bound target including applicable head, verified
+   outcome and remaining obligations against existing notice decisions.
+   Owner report first or lifecycle notice first, report the same meaningful
+   milestone once across both sources and resume. Resolve uncertain delivery
+   before retry. Always reconcile current provider facts, even for late queued
+   notices. Reassess a new head, finding, reopened PR or changed duty. Surface
+   a distinct actionable cleanup failure and answer a status request even
+   when delivery was already reported. Suppress only redundant presentation.
    Missing authority or required evidence holds the affected action and
    surfaces the concrete missing decision or evidence when user action is
    needed. Creation or a sent binding is not readiness: consume the owner's

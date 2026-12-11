@@ -1362,7 +1362,11 @@ On direct bounded invocation, present the
 current requested result from this summary, including a read-only status
 answer, actionable decisions or blockers with complete known gate facts, and
 verified terminal batch completion without delivery. Apply the coordinator's
-same concise notice and duplicate-event rules without invoking it back or
+same concise notice rules. After live reconciliation, count a matching
+owner report and lifecycle notice once for the same audience, bound target,
+outcome and remaining duties, in either order. Keep changed obligations,
+required notices and explicit status answers distinct. This does not change
+owner delivery, queued turns or route keys. Present without invoking coordination back or
 turning presentation into effect authority. A missing route,
 gate, or recovery fact follows its existing wait or manual-action path; quiet
 reporting cannot establish readiness. Keep reports summary-only. Do not paste
