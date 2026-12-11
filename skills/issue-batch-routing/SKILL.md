@@ -224,6 +224,12 @@ the target accepts the cleanup obligation, required evidence stays usable outsid
 it, and no work/follow-up remains assigned to the terminal owner. Do not wake the
 owner solely to remove its checkout or clear the transferred obligation.
 
+Before any archive that could remove resources, verify each consumer has
+released the original or accepted a usable replacement. A summary cannot
+replace a binary in use. Protect the sole required evidence until preservation
+is verified. If removal behavior is uncertain, protect the affected resources
+before invoking the host.
+
 Reuse an adequate final owner release and accessible durable outcome evidence;
 do not require another custody acknowledgement or redundant raw copies after
 consumers have ended. Missing historical review records do not retain completed
@@ -1074,6 +1080,26 @@ handoff remains required to establish existing routing facts. Explicit status
 requests receive current evidence. An active owner continues authorized work
 without a per-step report or acknowledgement wait.
 
+Before final handoff the producing owner checks the PR, review, CI and issue.
+If these establish the outcome and material limitations, add zero comments.
+Keep pre-merge requirements at their gate and verify later results when
+available. For a missing material result, use existing publication authority,
+audience checks and duplicate guards. Post one or two sanitized sentences on
+one PR or issue. The assigned combined verification owner instead summarizes
+missing integration scope and outcome once on the umbrella issue. Reconcile
+uncertain sends against existing comments before retry or resume.
+
+Use only stable references readable by the same audience. Keep local paths,
+scratch references, raw logs and internal diagnostics private. Do not routinely
+copy commands or revisions into comments. If posting is unavailable or evidence
+is inaccessible, verify an authorized durable alternative. Retain only necessary
+originals for the required lifetime. Without a usable copy, protect the sole
+evidence and report the gap and impact instead of claiming completion.
+
+When creating external scratch, record its dedicated or shared use, purpose,
+consumers, cleanup owner and release condition in existing work records.
+Identify remaining use and disposable targets in the same handoff.
+
 For every completion, including covered same-owner delivery, send one final
 report through the bound reporting path. A local final answer alone does
 not deliver it. Reference the assignment, PR, verified head and merge outcome
@@ -1300,6 +1326,9 @@ Do not archive an owner thread until all of these are true:
 - no pending user or agent work remains;
 - no unresolved follow-up remains assigned to that owner; any separately accepted controller cleanup obligation stays recorded;
 - the parent batch-routing thread records the terminal state.
+
+Apply the [pre-archive resource checks](#post-delivery-lifecycle-reconciliation)
+before issuing archival, even for a terminal owner.
 
 Compare the complete archival key before routing. Record the confirmed or sent
 route in `last_routed_archival_key` and reconcile any uncertain result before
