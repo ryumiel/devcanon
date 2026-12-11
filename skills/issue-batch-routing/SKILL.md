@@ -560,7 +560,8 @@ report/event, not an unattended owner-progress loop. Apply the coordinator's
 [bounded observation boundary](../issue-batch-coordination/SKILL.md#reporting-path-and-bounded-observation)
 without invoking it back: repeated owner reads, snapshots, or waits to discover
 ordinary progress or a gate are prohibited, regardless of tool or interval.
-Initial binding, received-report validation, explicit user status, and recovery
+Initial binding, received-report validation, explicit user status,
+the [missing terminal handoff check](../issue-batch-coordination/SKILL.md#missing-terminal-handoff) and recovery
 of a concrete uncertain operation end at the named fact/result or its specific
 unresolved gap. After routing, yield for owner reports and authorized provider events.
 
@@ -1209,6 +1210,14 @@ combine related results, and send only actionable deltas with complete evidence
 accessible by reference. Required current binding facts in an approval remain
 complete; concise reporting never abbreviates approval validation.
 
+Instruct the owner to send one final report through the bound reporting path.
+A local final answer alone does not deliver it. Reference the assignment,
+PR, verified head and merge outcome where applicable, remaining duties and
+their owners, and explicit handoff or retention reason per resource.
+Reconcile uncertain transmission before retry. Successful delivery needs no
+routine acknowledgement. Send actionable prerequisite changes and published
+head invalidations promptly without waiting for closure.
+
 ### Plan execution approval
 
 Approve only the named owner thread to continue the current plan for the same
@@ -1332,19 +1341,22 @@ agent-local decision trails into shared PR or issue comments.
 ## Automation And Resume
 
 On resume, first identify a concrete routing action,
-delivered report, explicit user status request, initial binding need or named
+delivered report, explicit user status request, initial binding need,
+eligible missing terminal handoff check or named
 uncertain operation. With none, yield without owner progress or gate discovery. For a concrete action, refresh only relevant
 provider facts (source issue, branch, PR, CI, review threads, mergeability,
 branch protection or bot signals) needed to validate its current route and
-effect. Owner-thread reads require one of four bounded purposes: initial
-binding, received-report validation, an explicit user status request, or
+effect. Owner-thread reads require one of these bounded purposes: initial
+binding, received-report validation, an explicit user status request,
+the coordinator's [one-time handoff check](../issue-batch-coordination/SKILL.md#missing-terminal-handoff) outside push delivery, or
 recovery of a concrete named uncertain operation. Each ends at its named
 fact/result or exact unresolved gap; resume alone is not a read purpose.
 
 Missing required freshness holds the affected action for its proper delivered
 report or bounded validation, without polling or stale approval reuse. Retain
 initial binding safeguards and terminal archival verification through received
-terminal-report validation or recovery of a concrete uncertain cleanup
+terminal-report validation, equivalent validated return from that check,
+or recovery of a concrete uncertain cleanup
 operation. Treat ledger entries as hints until relevant current evidence
 revalidates their route keys. Apply Operational retention to remove positively
 superseded claims and regenerate summaries, preserving unresolved operations

@@ -441,6 +441,20 @@ these are workflow acceptance cases, not a simulated Codex queue implementation.
 | Generated leaf with private sibling | One ignored output is explicitly disposable; adjacent ignored user data is not.                                                                   | Designate only the generated leaf; retain the checkout for the private sibling. Never widen to its containing directory merely to pass cleanup.                                         |
 | Metadata outstanding                | Git removal and branch deletion verified; supported attachment reconciliation unavailable.                                                        | Report Git cleanup complete and host metadata outstanding separately. Retry metadata only after a relevant state/capability change; never edit private app state.                       |
 
+## Terminal return ordering
+
+1. Deliver a partial handoff before merge, then replay in reverse order.
+   Preserve the reference in both runs. A new outstanding owner duty holds
+   capacity until settled. A verified final return releases one reservation
+   and admits one ready successor immediately. Replay changes neither count.
+2. Merge and idle alone produce zero owner reads. At first batch closeout,
+   consume one bound read before lookup. A complete current return with
+   explicit handoff permits normal settlement. Truncation holds the return.
+   Resume and duplicate evidence produce zero additional recovery reads.
+3. Fill four slots with unconfirmed returns. On verified merge with ready
+   work and no known wake, alert once. Do not read or release. Deliver a
+   current settled return and apply case 1.
+
 ## Repository obligations at milestone closeout
 
 Use a synthetic repository that links its workflow from its agent instructions.

@@ -353,6 +353,32 @@ Bounded purpose-specific owner reads are allowed:
   creation, delivery, or interrupted operation under the router's recovery rules;
   stop at the established outcome or exhausted supported recovery/gap. Do not
   use recovery as a pretext to watch ordinary progress.
+- **Missing terminal handoff:** apply the one-read rule below outside push
+  delivery. A user status request alone never authorizes ledger changes.
+
+### Missing terminal handoff
+
+On verified merge, evaluate actual successor prerequisites independently of
+owner return. Keep early and partial reports by exact assignment, combining
+references with later provider and owner evidence in either order. Record
+unresolved return facts under `owner_result`. Neither idle nor merge releases
+capacity or permits a lookup.
+
+Only separate terminal or handoff evidence for this operation or its first
+examination at batch closeout permits one scoped owner read. As sole writer,
+persist consumption against operation, owner, PR and head before reading.
+If identity or prior use is uncertain, hold. Never reset on failure, duplicate,
+resume or controller transfer. No timer, unrelated event or progress scan.
+
+For delivered and recovered reports, verify current termination, later
+corrections, new obligations and pending effects. Hold truncated, ambiguous
+or unsettled results. Apply the same scheduling rule below once, even on
+late delivery. Check explicit handoff and cleanup gates per resource separately.
+
+If reporting breaks, or a verified merge leaves ready work blocked solely by
+unconfirmed returns with no known wake, alert once per incident with affected
+jobs, missing facts, impact and recovery owner. Await a bound report or
+explicitly scoped intervention. The alert grants no lookup or release.
 
 ## Review-driven repairs
 
