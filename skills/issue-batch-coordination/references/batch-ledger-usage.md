@@ -127,6 +127,7 @@ skill root with the saved ledger, full relay configuration and a JSON snapshot
 from the configured GitHub repository. Use the registered issue, intended
 event (`ci`, `review`, `opened` or `closed`) and verified PR fields.
 Include the target repository name and numeric ID separately from the head repository.
+Use UTF-8 without a byte order mark for the ledger and configuration, as required by the relay.
 
 ```json
 {

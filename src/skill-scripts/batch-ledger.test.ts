@@ -229,6 +229,13 @@ it("checks the saved routing snapshot without correcting or delivering it", () =
     ).status,
   ).toBe("ineligible");
   expect(check("closed", { state: "MERGED" }).status).toBe("eligible");
+  for (const file of [ledger, config]) {
+    const original = readFileSync(file, "utf8");
+    writeFileSync(file, `\uFEFF${original}`);
+    expect(() => check("review")).toThrow(/UTF-8 BOM/);
+    expect(run("inspect", ledger).items).toHaveLength(2);
+    writeFileSync(file, original);
+  }
 });
 
 it("distinguishes uncovered workflows and an unknown required set at registration", () => {

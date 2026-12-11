@@ -22,17 +22,24 @@ function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function read(file) {
+function read(file, { relayInput = false } = {}) {
   const bytes = readFileSync(file);
+  const json = bytes.toString("utf8");
+  // Relay startup and ingress parse the saved JSON without stripping a BOM.
+  if (relayInput)
+    check(
+      !json.startsWith("\uFEFF"),
+      "Relay JSON must not contain a UTF-8 BOM",
+    );
   return {
     digest: createHash("sha256").update(bytes).digest("hex"),
-    value: JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/, "")),
+    value: JSON.parse(json.replace(/^\uFEFF/, "")),
   };
 }
 
-function ledger(file) {
+function ledger(file, options) {
   check(lstatSync(file).isFile(), "Expected a regular ledger file");
-  const snapshot = read(file);
+  const snapshot = read(file, options);
   check(Array.isArray(snapshot.value?.items), "Expected ledger items");
   return snapshot;
 }
@@ -270,9 +277,10 @@ if (
       input &&
       factsFile
     ) {
-      const config = read(input).value;
+      const options = { relayInput: action === "binding" };
+      const config = read(input, options).value;
       const facts = read(factsFile).value;
-      const { value, digest } = ledger(file);
+      const { value, digest } = ledger(file, options);
       check(
         value.monitor?.mode === "github_push" &&
           value.controller?.host === "local" &&
