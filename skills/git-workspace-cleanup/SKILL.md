@@ -21,6 +21,13 @@ Selected PR cleanup remains with `pr-merge`; completed-owner local cleanup uses
 this helper's explicit-target mode. Completed host-managed worktrees may use guarded Git removal under the shared
 mechanism-selection contract; attachment reconciliation is a separate obligation.
 
+## Read-only discovery
+
+For missing registrations use [approved-root discovery](references/git-workspace-cleanup-usage.md#approved-root-discovery)
+on the explicitly selected checkout parent only. Every result is observational.
+Keep active consumers, unknown ownership, unrelated repositories and nested
+work protected. Never infer authority from a missing registration or size.
+
 ## Selected local cleanup
 
 Read the usage reference's **Selected local cleanup** contract. Preserve required

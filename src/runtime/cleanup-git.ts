@@ -143,6 +143,7 @@ export async function collectWorktrees(
   cwd: string,
   includeUnavailable = false,
   snapshot: boolean | string = false,
+  registrationsOnly = false,
 ): Promise<WorktreeRecord[]> {
   const result = await git(["worktree", "list", "--porcelain", "-z"], cwd);
   const records: WorktreeRecord[] = [];
@@ -152,7 +153,7 @@ export async function collectWorktrees(
     if (current === null) {
       return;
     }
-    if (current.prunable) {
+    if (current.prunable || registrationsOnly) {
       records.push(current);
     } else {
       const real = await canonicalPath(current.path);

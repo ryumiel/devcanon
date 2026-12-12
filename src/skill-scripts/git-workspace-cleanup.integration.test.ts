@@ -5,6 +5,7 @@ import {
   copyFile,
   mkdir,
   readFile,
+  realpath,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -128,6 +129,24 @@ describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
   afterEach(async () => {
     await Promise.all(tempDirs.map((dir) => cleanupTempDir(dir)));
     tempDirs.length = 0;
+  });
+
+  it("passes approved discovery through the adapter without a remote", async () => {
+    const root = await realpath(await createTempDir());
+    tempDirs.push(root);
+    const repo = path.join(root, "primary");
+    await runGit(["init", repo], root);
+    const output = path.join(root, "unmarked output");
+    await mkdir(output);
+    await writeFile(path.join(output, "out"), "abc");
+    const result = await runScript(
+      ["--repo", repo, "--discover-root", root, "--estimate-size", "--dry-run"],
+      root,
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("SCOPE=discovery");
+    expect(result.stdout).toContain('"estimatedBytes":"3"');
+    expect(await pathExists(path.join(output, "out"))).toBe(true);
   });
 
   it("forwards targeted cleanup arguments and the runtime error through the adapter", async () => {

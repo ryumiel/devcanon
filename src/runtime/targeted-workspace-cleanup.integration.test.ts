@@ -1,7 +1,16 @@
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cleanupTempDir, createTempDir } from "../__test-helpers__/fixtures.js";
 import {
   canonicalPath,
@@ -49,6 +58,235 @@ async function readPreviewState(repo: string, indexPath: string) {
       .stdout,
   };
 }
+
+describe("read-only checkout discovery", () => {
+  it("rejects a redirected Git worktree namespace", async () => {
+    await withRepository(async (raw, repo) => {
+      const root = await realpath(raw);
+      const outside = path.join(root, "outside");
+      await mkdir(outside);
+      await symlink(
+        outside,
+        path.join(repo, ".git", "worktrees"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const result = await runGitWorkspaceCleanupCommand([
+        "--repo",
+        repo,
+        "--discover-root",
+        root,
+      ]);
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout).not.toContain("ENTRY=");
+    });
+  });
+  it("keeps a missing registration separate from a differently cased sibling", async () => {
+    await withRepository(async (raw, repo) => {
+      const root = await realpath(raw);
+      const registered = path.join(root, "Topic");
+      await git(["worktree", "add", "--detach", registered], repo);
+      await rm(registered, { recursive: true });
+      const other = path.join(root, "topic");
+      await mkdir(other);
+      const result = await runGitWorkspaceCleanupCommand([
+        "--repo",
+        repo,
+        "--discover-root",
+        root,
+      ]);
+      const entries = result.stdout
+        .split("\n")
+        .filter((line) => line.startsWith("ENTRY="))
+        .map((line) => JSON.parse(line.slice(6)));
+      if ((await canonicalPath(registered)) === null) {
+        expect(entries).toContainEqual(
+          expect.objectContaining({
+            path: registered,
+            reason: "missing-registered",
+          }),
+        );
+        expect(entries).toContainEqual(
+          expect.objectContaining({ path: other, registered: false }),
+        );
+      } else
+        expect(
+          entries.filter(
+            (entry) => entry.path.toLowerCase() === other.toLowerCase(),
+          ),
+        ).toEqual([
+          expect.objectContaining({ reason: "registration-mismatch" }),
+        ]);
+    });
+  });
+  it.each([true, false])(
+    "stops size traversal on link swap with restoration %s",
+    async (restore) => {
+      await withRepository(async (raw, repo) => {
+        const root = await realpath(raw);
+        const parent = path.join(root, "approved");
+        const target = path.join(parent, "output");
+        const outside = path.join(root, "outside");
+        await mkdir(target, { recursive: true });
+        await mkdir(outside);
+        await writeFile(path.join(outside, "private"), "abc");
+        const open = fs.opendir;
+        let swapped = false;
+        const spy = vi
+          .spyOn(fs, "opendir")
+          .mockImplementation(async (input) => {
+            if (input === target && !swapped) {
+              swapped = true;
+              await fs.rename(target, path.join(root, "saved"));
+              await symlink(
+                outside,
+                target,
+                process.platform === "win32" ? "junction" : "dir",
+              );
+              if (restore) {
+                const redirected = await open(input);
+                await fs.unlink(target);
+                await fs.rename(path.join(root, "saved"), target);
+                return redirected;
+              }
+            }
+            return open(input);
+          });
+        try {
+          const result = await runGitWorkspaceCleanupCommand([
+            "--repo",
+            repo,
+            "--discover-root",
+            parent,
+            "--estimate-size",
+          ]);
+          expect(swapped).toBe(true);
+          expect(result.stdout).toContain('"estimatedBytes":null');
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    },
+  );
+  it("compares only an approved parent without altering Git state or following pointers", async () => {
+    await withRepository(async (raw, repo) => {
+      const root = await realpath(raw);
+      const linked = path.join(root, "linked");
+      const missing = path.join(root, "missing");
+      await git(["worktree", "add", "--detach", linked], repo);
+      await git(["worktree", "add", "--detach", missing], repo);
+      await rm(missing, { recursive: true });
+      const stale = path.join(root, "stale");
+      await git(["worktree", "add", "--detach", stale], repo);
+      await rm(path.join(repo, ".git", "worktrees", "stale"), {
+        recursive: true,
+      });
+      const leftover = path.join(root, "output");
+      await mkdir(leftover);
+      await writeFile(path.join(leftover, "artifact"), "abc");
+      await git(["init", path.join(root, "foreign")], repo);
+      await symlink(
+        leftover,
+        path.join(root, "redirect"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const nested = path.join(root, "nested");
+      await mkdir(nested);
+      await git(["init", path.join(nested, "private")], repo);
+      const before = await readPreviewState(
+        repo,
+        path.join(repo, ".git", "index"),
+      );
+      const args = ["--repo", repo, "--discover-root", root, "--dry-run"];
+      const run = await runGitWorkspaceCleanupCommand([
+        ...args,
+        "--estimate-size",
+      ]);
+      expect(run.exitCode, run.stderr).toBe(0);
+      const rows = run.stdout
+        .split("\n")
+        .filter((line) => line.startsWith("ENTRY="))
+        .map((line) => JSON.parse(line.slice(6)));
+      expect(
+        rows.map((row) => [
+          path.basename(row.path),
+          row.reason,
+          row.estimatedBytes,
+        ]),
+      ).toEqual([
+        ["foreign", "other-repository", null],
+        ["linked", "registered", null],
+        ["missing", "missing-registered", null],
+        ["nested", "residual-candidate", null],
+        ["output", "residual-candidate", "3"],
+        ["primary", "primary", null],
+        ["redirect", "linked-path", null],
+        ["stale", "stale-pointer", null],
+      ]);
+      expect(rows.every((row) => row.disposition === "retain")).toBe(true);
+      const marker = path.join(linked, ".git");
+      const original = await readFile(marker);
+      await rm(marker);
+      await writeFile(marker, "gitdir: ../primary/.git/worktrees/other\n");
+      expect((await runGitWorkspaceCleanupCommand(args)).stdout).toContain(
+        '"reason":"registration-mismatch"',
+      );
+      await writeFile(
+        marker,
+        original.toString().replace(/linked(?=\r?\n?$)/u, "LINKED"),
+      );
+      expect((await runGitWorkspaceCleanupCommand(args)).stdout).toContain(
+        '"reason":"registration-mismatch"',
+      );
+      await writeFile(marker, original);
+      if (process.platform === "win32") {
+        const backlink = path.join(
+          repo,
+          ".git",
+          "worktrees",
+          "missing",
+          "gitdir",
+        );
+        const old = await readFile(backlink, "utf8");
+        await writeFile(
+          backlink,
+          old.replace(path.basename(root), path.basename(root).toUpperCase()),
+        );
+        expect((await runGitWorkspaceCleanupCommand(args)).stdout).toContain(
+          "missing-registered",
+        );
+        await writeFile(backlink, old);
+      }
+      expect(
+        await runGitWorkspaceCleanupCommand([...args, "--estimate-size"]),
+      ).toEqual(run);
+      for (const bad of [
+        ["--execute"],
+        ["--force-branches"],
+        ["--branch-only"],
+        ["--discover-root", root],
+      ])
+        expect(
+          (await runGitWorkspaceCleanupCommand([...args, ...bad])).exitCode,
+        ).toBe(2);
+      expect(
+        (
+          await runGitWorkspaceCleanupCommand([
+            "--repo",
+            repo,
+            "--discover-root",
+            path.join(root, "redirect"),
+          ])
+        ).exitCode,
+      ).toBe(2);
+      expect(
+        await readPreviewState(repo, path.join(repo, ".git", "index")),
+      ).toEqual(before);
+      expect(await readFile(path.join(leftover, "artifact"), "utf8")).toBe(
+        "abc",
+      );
+    });
+  });
+});
 
 describe("targeted local cleanup", () => {
   it("keeps an embedded repository while settling an independent released checkout once", async () => {

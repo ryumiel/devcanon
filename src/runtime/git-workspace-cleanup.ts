@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { discoverCheckouts } from "./checkout-inventory.js";
 import {
   CleanupUsageError,
   type WorktreeRecord,
@@ -33,7 +34,7 @@ import {
 
 type CleanupMode = "dry-run" | "execute";
 const usage =
-  "usage: git-workspace-cleanup.sh [--repo <path>] [--dry-run|--execute] [--retain-worktree <path>] [--retain-branch <name>] [--disposable-dir <relative-directory>] [--disposable-file <relative-file>] [--force-branches] [--force-dirty-worktrees] [--worktree <path> --branch <name> --expected-head <sha> | --detached --worktree <path> --expected-head <sha> | --branch-only --branch <name> --expected-head <sha>]";
+  "usage: git-workspace-cleanup.sh --repo <path> --discover-root <absolute-path> [--estimate-size] [--dry-run] | git-workspace-cleanup.sh [--repo <path>] [--dry-run|--execute] [--retain-worktree <path>] [--retain-branch <name>] [--disposable-dir <relative-directory>] [--disposable-file <relative-file>] [--force-branches] [--force-dirty-worktrees] [--worktree <path> --branch <name> --expected-head <sha> | --detached --worktree <path> --expected-head <sha> | --branch-only --branch <name> --expected-head <sha>]";
 class HelpRequested extends Error {}
 interface Args {
   mode: CleanupMode;
@@ -71,6 +72,8 @@ export async function runGitWorkspaceCleanupCommand(
   args: readonly string[],
 ): Promise<RuntimeCommandOutcome> {
   try {
+    if (args.includes("--discover-root") || args.includes("--estimate-size"))
+      return await discoverCheckouts(args);
     const parsed = parseArgs(args);
     if (parsed.target)
       return await runTargetedCleanup(
