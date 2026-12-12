@@ -479,18 +479,22 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
       base = { status: "retained", reason: "pending-removal" };
     if (base.status === "eligible") {
       try {
-        await withCleanupLock(primary, async () => {
-          if (await worktreeStatus(primary))
-            throw new Error("primary became dirty");
-          if (await showRefExists(primary, `refs/heads/${defaultBranch}`))
-            await git(["checkout", defaultBranch], primary);
-          else
-            await git(
-              ["checkout", "-b", defaultBranch, remoteDefault],
-              primary,
-            );
-          await git(["merge", "--ff-only", remoteDefault], primary);
-        });
+        await withCleanupLock(
+          primary,
+          async () => {
+            if (await worktreeStatus(primary))
+              throw new Error("primary became dirty");
+            if (await showRefExists(primary, `refs/heads/${defaultBranch}`))
+              await git(["checkout", defaultBranch], primary);
+            else
+              await git(
+                ["checkout", "-b", defaultBranch, remoteDefault],
+                primary,
+              );
+            await git(["merge", "--ff-only", remoteDefault], primary);
+          },
+          { preservePending: true },
+        );
         base = { status: "updated", reason: "default-checkout-fast-forwarded" };
       } catch (err) {
         base = { status: "failed", reason: message(err) };

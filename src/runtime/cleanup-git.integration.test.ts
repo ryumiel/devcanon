@@ -1223,3 +1223,47 @@ it(
     }
   }),
 );
+it(
+  "approved removal continuation protects pending inventory on another workspace run",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { resume, admin, id } = await interrupted(primary, linked);
+    await rm(admin, { recursive: true });
+    const action = vi.fn(async () => true);
+    await expect(
+      withCleanupLock(primary, action, { preservePending: true }),
+    ).rejects.toThrow(`--resume-removal ${id}`);
+    expect(action).not.toHaveBeenCalled();
+    expect((await resume()).stderr).toBe("");
+    expect(
+      await withCleanupLock(primary, action, { preservePending: true }),
+    ).toBe(true);
+  }),
+);
+it(
+  "approved removal continuation reports an inert manifest without a false retry",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { resume, anchor, file } = await interrupted(primary, linked);
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    vi.mocked(unlink).mockImplementation(async (name) => {
+      if (name === file) throw Error("manifest busy");
+      await actual.unlink(name);
+    });
+    try {
+      const failure = await resume();
+      expect(failure.stderr).toContain("inert manifest remains");
+      expect(failure.stderr).not.toContain("--resume-removal");
+      expect(await canonicalPath(anchor)).toBeNull();
+      expect(await canonicalPath(linked)).toBeNull();
+      expect(
+        await withCleanupLock(primary, async () => true, {
+          preservePending: true,
+        }),
+      ).toBe(true);
+    } finally {
+      vi.mocked(unlink).mockReset();
+    }
+  }),
+);

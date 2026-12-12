@@ -10,6 +10,7 @@ import { TextDecoder, promisify } from "node:util";
 import { planJunctions, prepareJunctions } from "./checkout-junctions.js";
 import { type RemovalSource, captureRemoval } from "./removal-continuation.js";
 import {
+  protectPendingRemoval,
   readOwner,
   retireRemoval,
   saveOwner,
@@ -855,61 +856,69 @@ export async function removeLinkedWorktree(
 ): Promise<void> {
   const registration =
     expected?.registration ?? (await checkoutRegistration(target));
-  return withCleanupLock(primary, async () => {
-    const records = await collectWorktrees(primary, true, true);
-    const canonicalTarget = await requireCanonicalDirectory(
-      target,
-      "cleanup target",
-    );
-    const record = records.find((entry) => entry.realPath === canonicalTarget);
-    if (
-      !record ||
-      record === records[0] ||
-      record.locked ||
-      record.prunable ||
-      !record.physicalIdentity
-    ) {
-      throw new Error(`protected or unregistered worktree: ${target}`);
-    }
-    if (
-      expected &&
-      (record.branch !== expected.branch ||
-        (await revParse(canonicalTarget, "HEAD")) !== expected.head)
-    ) {
-      throw new Error("worktree identity changed before removal");
-    }
-    const nested = await inspectNestedRepositories(
-      canonicalTarget,
-      disposableDirectories,
-    );
-    const blocker = nestedRepositoryBlocker(nested);
-    if (blocker) throw new Error(blocker);
-    const ignoredBlocker = await ignoredContentBlocker(
-      canonicalTarget,
-      disposableDirectories,
-      disposableFiles,
-    );
-    if (ignoredBlocker) throw new Error(ignoredBlocker);
-    // Force is needed by Git for initialized submodules even when all nested work is clean.
-    // It must not bypass the ordinary dirty-worktree authorization.
-    if ((await worktreeStatus(canonicalTarget)) && !allowDirty) {
-      throw new Error(`linked worktree became dirty before removal: ${target}`);
-    }
-    if ((await checkoutRegistration(canonicalTarget)) !== registration)
-      throw Error("worktree registration changed before removal");
-    await removeVerifiedCheckout(
-      primary,
-      record,
-      records,
-      allowDirty || nested.length > 0,
-      validateDisposableDirectories(disposableDirectories),
-      source,
-      disposableFiles,
-      allowDirty,
-      review?.binding,
-      review?.finalize,
-    );
-  });
+  return withCleanupLock(
+    primary,
+    async () => {
+      const records = await collectWorktrees(primary, true, true);
+      const canonicalTarget = await requireCanonicalDirectory(
+        target,
+        "cleanup target",
+      );
+      const record = records.find(
+        (entry) => entry.realPath === canonicalTarget,
+      );
+      if (
+        !record ||
+        record === records[0] ||
+        record.locked ||
+        record.prunable ||
+        !record.physicalIdentity
+      ) {
+        throw new Error(`protected or unregistered worktree: ${target}`);
+      }
+      if (
+        expected &&
+        (record.branch !== expected.branch ||
+          (await revParse(canonicalTarget, "HEAD")) !== expected.head)
+      ) {
+        throw new Error("worktree identity changed before removal");
+      }
+      const nested = await inspectNestedRepositories(
+        canonicalTarget,
+        disposableDirectories,
+      );
+      const blocker = nestedRepositoryBlocker(nested);
+      if (blocker) throw new Error(blocker);
+      const ignoredBlocker = await ignoredContentBlocker(
+        canonicalTarget,
+        disposableDirectories,
+        disposableFiles,
+      );
+      if (ignoredBlocker) throw new Error(ignoredBlocker);
+      // Force is needed by Git for initialized submodules even when all nested work is clean.
+      // It must not bypass the ordinary dirty-worktree authorization.
+      if ((await worktreeStatus(canonicalTarget)) && !allowDirty) {
+        throw new Error(
+          `linked worktree became dirty before removal: ${target}`,
+        );
+      }
+      if ((await checkoutRegistration(canonicalTarget)) !== registration)
+        throw Error("worktree registration changed before removal");
+      await removeVerifiedCheckout(
+        primary,
+        record,
+        records,
+        allowDirty || nested.length > 0,
+        validateDisposableDirectories(disposableDirectories),
+        source,
+        disposableFiles,
+        allowDirty,
+        review?.binding,
+        review?.finalize,
+      );
+    },
+    { preservePending: source === "workspace" || source === "pr-merge" },
+  );
 }
 
 /** Caller holds the common cleanup lock and has verified authority and content. */
@@ -1095,7 +1104,7 @@ export async function protectBranchAliases(repo: string, branch: string) {
 export async function withCleanupLock<T>(
   repo: string,
   run: () => Promise<T>,
-  options: { waitMs?: number; branch?: string } = {},
+  options: { waitMs?: number; branch?: string; preservePending?: boolean } = {},
 ): Promise<T> {
   return withRetirement(async () => {
     const lock = path.join(
@@ -1119,6 +1128,8 @@ export async function withCleanupLock<T>(
     }
     const result = await Promise.resolve()
       .then(async () => {
+        if (options.preservePending)
+          await protectPendingRemoval(path.dirname(lock));
         if (options.branch) {
           const hold = await branchHold(repo, options.branch);
           await protectBranchAliases(repo, options.branch);

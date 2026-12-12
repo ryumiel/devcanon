@@ -629,23 +629,27 @@ async function cleanup(
     !(headWorktreeReal === primaryWorktreeReal && primaryWorktreeDirty)
   ) {
     try {
-      await withCleanupLock(primaryWorktreeReal, async () => {
-        if (
-          headWorktreeReal === primaryWorktreeReal &&
-          (await worktreeStatus(primaryWorktreeReal)).length > 0
-        )
-          throw Error("primary worktree became dirty");
-        const checkout = await git(
-          ["checkout", env.prBaseBranch],
-          primaryWorktreeReal,
-          [0, 1],
-        );
-        const pull =
-          checkout.exitCode === 0
-            ? await git(["pull", "--ff-only"], primaryWorktreeReal, [0, 1])
-            : { exitCode: 1 };
-        baseUpdateFailed = checkout.exitCode !== 0 || pull.exitCode !== 0;
-      });
+      await withCleanupLock(
+        primaryWorktreeReal,
+        async () => {
+          if (
+            headWorktreeReal === primaryWorktreeReal &&
+            (await worktreeStatus(primaryWorktreeReal)).length > 0
+          )
+            throw Error("primary worktree became dirty");
+          const checkout = await git(
+            ["checkout", env.prBaseBranch],
+            primaryWorktreeReal,
+            [0, 1],
+          );
+          const pull =
+            checkout.exitCode === 0
+              ? await git(["pull", "--ff-only"], primaryWorktreeReal, [0, 1])
+              : { exitCode: 1 };
+          baseUpdateFailed = checkout.exitCode !== 0 || pull.exitCode !== 0;
+        },
+        { preservePending: true },
+      );
     } catch (error) {
       baseUpdateFailed = true;
       stderr += `${error}\n`;
@@ -770,7 +774,7 @@ async function cleanup(
     worktreeRemoveFailed,
     worktreeBlocker,
     baseUpdateFailed,
-    baseDeferred: worktreeRemoveFailed && stderr.includes("--resume-removal"),
+    baseDeferred: stderr.includes("--resume-removal"),
     localDeleteFailed,
     remoteDeleteFailed,
   });

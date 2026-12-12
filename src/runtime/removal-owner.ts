@@ -5,6 +5,7 @@ import {
   mkdir,
   open,
   readFile,
+  readdir,
   realpath,
   rename,
   rmdir,
@@ -85,6 +86,7 @@ const pending = new AsyncLocalStorage<{ proof?: Receipt }>();
 // Keep the trusted binding available until even the common lock is gone.
 export async function withRetirement<T>(run: () => Promise<T>): Promise<T> {
   const state: { proof?: Receipt } = {};
+  let retired = false;
   try {
     const result = await pending.run(state, run);
     if (state.proof) {
@@ -93,10 +95,15 @@ export async function withRetirement<T>(run: () => Promise<T>): Promise<T> {
       if (!owner.verified || owner.pid !== process.pid)
         throw Error("retirement ownership changed");
       await unlink(proof.anchor);
+      retired = true;
       await unlink(proof.file);
     }
     return result;
   } catch (err) {
+    if (retired && state.proof)
+      throw Error(
+        `removal verified complete, inert manifest remains at ${state.proof.file}: ${String(err)}`,
+      );
     if (state.proof)
       throw Error(
         `${String(err)}; verify release and check --resume-removal ${state.proof.id}`,
@@ -114,4 +121,36 @@ export async function retireRemoval(proof: Receipt, hold: string) {
   if (!state) throw Error("missing lock scope");
   state.proof = proof;
   retiring.add(proof.id);
+}
+// Ordinary workspace and merge cleanup must not change the sibling inventory
+// or primary HEAD needed by an earlier, still authenticated operation.
+export async function protectPendingRemoval(common: string) {
+  for (const name of await readdir(common)) {
+    const id = /^devcanon-removal-([a-f0-9]{64})\.json$/u.exec(name)?.[1];
+    if (!id) continue;
+    const file = path.join(common, name);
+    try {
+      const stat = await lstat(file);
+      if (!stat.isFile() || stat.nlink !== 1)
+        throw Error("unsafe pending operation");
+      const bytes = await readFile(file, "utf8");
+      if (createHash("sha256").update(bytes).digest("hex") !== id)
+        throw Error("changed pending operation");
+      const proof = JSON.parse(bytes);
+      if (
+        proof.common !== common ||
+        typeof proof.target !== "string" ||
+        !path.isAbsolute(proof.target)
+      )
+        throw Error("invalid pending operation");
+      const anchor = await anchorPath(common, proof.target);
+      const owner = await readOwner(anchor, id);
+      if (owner.id === id)
+        throw Error(
+          `pending checkout ${proof.target}, check --resume-removal ${id} before changing siblings or base`,
+        );
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+  }
 }
