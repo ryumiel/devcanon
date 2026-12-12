@@ -324,6 +324,7 @@ async function residualFixture(raw: string, repo: string) {
     "--former-checkout",
     former,
     "--confirm-released",
+    ...(process.platform === "linux" ? ["--confirm-no-hidden-xattrs"] : []),
     "--disposable-file",
     "a.log",
     "--disposable-file",
@@ -535,6 +536,22 @@ describe("exact residual disposal", () => {
         path.join(repo, ".git", "index"),
       );
       expect((await run("--execute")).exitCode).toBe(2);
+      if (process.platform === "linux") {
+        const unassessed = args.filter(
+          (arg) => arg !== "--confirm-no-hidden-xattrs",
+        );
+        for (const extra of [
+          ["--dry-run"],
+          ["--execute", "--approve-residual", "0".repeat(128)],
+        ]) {
+          const result = await runGitWorkspaceCleanupCommand([
+            ...unassessed,
+            ...extra,
+          ]);
+          expect(result.exitCode).toBe(2);
+          expect(result.stderr).toContain("--confirm-no-hidden-xattrs");
+        }
+      }
       expect(
         (
           await runGitWorkspaceCleanupCommand(

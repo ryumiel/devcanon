@@ -39,6 +39,12 @@ shared caches and all uncertain resources. If any condition is unknown, stop.
 The cooperative lock cannot exclude other writers.
 
 Preview with `--repo <checkout> --residual-root <canonical-parent> --residual-target <canonical-child> --former-checkout <identity> --confirm-released --dry-run`.
+On Linux also supply `--confirm-no-hidden-xattrs` on preview and execution
+only when independent storage policy or provenance excludes hidden attributes
+on every selected file and directory. Ordinary enumeration can omit
+`trusted.*`. If visibility or provenance is uncertain, retain the target.
+Do not elevate privileges for cleanup.
+
 Repeat `--disposable-file <relative-leaf>` for every generated file using
 forward slashes. Only their parent directories and the exact target may also
 be removed. An empty target needs no file arguments. To recover an empty

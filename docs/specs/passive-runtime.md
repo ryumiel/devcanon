@@ -723,7 +723,10 @@ Exact empty directories may be named for partial recovery. Reject mount
 redirects and unassessed named streams. On Windows require PowerShell 7.2+
 stream inspection for files and directories. Linux requires `/usr/bin/python3`
 for isolated extended attribute inspection and macOS requires `/usr/bin/xattr`.
-Retain entries with unassessed extended attributes. An absent-target execution
+Retain entries with unassessed extended attributes. Linux enumeration can omit
+privileged namespaces. Require the owner's independent confirmation of no
+hidden attributes via `--confirm-no-hidden-xattrs` for preview and execution.
+An absent-target execution
 can report completion only for the original repository, parent, target,
 former identity and approved selection. Preserve the effect report when
 lock release fails.

@@ -43,6 +43,7 @@ function parse(args: readonly string[]): Selection {
   const empty: string[] = [];
   let execute = false;
   let released = false;
+  let hiddenAttributesExcluded = false;
   let preview = false;
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
@@ -52,6 +53,14 @@ function parse(args: readonly string[]): Selection {
     }
     if (key === "--dry-run" && !preview) {
       preview = true;
+      continue;
+    }
+    if (
+      key === "--confirm-no-hidden-xattrs" &&
+      process.platform === "linux" &&
+      !hiddenAttributesExcluded
+    ) {
+      hiddenAttributesExcluded = true;
       continue;
     }
     if (key === "--confirm-released" && !released) {
@@ -84,6 +93,10 @@ function parse(args: readonly string[]): Selection {
       );
     values.set(key, value);
   }
+  if (process.platform === "linux" && !hiddenAttributesExcluded)
+    throw new CleanupUsageError(
+      "Linux requires independently verified --confirm-no-hidden-xattrs",
+    );
   const repo = values.get("--repo");
   const root = values.get("--residual-root");
   const target = values.get("--residual-target");

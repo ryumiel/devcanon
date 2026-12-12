@@ -163,6 +163,7 @@ describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
       "--former-checkout",
       identity,
       "--confirm-released",
+      ...(process.platform === "linux" ? ["--confirm-no-hidden-xattrs"] : []),
       "--disposable-file",
       "generated file",
     ];
