@@ -99,6 +99,21 @@ Avoid filler such as "in order to", "due to the fact that", "at this point in
 time", and "it is important to note". Keep hedges only when the uncertainty is
 real.
 
+### Read the paragraph in context
+
+Choose words that go together in this genre. In a project update, "We
+reviewed the plan" reads more naturally than "We made a review of the plan."
+Keep "requested a review" when someone asked for one. "Reviewed" would imply
+the work was done.
+
+Start with what the reader already knows. After "The client writes errors to
+a log," prefer "The log is in the project folder" to "The project folder
+contains the log." If the paragraph already describes the project folder,
+the second version may fit better.
+
+Keep "Your changes couldn't be saved" when the cause is unknown. Naming the
+server as the cause would add a diagnosis.
+
 ## Executive And Stakeholder Prose
 
 Executive-ready does not mean more certain than the evidence allows. For

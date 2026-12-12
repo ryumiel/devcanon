@@ -111,21 +111,26 @@ Do not normalize owner-owned field values for style.
    route there first.
 
 2. Select language surface and references.
-   Determine whether the target is English, Korean, English/Korean bilingual,
-   another language surface, or findings. Read only the relevant bundled
-   reference files.
+   Choose the relevant references for the language and task. Use the brief,
+   writing samples, and surrounding text to identify the audience, purpose,
+   and register. When in doubt, keep the writer's voice.
 
 3. Mark protected spans and constraints.
    Preserve source claims, technical identifiers, terminology, register,
    structure, and owner-workflow contracts before changing wording.
 
 4. Draft, rewrite, adapt, or review locally.
-   Improve only the prose surface in scope. Remove, ground, or flag
-   unsupported significance claims. Do not replace a strong unsupported claim
-   with a softer unsupported claim.
+   Read the paragraph as a whole. What does the reader need to know first?
+   Where might they lose track of the actor or the connection between ideas?
+   Edit only where needed. Keep parallel phrasing that helps readers compare
+   options or follow steps.
+
+   Remove, ground, or flag unsupported significance claims. Softening an
+   unsupported claim still leaves it unsupported.
 
 5. Audit meaning.
-   Compare before and after for protected spans, facts, claim strength,
+   Read the result on its own for flow and tone. Then compare it with the
+   source for protected spans, facts, claim strength,
    causality, actor identity, scope, negation, sequence, evidence placement,
    and information added or lost.
 

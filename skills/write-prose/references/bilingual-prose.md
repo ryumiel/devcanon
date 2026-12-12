@@ -58,7 +58,7 @@ For Korean from English:
 
 For English from Korean:
 
-- make actors and actions explicit when Korean context relied on omission;
+- name an omitted actor only when the surrounding text identifies them;
 - avoid over-formal English caused by literal Korean administrative wording;
 - choose direct verbs instead of noun-heavy phrasing;
 - keep uncertainty and politeness markers only when they carry meaning.
@@ -69,6 +69,21 @@ For parallel bilingual sections:
 - align facts, sequence, scope, and terminology;
 - allow different sentence counts when natural prose needs it;
 - avoid making one language a compressed summary unless requested.
+
+## Read Each Version on Its Own
+
+Read the translation without looking at the source. Would a reader know what
+to do, who acts, and how certain the statement is? Then compare the two
+versions using the checks below.
+
+- "Some users may need to restart the app." → "일부 사용자는 앱을 다시
+  시작해야 할 수도 있습니다." Keep both the limited scope and the possibility.
+  "앱을 다시 시작하세요" would turn the notice into an instruction for everyone.
+- "검토가 끝나면 결과를 공유할 예정입니다." → "The plan is to share the
+  results once the review is complete." If the preceding sentence identifies
+  the team responsible, "The team plans to share the results once the review
+  is complete" also works. "We'll share the results" adds a speaker and can
+  turn a plan into a promise.
 
 ## Bilingual Review Checks
 
