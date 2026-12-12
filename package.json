@@ -16,6 +16,7 @@
     "dist/install",
     "dist/models",
     "dist/render",
+    "dist/runtime/bash.js",
     "dist/runtime-build/provider.js",
     "dist/utils",
     "dist/validate",

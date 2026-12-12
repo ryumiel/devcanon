@@ -338,6 +338,7 @@ describe("packaged passive runtime", () => {
       expect(packedPaths).toEqual(
         expect.arrayContaining([
           "dist/cli/index.js",
+          "dist/runtime/bash.js",
           "dist/runtime-build/provider.js",
           "skills/issue-batch-coordination/references/github-push-relay-usage.md",
           "skills/issue-batch-coordination/scripts/github-push-relay.mjs",

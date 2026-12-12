@@ -9,6 +9,7 @@ import { isWritable, pathExists } from "../../utils/fs.js";
 import { getLogger } from "../../utils/output.js";
 import { loadAndValidateAgents } from "../../validate/agents.js";
 import { loadAndValidateSkills } from "../../validate/skills.js";
+import { diagnoseInstalledRuntime } from "./runtime-diagnostics.js";
 import { diagnoseManagedWorktrees } from "./worktree-diagnostics.js";
 
 interface CheckResult {
@@ -131,8 +132,9 @@ export async function doctorAction(
     }
 
     // 8. Manifest
+    let manifest: Awaited<ReturnType<typeof loadManifest>> | undefined;
     try {
-      const manifest = await loadManifest(config.manifest.path);
+      manifest = await loadManifest(config.manifest.path);
       results.push({
         name: "manifest",
         status: "ok",
@@ -145,6 +147,9 @@ export async function doctorAction(
         message: "Manifest not accessible",
       });
     }
+
+    if (manifest)
+      results.push(...(await diagnoseInstalledRuntime(config, manifest)));
 
     // 9. Managed worktrees
     const managedWorktrees = await diagnoseManagedWorktrees(config.configDir);
