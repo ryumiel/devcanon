@@ -3061,7 +3061,7 @@ async function sessionCreateRollbackResult({
       const registered = await registeredWorktreeState(
         identity.primaryRoot,
         target,
-      ).catch(() => "unknown");
+      );
       if (directory === "present") observed.push("worktree");
       if (registered === "present") observed.push("registration");
       const result = sessionCreateManualCleanup(
@@ -3074,7 +3074,7 @@ async function sessionCreateRollbackResult({
       if (
         diagnostic ||
         directory.startsWith("unknown") ||
-        registered === "unknown"
+        registered === "unverifiable"
       )
         result.stderr = `${diagnostic} directory=${directory} registration=${registered}\n`;
       return result;

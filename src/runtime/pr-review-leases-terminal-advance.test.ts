@@ -134,6 +134,7 @@ async function setSessionCreateFixture(
   const tag = "3".repeat(40);
   const state = {
     partialRollback: false,
+    unavailable: false,
     registrations: new Set(retained ? [canonical] : []),
     head,
     afterCheckout: async () => {},
@@ -181,6 +182,7 @@ async function setSessionCreateFixture(
       if (request === `cat-file -t ${"b".repeat(40)}`)
         throw Object.assign(new Error("missing object"), { code: 128 });
       if (request === "worktree list --porcelain -z") {
+        if (state.unavailable) throw Error("registration unavailable");
         return [root, ...state.registrations]
           .map((directory) => `worktree ${directory}\0\0`)
           .join("");
@@ -1794,31 +1796,41 @@ describe("pr-review lease command validation", () => {
     );
   });
 
-  it("reports surviving checkout after a partially failed registration rollback", async () => {
-    const { state } = await setSessionCreateFixture();
-    state.partialRollback = true;
-    const fs =
-      await vi.importActual<typeof import("node:fs/promises")>(
-        "node:fs/promises",
-      );
-    const mock = vi.mocked(fsPromises.open);
-    mock.mockImplementation(async (...args) => {
-      if (String(args[0]).endsWith(".session-create.tmp"))
-        throw Error("lease staging failed");
-      return fs.open(...args);
-    });
-    try {
-      const result = await runPrReviewLeasesCommand(["session-create"]);
-      expect(result.stderr).toContain("simulated partial rollback");
-      expect(result.stderr).toContain("directory=present registration=absent");
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        outcome: "manual-cleanup",
-        observed_artifacts: ["reservation", "worktree"],
+  it.each([true, false])(
+    "reports surviving checkout on rollback with unavailable registration %s",
+    async (unavailable) => {
+      const { state } = await setSessionCreateFixture();
+      state.partialRollback = true;
+      const fs =
+        await vi.importActual<typeof import("node:fs/promises")>(
+          "node:fs/promises",
+        );
+      const mock = vi.mocked(fsPromises.open);
+      mock.mockImplementation(async (...args) => {
+        if (String(args[0]).endsWith(".session-create.tmp")) {
+          state.unavailable = unavailable;
+          throw Error("lease staging failed");
+        }
+        return fs.open(...args);
       });
-    } finally {
-      mock.mockImplementation(fs.open);
-    }
-  });
+      try {
+        const result = await runPrReviewLeasesCommand(["session-create"]);
+        if (!unavailable)
+          expect(result.stderr).toContain("simulated partial rollback");
+        expect(result.stderr).toContain(
+          unavailable
+            ? "directory=present registration=unverifiable"
+            : "directory=present registration=absent",
+        );
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          outcome: "manual-cleanup",
+          observed_artifacts: ["reservation", "worktree"],
+        });
+      } finally {
+        mock.mockImplementation(fs.open);
+      }
+    },
+  );
   it("[SC-F3] preserves post-checkout per-worktree Git output", async () => {
     const { canonical, head, reservationPath, expectGitCustody, outputPath } =
       await setSessionCreateFixture("git-admin");
