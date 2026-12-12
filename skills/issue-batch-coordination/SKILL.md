@@ -652,6 +652,12 @@ For an existing legacy timer, follow [verified retirement](references/watchdog.m
 
 ## Completed-owner cleanup
 
+Check the producing owner's handoff for delegated resources, external outputs
+and temporary services. Track each remainder with its reason, responsible
+actor and release condition. Route gaps to an authorized owner. A failed
+shutdown holds dependent cleanup until release is verified. Coordination
+alone grants no authority to stop processes or discard resources.
+
 Act on each eligible return in the same pass, regardless of disk space or
 running siblings. The producing owner preserves missing results before
 handoff. Verify access outside the target and route any gap to an authorized
