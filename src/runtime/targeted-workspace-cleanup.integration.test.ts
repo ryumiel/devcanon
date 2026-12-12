@@ -118,44 +118,55 @@ describe("read-only checkout discovery", () => {
         ]);
     });
   });
-  it("stops size traversal when a queued directory becomes a link", async () => {
-    await withRepository(async (raw, repo) => {
-      const root = await realpath(raw);
-      const parent = path.join(root, "approved");
-      const target = path.join(parent, "output");
-      const outside = path.join(root, "outside");
-      await mkdir(target, { recursive: true });
-      await mkdir(outside);
-      await writeFile(path.join(outside, "private"), "abc");
-      const open = fs.opendir;
-      let swapped = false;
-      const spy = vi.spyOn(fs, "opendir").mockImplementation(async (input) => {
-        if (input === target && !swapped) {
-          swapped = true;
-          await fs.rename(target, path.join(root, "saved"));
-          await symlink(
-            outside,
-            target,
-            process.platform === "win32" ? "junction" : "dir",
-          );
+  it.each([true, false])(
+    "stops size traversal on link swap with restoration %s",
+    async (restore) => {
+      await withRepository(async (raw, repo) => {
+        const root = await realpath(raw);
+        const parent = path.join(root, "approved");
+        const target = path.join(parent, "output");
+        const outside = path.join(root, "outside");
+        await mkdir(target, { recursive: true });
+        await mkdir(outside);
+        await writeFile(path.join(outside, "private"), "abc");
+        const open = fs.opendir;
+        let swapped = false;
+        const spy = vi
+          .spyOn(fs, "opendir")
+          .mockImplementation(async (input) => {
+            if (input === target && !swapped) {
+              swapped = true;
+              await fs.rename(target, path.join(root, "saved"));
+              await symlink(
+                outside,
+                target,
+                process.platform === "win32" ? "junction" : "dir",
+              );
+              if (restore) {
+                const redirected = await open(input);
+                await fs.unlink(target);
+                await fs.rename(path.join(root, "saved"), target);
+                return redirected;
+              }
+            }
+            return open(input);
+          });
+        try {
+          const result = await runGitWorkspaceCleanupCommand([
+            "--repo",
+            repo,
+            "--discover-root",
+            parent,
+            "--estimate-size",
+          ]);
+          expect(swapped).toBe(true);
+          expect(result.stdout).toContain('"estimatedBytes":null');
+        } finally {
+          spy.mockRestore();
         }
-        return open(input);
       });
-      try {
-        const result = await runGitWorkspaceCleanupCommand([
-          "--repo",
-          repo,
-          "--discover-root",
-          parent,
-          "--estimate-size",
-        ]);
-        expect(swapped).toBe(true);
-        expect(result.stdout).toContain('"estimatedBytes":null');
-      } finally {
-        spy.mockRestore();
-      }
-    });
-  });
+    },
+  );
   it("compares only an approved parent without altering Git state or following pointers", async () => {
     await withRepository(async (raw, repo) => {
       const root = await realpath(raw);
@@ -216,6 +227,13 @@ describe("read-only checkout discovery", () => {
       const original = await readFile(marker);
       await rm(marker);
       await writeFile(marker, "gitdir: ../primary/.git/worktrees/other\n");
+      expect((await runGitWorkspaceCleanupCommand(args)).stdout).toContain(
+        '"reason":"registration-mismatch"',
+      );
+      await writeFile(
+        marker,
+        original.toString().replace(/linked(?=\r?\n?$)/u, "LINKED"),
+      );
       expect((await runGitWorkspaceCleanupCommand(args)).stdout).toContain(
         '"reason":"registration-mismatch"',
       );

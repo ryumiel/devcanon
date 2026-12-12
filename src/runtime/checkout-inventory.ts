@@ -48,7 +48,7 @@ export async function optionalStat(file: string) {
   }
 }
 
-async function guardDirectory(directory: string) {
+async function guardDirectory(directory: string, stableContents = false) {
   const expected = await lstat(directory, { bigint: true });
   const check = async () => {
     await physicalDirectory(directory);
@@ -56,7 +56,8 @@ async function guardDirectory(directory: string) {
     if (
       !actual.isDirectory() ||
       actual.dev !== expected.dev ||
-      actual.ino !== expected.ino
+      actual.ino !== expected.ino ||
+      (stableContents && actual.ctimeNs !== expected.ctimeNs)
     )
       throw Error("directory changed during discovery");
   };
@@ -66,9 +67,18 @@ async function guardDirectory(directory: string) {
 
 // Open first, then confirm the original directory before consuming any names.
 async function* checkedNames(directory: string) {
-  const check = await guardDirectory(directory);
+  const check = await guardDirectory(directory, true);
+  const parent = path.dirname(directory);
+  const before = await lstat(parent, { bigint: true });
   const handle = await fs.opendir(directory);
   try {
+    const after = await lstat(parent, { bigint: true });
+    if (
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.mtimeNs !== after.mtimeNs
+    )
+      throw Error("parent changed while opening directory");
     while (true) {
       await check();
       const entry = await handle.read();
@@ -195,7 +205,7 @@ async function classify(
   const admin = path.resolve(directory, match[1]);
   if (registration)
     return [...bindings].some(
-      ([known, back]) => samePath(known, admin) && samePath(pointer, back),
+      ([known, back]) => known === admin && pointer === back,
     )
       ? registration
       : "registration-mismatch";
@@ -283,10 +293,11 @@ export function discoverCheckouts(
       if (parent !== root && !(await sameDirectory(parent, root))) continue;
       const name = path.basename(registeredPath);
       let matched = name;
-      if (!names.has(name) && process.platform === "win32") {
+      if (!names.has(name)) {
         for (const entry of names)
           if (
-            samePath(path.join(root, entry), registeredPath) &&
+            entry.normalize("NFC").toUpperCase() ===
+              name.normalize("NFC").toUpperCase() &&
             (await sameDirectory(path.join(root, entry), registeredPath))
           ) {
             matched = entry;
