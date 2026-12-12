@@ -1477,6 +1477,11 @@ the task and its delegates. Prefer project-defined build outputs and keep
 task-specific scratch inside the checkout where practical. Identify external
 outputs and temporary services needing later release in existing task context.
 Location or creation alone grants no disposal authority.
+For an unregistered checkout, retain uncertain content. Use the exact residual
+route under CLEANUP-04 only with independently established former identity,
+exclusive custody, resolved effects, verified consumer release and authorization
+covering the complete remaining generated contents. A discovery result cannot
+supply release or disposal authority.
 
 Delegates verify release of authorized resources when finished and return
 anything held with its reason and release condition. Before completion or

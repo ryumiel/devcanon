@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import fs, { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -145,6 +146,45 @@ async function matchesParent(parent: string, root: string) {
       root.normalize("NFC").toUpperCase() &&
       (await sameDirectory(parent, root)))
   );
+}
+
+export async function checkoutIdentity(
+  repo: string,
+  root: string,
+  target: string,
+) {
+  return identity(repo, [root, target]);
+}
+export async function checkoutParentIdentity(repo: string, root: string) {
+  return identity(repo, [root]);
+}
+async function identity(repo: string, paths: string[]) {
+  const common = await realpath(
+    stripGitLineEnding(
+      (
+        await git(
+          ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+          repo,
+        )
+      ).stdout,
+    ),
+  );
+  const hash = createHash("sha256");
+  for (const directory of [common, ...paths]) {
+    await physicalDirectory(directory);
+    const stat = await lstat(directory, { bigint: true });
+    if (!stat.ino || stat.birthtimeNs <= 0n)
+      throw Error("physical identity unavailable");
+    hash.update(
+      JSON.stringify([
+        directory,
+        String(stat.dev),
+        String(stat.ino),
+        String(stat.birthtimeNs),
+      ]),
+    );
+  }
+  return hash.digest("hex");
 }
 
 export const samePath = (a: string, b: string) => path.relative(a, b) === "";
@@ -352,6 +392,10 @@ export function discoverCheckouts(
           JSON.stringify({ path: directory, error: String(error) }),
         ]);
       }
+      const identity =
+        reason === "registered"
+          ? await checkoutIdentity(repo, root, directory).catch(() => undefined)
+          : undefined;
       const bytes =
         sizes && reason === "residual-candidate"
           ? await estimate(directory).catch(() => null)
@@ -360,6 +404,7 @@ export function discoverCheckouts(
         "ENTRY",
         JSON.stringify({
           path: directory,
+          identity,
           registered: index >= 0,
           reason,
           uncertain: ![

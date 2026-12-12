@@ -695,6 +695,42 @@ remain protected. Optional bounded logical sizes have no bearing on ownership,
 disposal authority or order. Ordinary cleanup and targeted retries never
 implicitly discover additional targets.
 
+Residual execution is a distinct, exact-target operation. A completed owner
+must independently establish former checkout identity, release of consumers,
+absence of unique work or unresolved host effects, exclusive custody and exact
+disposal authority. Preserve a physical identity from reciprocal registration
+in existing context if this recovery route is needed. Bind it to the repository,
+parent and directory identities. An inventory of an already unregistered path
+cannot supply this proof. Never infer ownership from age, location or size.
+
+Only an unregistered, marker-free former checkout with a complete allowlist of
+verified generated regular files and their containing directories qualifies.
+Bind explicit approval to the current preview of paths, identities and bytes.
+Reject foreign, nested or ambiguous Git metadata, redirects, unassessed content,
+replacements and re-registration. Recheck under the common cleanup lock before
+mutation. Delete only exact leaves and empty directories. Verify directory and
+registration outcomes independently on failure and success. Reconcile partial
+effects and obtain a fresh preview for remaining approved content. No branch,
+process, cache, prune or sibling effects are authorized.
+
+Require continuous evidence of custody since registration. A reused file ID
+cannot establish continuity. The operator must control the path components,
+target contents and registration changes exclusively through verification.
+The repository lock coordinates cooperating helpers only. Refuse when that
+control is uncertain. Stop on the first discrepancy, report removed and pending
+entries and require fresh explicit approval for a verified remainder.
+Exact empty directories may be named for partial recovery. Reject mount
+redirects and unassessed named streams. On Windows require PowerShell 7.2+
+stream inspection for files and directories. Linux requires `/usr/bin/python3`
+for isolated extended attribute inspection and macOS requires `/usr/bin/xattr`.
+Retain entries with unassessed extended attributes. Linux enumeration can omit
+privileged namespaces. Require the owner's independent confirmation of no
+hidden attributes via `--confirm-no-hidden-xattrs` for preview and execution.
+An absent-target execution
+can report completion only for the original repository, parent, target,
+former identity and approved selection. Preserve the effect report when
+lock release fails.
+
 Cooperating cleanup processes serialize linked checkout removal per Git common
 directory from fresh identity and preservation checks through verification.
 Bind the checkout and its registration before waiting. Never transfer an

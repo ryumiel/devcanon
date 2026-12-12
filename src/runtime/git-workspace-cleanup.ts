@@ -27,6 +27,7 @@ import {
   worktreeStatus,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
+import { runResidualCleanup } from "./residual-cleanup.js";
 import {
   type CleanupTarget,
   runTargetedCleanup,
@@ -34,7 +35,7 @@ import {
 
 type CleanupMode = "dry-run" | "execute";
 const usage =
-  "usage: git-workspace-cleanup.sh --repo <path> --discover-root <absolute-path> [--estimate-size] [--dry-run] | git-workspace-cleanup.sh [--repo <path>] [--dry-run|--execute] [--retain-worktree <path>] [--retain-branch <name>] [--disposable-dir <relative-directory>] [--disposable-file <relative-file>] [--force-branches] [--force-dirty-worktrees] [--worktree <path> --branch <name> --expected-head <sha> | --detached --worktree <path> --expected-head <sha> | --branch-only --branch <name> --expected-head <sha>]";
+  "usage: git-workspace-cleanup.sh --repo <path> --residual-root <parent> --residual-target <path> --former-checkout <identity> --confirm-released [--confirm-no-hidden-xattrs] [--disposable-file <leaf>] [--empty-dir <relative-directory>] [--dry-run | --execute --approve-residual <preview>] | git-workspace-cleanup.sh --repo <path> --discover-root <absolute-path> [--estimate-size] [--dry-run] | git-workspace-cleanup.sh [--repo <path>] [--dry-run|--execute] [--retain-worktree <path>] [--retain-branch <name>] [--disposable-dir <relative-directory>] [--disposable-file <relative-file>] [--force-branches] [--force-dirty-worktrees] [--worktree <path> --branch <name> --expected-head <sha> | --detached --worktree <path> --expected-head <sha> | --branch-only --branch <name> --expected-head <sha>]";
 class HelpRequested extends Error {}
 interface Args {
   mode: CleanupMode;
@@ -72,6 +73,20 @@ export async function runGitWorkspaceCleanupCommand(
   args: readonly string[],
 ): Promise<RuntimeCommandOutcome> {
   try {
+    if (
+      args.some((flag) =>
+        [
+          "--residual-root",
+          "--residual-target",
+          "--former-checkout",
+          "--approve-residual",
+          "--confirm-released",
+          "--confirm-no-hidden-xattrs",
+          "--empty-dir",
+        ].includes(flag),
+      )
+    )
+      return await runResidualCleanup(args);
     if (args.includes("--discover-root") || args.includes("--estimate-size"))
       return await discoverCheckouts(args);
     const parsed = parseArgs(args);

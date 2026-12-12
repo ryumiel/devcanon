@@ -28,6 +28,13 @@ on the explicitly selected checkout parent only. Every result is observational.
 Keep active consumers, unknown ownership, unrelated repositories and nested
 work protected. Never infer authority from a missing registration or size.
 
+## Residual checkout cleanup
+
+Use [exact residual cleanup](references/git-workspace-cleanup-usage.md#exact-residual-cleanup)
+only for a known former linked checkout under continuous exclusive custody.
+Require verified release and exact authority over all remaining generated files.
+Without that evidence, preserve the path. Never fall back to recursive removal.
+
 ## Selected local cleanup
 
 Read the usage reference's **Selected local cleanup** contract. Preserve required

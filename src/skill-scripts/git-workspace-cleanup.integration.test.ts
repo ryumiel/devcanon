@@ -6,6 +6,7 @@ import {
   mkdir,
   readFile,
   realpath,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -129,6 +130,56 @@ describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
   afterEach(async () => {
     await Promise.all(tempDirs.map((dir) => cleanupTempDir(dir)));
     tempDirs.length = 0;
+  });
+
+  it("binds residual execution to the approved preview through the adapter", async () => {
+    const root = await realpath(await createTempDir());
+    tempDirs.push(root);
+    const repo = await createOriginRepo(root);
+    const target = path.join(root, "former");
+    await runGit(["worktree", "add", "--detach", target], repo);
+    const discovery = await runScript(
+      ["--repo", repo, "--discover-root", root],
+      root,
+    );
+    const identity = discovery.stdout.match(
+      /"identity":"([0-9a-f]{64})"/u,
+    )?.[1];
+    if (!identity) throw Error(discovery.stderr + discovery.stdout);
+    await rm(path.join(repo, ".git", "worktrees", "former"), {
+      recursive: true,
+    });
+    await rm(path.join(target, ".git"));
+    await rm(path.join(target, "README.md"));
+    const output = path.join(target, "generated file");
+    await writeFile(output, "generated");
+    const selection = [
+      "--repo",
+      repo,
+      "--residual-root",
+      root,
+      "--residual-target",
+      target,
+      "--former-checkout",
+      identity,
+      "--confirm-released",
+      ...(process.platform === "linux" ? ["--confirm-no-hidden-xattrs"] : []),
+      "--disposable-file",
+      "generated file",
+    ];
+    const preview = await runScript([...selection, "--dry-run"], root);
+    const approval = parseKeyValueOutput(preview.stdout).PREVIEW;
+    expect(approval, preview.stdout + preview.stderr).toBeTruthy();
+    expect((await runScript([...selection, "--execute"], root)).code).toBe(2);
+    expect(await readFile(output, "utf8")).toBe("generated");
+    const result = await runScript(
+      [...selection, "--execute", "--approve-residual", approval],
+      root,
+    );
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("STATUS=removed");
+    expect(await pathExists(target)).toBe(false);
+    expect(await pathExists(path.join(repo, "README.md"))).toBe(true);
   });
 
   it("passes approved discovery through the adapter without a remote", async () => {
