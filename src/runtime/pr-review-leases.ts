@@ -4253,7 +4253,8 @@ function shouldRecordCleanupMetadata(
   return (
     decision.identityMatch &&
     decision.leaseState !== "" &&
-    decision.refusalReason !== "invalid-lease"
+    decision.refusalReason !== "invalid-lease" &&
+    decision.refusalReason !== "junction-inspection-failed"
   );
 }
 
@@ -4326,7 +4327,7 @@ async function classifyCleanup(
       return {
         ...base,
         refusalReason: "junction-inspection-failed",
-        message: `preserving review worktree: ${String(error)}`,
+        message: `preserving review worktree: ${String(error).replace(/[\r\n]+/gu, " ")}`,
       };
     }
     await validateReferencedArtifacts(lease, identity.worktreePath, {

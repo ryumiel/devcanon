@@ -4,7 +4,7 @@ import { link, lstat, symlink, unlink } from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
 import {
   planJunctions,
@@ -24,6 +24,10 @@ import {
 import { runGitWorkspaceCleanupCommand } from "./git-workspace-cleanup.js";
 import { runPrMergeWorktreeCommand } from "./pr-merge-worktree.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, unlink: vi.fn(actual.unlink) };
+});
 const author = [
   "-c",
   "user.name=Cleanup Test",
@@ -703,3 +707,39 @@ describe("junction preparation", () => {
     }),
   );
 });
+
+it.runIf(process.platform === "win32")(
+  "junction preparation holds the branch on mid-removal substitution",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const dir = path.join(linked, "ignored");
+    await mkdir(dir);
+    const a = path.join(dir, "a");
+    const b = path.join(dir, "b");
+    for (const file of [a, b])
+      await symlink(path.join(dir, "missing"), file, "junction");
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    const identity = await checkoutRegistration(linked);
+    vi.stubEnv("DEVCANON_CLEANUP_CUSTODY", identity);
+    vi.mocked(unlink).mockImplementationOnce(async (file) => {
+      await actual.unlink(file);
+      const next = file === a ? b : a;
+      await actual.unlink(next);
+      await writeFile(next, "retained");
+    });
+    try {
+      await expect(
+        removeLinkedWorktree(primary, linked, false, ["ignored"]),
+      ).rejects.toThrow(/removed=1 pending=1.*branch hold=/);
+      expect(await checkoutRegistration(linked)).toBe(identity);
+      expect(
+        (await git(["branch", "--show-current"], linked)).stdout.trim(),
+      ).toBe("feature/delivered");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.mocked(unlink).mockReset();
+    }
+  }),
+);
