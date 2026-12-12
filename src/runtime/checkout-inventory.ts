@@ -138,6 +138,15 @@ async function sameDirectory(a: string, b: string) {
   }
 }
 
+async function matchesParent(parent: string, root: string) {
+  return (
+    parent === root ||
+    (parent.normalize("NFC").toUpperCase() ===
+      root.normalize("NFC").toUpperCase() &&
+      (await sameDirectory(parent, root)))
+  );
+}
+
 export const samePath = (a: string, b: string) => path.relative(a, b) === "";
 
 // Start from the repository's own administrative namespace. Do not follow
@@ -160,8 +169,16 @@ async function readBindings(namespace: string, root: string) {
         admin,
         stripGitLineEnding(await readMarker(file, stat)),
       );
-      if (samePath(path.dirname(path.dirname(pointer)), root))
-        bindings.set(admin, pointer);
+      const parent = path.dirname(path.dirname(pointer));
+      if (await matchesParent(parent, root))
+        bindings.set(
+          admin,
+          path.join(
+            root,
+            path.basename(path.dirname(pointer)),
+            path.basename(pointer),
+          ),
+        );
     } catch {
       /* An unreadable binding cannot establish a match. */
     }
@@ -289,8 +306,7 @@ export function discoverCheckouts(
     for (const [index, record] of records.entries()) {
       const registeredPath = path.resolve(record.path);
       const parent = path.dirname(registeredPath);
-      if (!samePath(parent, root)) continue;
-      if (parent !== root && !(await sameDirectory(parent, root))) continue;
+      if (!(await matchesParent(parent, root))) continue;
       const name = path.basename(registeredPath);
       let matched = name;
       if (!names.has(name)) {

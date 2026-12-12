@@ -5,6 +5,7 @@ import {
   copyFile,
   mkdir,
   readFile,
+  realpath,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -131,7 +132,7 @@ describe("git-workspace-cleanup skill helper", TEST_OPTIONS, () => {
   });
 
   it("passes approved discovery through the adapter without a remote", async () => {
-    const root = await createTempDir();
+    const root = await realpath(await createTempDir());
     tempDirs.push(root);
     const repo = path.join(root, "primary");
     await runGit(["init", repo], root);
