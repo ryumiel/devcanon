@@ -694,6 +694,9 @@ Timeout or interruption requires reconciliation before retry. Never steal
 a lock by age. Check the directory and registration separately even after
 Git failure. Preserve errors and unexpected sibling drift, distinguish unknown
 or inaccessible state from absence and hold dependent branch deletion.
+Primary switches and local branch deletion share the same exclusion boundary.
+A failed verification holds its branch across callers until authorized
+reconciliation. Independent branches remain eligible.
 
 Repository-wide cleanup accepts retained worktree and branch selections, and
 explicit additional disposable directories and exact regular files. `.ephemeral` is disposable by default

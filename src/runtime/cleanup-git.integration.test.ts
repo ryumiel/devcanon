@@ -131,6 +131,40 @@ function contender(primary: string, target: string, workspace = false) {
 
 describe("repository removal coordination", () => {
   it(
+    "holds only the unresolved branch across callers",
+    withCheckout("plain", async ({ primary, linked }) => {
+      const { createHash } = await import("node:crypto");
+      const branch = "feature/delivered";
+      await mkdir(
+        path.join(
+          primary,
+          ".git",
+          `devcanon-pending-${createHash("sha256").update(branch).digest("hex")}`,
+        ),
+      );
+      await git(["worktree", "remove", linked], primary);
+      const result = await runGitWorkspaceCleanupCommand([
+        "--execute",
+        "--repo",
+        primary,
+        "--branch-only",
+        "--branch",
+        branch,
+        "--expected-head",
+        (await git(["rev-parse", "HEAD"], primary)).stdout.trim(),
+      ]);
+      expect(result.stdout).toContain("Reconcile branch hold");
+      expect(result.exitCode).toBe(1);
+      expect(
+        (await git(["show-ref", "--verify", `refs/heads/${branch}`], primary))
+          .exitCode,
+      ).toBe(0);
+      await expect(
+        withCleanupLock(primary, async () => true, { branch: "other" }),
+      ).resolves.toBe(true);
+    }),
+  );
+  it(
     "blocks a workspace primary switch while another removal verifies",
     withCheckout("plain", async ({ primary, linked }) => {
       await git(["checkout", "-b", "pending"], primary);
@@ -256,11 +290,11 @@ describe("repository removal coordination", () => {
       await git(["init", second], root);
       await mkdir(path.join(primary, ".git", "devcanon-cleanup.lock"));
       await expect(
-        withCleanupLock(linked, async () => true, 0),
+        withCleanupLock(linked, async () => true, { waitMs: 0 }),
       ).rejects.toThrow("Reconcile");
-      await expect(withCleanupLock(second, async () => true, 0)).resolves.toBe(
-        true,
-      );
+      await expect(
+        withCleanupLock(second, async () => true, { waitMs: 0 }),
+      ).resolves.toBe(true);
       expect(
         await canonicalPath(
           path.join(primary, ".git", "devcanon-cleanup.lock"),

@@ -7,7 +7,11 @@ Performs the deterministic cleanup operation for a selected Git repository.
 ## Contention and recovery
 
 Linked checkout removals share a `devcanon-cleanup.lock` directory under the
-Git common directory. Wait up to 15 seconds for another removal. On timeout
+Git common directory with primary switches and local ref deletion. Wait up
+to 15 seconds for another operation. A failed linked removal leaves a
+`devcanon-pending-<branch SHA-256>` directory there to hold that branch across
+callers. Reconcile the exact worktree outcome and ref under exclusive operator
+custody before removing the indicated empty hold with authority. On timeout
 or interruption, check for active owners and Git children and reconcile
 directory, registration, sibling and branch state before retry. Only an
 authorized operator who has confirmed inactivity and reconciled pending

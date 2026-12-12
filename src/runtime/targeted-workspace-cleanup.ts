@@ -299,7 +299,8 @@ async function inspectAndCleanTarget(
           }
         }
       };
-      if (mode === "execute") await withCleanupLock(root, checkBranch);
+      if (mode === "execute")
+        await withCleanupLock(root, checkBranch, { branch: target.branch });
       else await checkBranch();
     }
   } catch (error) {

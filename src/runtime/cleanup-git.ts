@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { lstat, mkdir, readdir, realpath, rmdir } from "node:fs/promises";
 import path from "node:path";
@@ -829,6 +830,10 @@ export async function removeLinkedWorktree(
     }
     if ((await checkoutRegistration(canonicalTarget)) !== registration)
       throw Error("worktree registration changed before removal");
+    // A second process can observe a detached ref before verification finishes.
+    // Keep a branch-local hold across failed verification and process death.
+    const hold = record.branch ? await branchHold(primary, record.branch) : "";
+    if (hold) await mkdir(hold);
     const removal = await git(
       [
         "worktree",
@@ -839,16 +844,17 @@ export async function removeLinkedWorktree(
       primary,
       [0, 1, 2, 128, 255],
     ).catch((error: Error) => ({ exitCode: -1, stderr: error.message }));
-    await verifyRemoval(primary, record, records, removal);
+    try {
+      await verifyRemoval(primary, record, records, removal);
+      if (hold) await rmdir(hold);
+    } catch (error) {
+      if (!hold) throw error;
+      throw Error(`${error} Reconcile branch hold ${hold} before retry`);
+    }
   });
 }
 
-/** All linked checkouts share this directory. Never steal a lock by age. */
-export async function withCleanupLock<T>(
-  repo: string,
-  run: () => Promise<T>,
-  waitMs = 15000,
-): Promise<T> {
+async function commonDirectory(repo: string) {
   const common = stripGitLineEnding(
     (
       await git(
@@ -859,7 +865,22 @@ export async function withCleanupLock<T>(
   );
   if (!path.isAbsolute(common))
     throw Error("missing absolute Git common directory");
-  const lock = path.join(await realpath(common), "devcanon-cleanup.lock");
+  return realpath(common);
+}
+async function branchHold(repo: string, branch: string) {
+  return path.join(
+    await commonDirectory(repo),
+    `devcanon-pending-${createHash("sha256").update(branch).digest("hex")}`,
+  );
+}
+/** All linked checkouts share this directory. Never steal a lock by age. */
+export async function withCleanupLock<T>(
+  repo: string,
+  run: () => Promise<T>,
+  options: { waitMs?: number; branch?: string } = {},
+): Promise<T> {
+  const lock = path.join(await commonDirectory(repo), "devcanon-cleanup.lock");
+  const waitMs = options.waitMs ?? 15000;
   const deadline = performance.now() + waitMs;
   for (;;) {
     try {
@@ -875,7 +896,14 @@ export async function withCleanupLock<T>(
     }
   }
   const result = await Promise.resolve()
-    .then(run)
+    .then(async () => {
+      if (options.branch) {
+        const hold = await branchHold(repo, options.branch);
+        if ((await observePath(hold)) !== "absent")
+          throw Error(`Reconcile branch hold ${hold} before retry`);
+      }
+      return run();
+    })
     .then(
       (value) => ({ ok: true as const, value }),
       (error) => ({ ok: false as const, error }),

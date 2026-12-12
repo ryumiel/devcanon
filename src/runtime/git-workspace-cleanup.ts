@@ -471,40 +471,44 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
         continue;
       }
       try {
-        await withCleanupLock(primary, async () => {
-          const ref = `refs/heads/${fact.branch}`;
-          if (
-            (await collectWorktrees(primary, true)).some(
-              (entry) => entry.branch === fact.branch,
-            )
-          ) {
-            fact.status = "retained";
-            fact.reason = "branch-in-use";
-            return;
-          }
-          if (!(await showRefExists(primary, ref))) {
-            fact.status = "already-absent";
-            fact.reason = "local-ref-absent";
-            return;
-          }
-          if (
-            (await git(["symbolic-ref", "--quiet", ref], primary, [0, 1]))
-              .exitCode === 0 ||
-            (await revParse(primary, ref)) !== fact.head
-          ) {
-            fact.status = "retained";
-            fact.reason = "branch-tip-mismatch";
-            return;
-          }
-          await git(
-            ["update-ref", "--no-deref", "-d", ref, fact.head],
-            primary,
-          );
-          if (await showRefExists(primary, ref))
-            throw new Error("branch removal not verified");
-          fact.status = "removed";
-          fact.reason = "expected-local-ref-deleted";
-        });
+        await withCleanupLock(
+          primary,
+          async () => {
+            const ref = `refs/heads/${fact.branch}`;
+            if (
+              (await collectWorktrees(primary, true)).some(
+                (entry) => entry.branch === fact.branch,
+              )
+            ) {
+              fact.status = "retained";
+              fact.reason = "branch-in-use";
+              return;
+            }
+            if (!(await showRefExists(primary, ref))) {
+              fact.status = "already-absent";
+              fact.reason = "local-ref-absent";
+              return;
+            }
+            if (
+              (await git(["symbolic-ref", "--quiet", ref], primary, [0, 1]))
+                .exitCode === 0 ||
+              (await revParse(primary, ref)) !== fact.head
+            ) {
+              fact.status = "retained";
+              fact.reason = "branch-tip-mismatch";
+              return;
+            }
+            await git(
+              ["update-ref", "--no-deref", "-d", ref, fact.head],
+              primary,
+            );
+            if (await showRefExists(primary, ref))
+              throw new Error("branch removal not verified");
+            fact.status = "removed";
+            fact.reason = "expected-local-ref-deleted";
+          },
+          { branch: fact.branch },
+        );
       } catch (err) {
         fact.status = "failed";
         fact.reason = message(err);

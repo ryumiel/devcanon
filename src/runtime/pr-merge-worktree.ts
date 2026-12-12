@@ -668,6 +668,7 @@ async function cleanup(
             ).exitCode !== 0
           );
         },
+        { branch: env.prHeadBranch },
       );
     } catch (error) {
       localDeleteFailed = true;
