@@ -549,7 +549,10 @@ async function cleanup(
         : (await revParse(headWorktreeReal, "HEAD")) !== env.prHeadSha
           ? "local-tip-mismatch"
           : nestedRepositoryBlocker(
-              await inspectNestedRepositories(headWorktreeReal),
+              await inspectNestedRepositories(
+                headWorktreeReal,
+                disposableDirectories,
+              ),
             ) ||
             (await ignoredContentBlocker(
               headWorktreeReal,

@@ -305,7 +305,10 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
         else
           fact.reason =
             nestedRepositoryBlocker(
-              await inspectNestedRepositories(record.realPath),
+              await inspectNestedRepositories(
+                record.realPath,
+                parsed.disposableDirectories,
+              ),
             ) ||
             (await ignoredContentBlocker(
               record.realPath,

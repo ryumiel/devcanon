@@ -217,7 +217,10 @@ async function inspectAndCleanTarget(
       : await commitBlocker();
     if (blocker) return { status: "retained", reason: blocker };
     const nested = nestedRepositoryBlocker(
-      await inspectNestedRepositories(selected),
+      await inspectNestedRepositories(
+        selected,
+        target.disposableDirectories ?? [],
+      ),
     );
     if (nested) return { status: "retained", reason: nested };
     const ignored = await ignoredContentBlocker(

@@ -178,6 +178,22 @@ is left unchanged. A failed branch deletion does not erase a verified worktree
 removal result. Reconcile pending/unknown removal or identity/protection effects before invoking
 a retry. Attachment-only metadata reconciliation does not hold the Git retry.
 
+### Windows junction preparation
+
+Keep exclusive control of the checkout and its contents through verification.
+The repository lock coordinates only cooperating helpers. Windows inspection
+uses the system Windows PowerShell. A preview never removes links. For junctions,
+review the registration identity reported by the preview. Only after verifying
+exclusive custody, set `DEVCANON_CLEANUP_CUSTODY` to that exact identity for
+this operation, repeat the preview and execute with the same binding. Clear
+it afterwards. The identity alone grants no disposal authority. Execution
+unlinks verified internal directory junctions within disposable output before
+Git removes their targets, even when an internal target is already missing.
+External, redirected or uncertain destinations and unsupported reparse points
+block deletion. Never designate a directory solely to silence this check.
+If preparation stops, review the removed count, pending links and blocker
+before retrying. A failed checkout removal holds dependent branch deletion.
+
 ### Windows PowerShell to Bash
 
 Choose the route for the Bash environment you will actually use. Convert both

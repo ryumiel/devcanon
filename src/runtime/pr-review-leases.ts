@@ -18,6 +18,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { promisify } from "node:util";
 import { writeTextAtomically } from "./artifacts.js";
+import { planJunctions } from "./checkout-junctions.js";
 import {
   checkoutRegistration,
   collectWorktrees,
@@ -4252,7 +4253,8 @@ function shouldRecordCleanupMetadata(
   return (
     decision.identityMatch &&
     decision.leaseState !== "" &&
-    decision.refusalReason !== "invalid-lease"
+    decision.refusalReason !== "invalid-lease" &&
+    decision.refusalReason !== "junction-inspection-failed"
   );
 }
 
@@ -4317,6 +4319,15 @@ async function classifyCleanup(
         refusalReason: "not-registered-worktree",
         metadataOutcome: "skipped",
         message: "worktree path is not registered for the primary repository",
+      };
+    }
+    try {
+      await planJunctions(identity.worktreePath, []);
+    } catch (error) {
+      return {
+        ...base,
+        refusalReason: "junction-inspection-failed",
+        message: `preserving review worktree: ${String(error).replace(/[\r\n]+/gu, " ")}`,
       };
     }
     await validateReferencedArtifacts(lease, identity.worktreePath, {

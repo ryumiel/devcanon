@@ -1,12 +1,19 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { link, lstat, symlink, unlink } from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cleanupTempDir } from "../__test-helpers__/fixtures.js";
 import {
+  planJunctions,
+  prepareJunctions,
+  validateDestination,
+} from "./checkout-junctions.js";
+import {
   canonicalPath,
+  checkoutRegistration,
   collectWorktrees,
   git,
   inspectNestedRepositories,
@@ -17,6 +24,10 @@ import {
 import { runGitWorkspaceCleanupCommand } from "./git-workspace-cleanup.js";
 import { runPrMergeWorktreeCommand } from "./pr-merge-worktree.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, unlink: vi.fn(actual.unlink) };
+});
 const author = [
   "-c",
   "user.name=Cleanup Test",
@@ -585,3 +596,152 @@ describe("nested Git cleanup custody and removal", () => {
     }),
   );
 });
+describe("junction preparation", () => {
+  it(
+    "removes a hardlink name alone",
+    withCheckout("plain", async ({ primary, linked, root }) => {
+      const file = path.join(root, "shared");
+      await writeFile(file, "shared");
+      await mkdir(path.join(linked, "ignored"));
+      await link(file, path.join(linked, "ignored", "leaf"));
+      await removeLinkedWorktree(primary, linked, false, ["ignored"]);
+      expect(await readFile(file, "utf8")).toBe("shared");
+    }),
+  );
+  it("rejects ambiguous, cross-drive and escaping destinations", () => {
+    for (const target of [
+      "D:/else",
+      "C:/tree-other",
+      "C:/Tree/other",
+      "C:/tree/../tree/a",
+      "C:/tree/.Git/admin",
+      "C:/tree/../other",
+      "relative",
+      "C:/tree",
+    ])
+      expect(() => validateDestination("C:/tree", target)).toThrow();
+    expect(() =>
+      validateDestination("C:/tree", "C:/tree/build/leaf"),
+    ).not.toThrow();
+  });
+  it.runIf(process.platform === "win32")(
+    "handles both traversal orders and dangling junctions without changing shared files",
+    withCheckout("plain", async ({ primary, linked, root }) => {
+      const dir = path.join(linked, "ignored");
+      const sentinel = path.join(root, "shared");
+      await writeFile(sentinel, "safe");
+      await mkdir(dir);
+      for (const name of ["a", "z"]) await mkdir(path.join(dir, name));
+      await link(sentinel, path.join(dir, "a", "content"));
+      for (const [name, to] of [
+        ["b", "a"],
+        ["c", "z"],
+        ["d", "missing"],
+      ])
+        await symlink(path.join(dir, to), path.join(dir, name), "junction");
+      const links = await planJunctions(linked, ["ignored"]);
+      expect(links).toHaveLength(3);
+      expect((await lstat(path.join(dir, "b"))).isSymbolicLink()).toBe(true);
+      await expect(
+        removeLinkedWorktree(primary, linked, false, ["ignored"]),
+      ).rejects.toThrow(/exclusive custody/);
+      const original = process.env.DEVCANON_CLEANUP_CUSTODY;
+      try {
+        process.env.DEVCANON_CLEANUP_CUSTODY =
+          await checkoutRegistration(linked);
+        const preview = await runGitWorkspaceCleanupCommand([
+          "--repo",
+          primary,
+          "--worktree",
+          linked,
+          "--branch",
+          "feature/delivered",
+          "--expected-head",
+          (await git(["rev-parse", "HEAD"], primary)).stdout.trim(),
+          "--disposable-dir",
+          "ignored",
+          "--dry-run",
+        ]);
+        expect(preview.stdout).toContain("WORKTREE_STATUS=eligible");
+        expect((await lstat(path.join(dir, "b"))).isSymbolicLink()).toBe(true);
+        await removeLinkedWorktree(primary, linked, false, ["ignored"]);
+      } finally {
+        if (original === undefined)
+          Reflect.deleteProperty(process.env, "DEVCANON_CLEANUP_CUSTODY");
+        else process.env.DEVCANON_CLEANUP_CUSTODY = original;
+      }
+      expect(await canonicalPath(linked)).toBeNull();
+      expect(await readFile(sentinel, "utf8")).toBe("safe");
+    }),
+  );
+  it.runIf(process.platform === "win32")(
+    "refuses unsafe scans and replaced junctions",
+    withCheckout("plain", async ({ primary, linked, root }) => {
+      const dir = path.join(linked, "ignored");
+      await mkdir(dir);
+      const a = path.join(dir, "a");
+      const z = path.join(dir, "z");
+      await symlink(path.join(dir, "missing"), a, "junction");
+      const plan = await planJunctions(linked, ["ignored"]);
+      await symlink(root, z, "junction");
+      await expect(
+        removeLinkedWorktree(primary, linked, false, ["ignored"]),
+      ).rejects.toThrow(/junction/);
+      expect((await lstat(a)).isSymbolicLink()).toBe(true);
+      await unlink(z);
+      await symlink(path.join(dir, "missing2"), z, "junction");
+      const both = await planJunctions(linked, ["ignored"]);
+      await unlink(a);
+      await symlink(path.join(z, "child"), a, "junction");
+      await expect(planJunctions(linked, ["ignored"])).rejects.toThrow(
+        /junction/,
+      );
+      await expect(
+        prepareJunctions(
+          linked,
+          [...both].sort((x) => (x.file === z ? -1 : 1)),
+        ),
+      ).rejects.toThrow(/removed=1 pending=1/);
+      await expect(prepareJunctions(linked, plan)).rejects.toThrow(
+        /incomplete/,
+      );
+      expect((await lstat(a)).isSymbolicLink()).toBe(true);
+    }),
+  );
+});
+
+it.runIf(process.platform === "win32")(
+  "junction preparation holds the branch on mid-removal substitution",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const dir = path.join(linked, "ignored");
+    await mkdir(dir);
+    const a = path.join(dir, "a");
+    const b = path.join(dir, "b");
+    for (const file of [a, b])
+      await symlink(path.join(dir, "missing"), file, "junction");
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    const identity = await checkoutRegistration(linked);
+    vi.stubEnv("DEVCANON_CLEANUP_CUSTODY", identity);
+    vi.mocked(unlink).mockImplementationOnce(async (file) => {
+      await actual.unlink(file);
+      const next = file === a ? b : a;
+      await actual.unlink(next);
+      await writeFile(next, "retained");
+    });
+    try {
+      await expect(
+        removeLinkedWorktree(primary, linked, false, ["ignored"]),
+      ).rejects.toThrow(/removed=1 pending=1.*branch hold=/);
+      expect(await checkoutRegistration(linked)).toBe(identity);
+      expect(
+        (await git(["branch", "--show-current"], linked)).stdout.trim(),
+      ).toBe("feature/delivered");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.mocked(unlink).mockReset();
+    }
+  }),
+);
