@@ -232,6 +232,17 @@ async function inventory(s: Selection) {
   const allowed = new Set(s.files);
   const empty = new Set(s.empty);
   const selected = [...s.files, ...s.empty];
+  // Check declared paths from parent to child before enumerating or opening
+  // any generated content. Never derive traversal authority from directory names.
+  const entries = new Set([s.target]);
+  for (const relative of selected) {
+    let current = s.target;
+    for (const part of relative.split("/")) {
+      current = path.join(current, part);
+      entries.add(current);
+    }
+  }
+  await checkStorage(s.root, s.target, [...entries]);
   const rows: Array<{ file: string; hash: string; directory: boolean }> = [];
   const visit = async (directory: string, relative: string) => {
     await physicalDirectory(directory);
@@ -264,11 +275,7 @@ async function inventory(s: Selection) {
   await visit(s.target, "");
   if (allowed.size || empty.size)
     throw Error("designated generated entry missing");
-  await checkStorage(
-    s.root,
-    s.target,
-    rows.map((row) => row.file),
-  );
+
   const digest = createHash("sha256")
     .update(JSON.stringify([s.former, rows]))
     .digest("hex");

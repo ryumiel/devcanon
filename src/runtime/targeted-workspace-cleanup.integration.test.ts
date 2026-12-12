@@ -347,6 +347,15 @@ describe("exact residual disposal", () => {
     ).toThrow("mounted");
     expect(() => checkMounts("/work/out", "")).toThrow("unavailable");
     expect(() =>
+      checkMounts("/work/out", "1 2 0:2 /elsewhere /work rw - ext4 dev rw\n"),
+    ).toThrow("ancestor");
+    expect(() =>
+      checkMounts(
+        "/work/out",
+        "1 2 0:2 / / rw - ext4 dev rw\n2 1 0:2 /work/out /alias rw - ext4 dev rw\n",
+      ),
+    ).toThrow("aliased");
+    expect(() =>
       checkMounts(
         "/work/out",
         "1 2 0:2 /other /work/outside rw - ext4 dev rw\n",

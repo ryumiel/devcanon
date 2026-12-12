@@ -24,14 +24,40 @@ foreach ($file in (ConvertFrom-Json -InputObject $env:DEVCANON_INSPECT_ENTRIES))
 
 export function checkMounts(target: string, table: string) {
   if (!table.trim()) throw Error("mount inventory unavailable");
-  for (const line of table.trimEnd().split("\n")) {
-    const field = line.split(" ")[4];
-    if (!field?.startsWith("/")) throw Error("invalid mount inventory");
-    const mount = field.replace(/\\([0-7]{3})/gu, (_, digits) =>
+  const decode = (field: string) =>
+    field.replace(/\\([0-7]{3})/gu, (_, digits) =>
       String.fromCharCode(Number.parseInt(digits, 8)),
     );
-    if (mount === target || mount.startsWith(`${target}/`))
-      throw Error("mounted residual content");
+  const mounts = table
+    .trimEnd()
+    .split("\n")
+    .map((line) => {
+      const [, , device, source, at] = line.split(" ");
+      if (!device || !source?.startsWith("/") || !at?.startsWith("/"))
+        throw Error("invalid mount inventory");
+      return { device, source: decode(source), at: decode(at) };
+    });
+  const contains = (parent: string, child: string) =>
+    parent === "/" || parent === child || child.startsWith(`${parent}/`);
+  for (const item of mounts) {
+    if (contains(target, item.at)) throw Error("mounted residual content");
+    if (!contains(item.at, target)) continue;
+    // A bind can be above the target or expose its backing tree elsewhere.
+    if (item.at !== "/" && item.source !== "/")
+      throw Error("redirected mount ancestor");
+    const backing = path.posix.join(
+      item.source,
+      path.posix.relative(item.at, target),
+    );
+    if (
+      mounts.some(
+        (other) =>
+          other !== item &&
+          other.device === item.device &&
+          (contains(other.source, backing) || contains(backing, other.source)),
+      )
+    )
+      throw Error("aliased mount inventory");
   }
 }
 
