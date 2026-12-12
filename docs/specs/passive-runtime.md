@@ -168,6 +168,18 @@ archive capabilities and stale attachments alone do not block Git removal;
 explicit protection, active work and pending/unknown removal operations do. Batch lifecycle ordering belongs to
 [ROUTE-007-CLEANUP](afds-workflow-routing.md#route-007-cleanup-completed-owner-cleanup).
 
+On Windows scan the entire linked checkout without descending through reparse
+points before preparing deletion. Require exclusive owner custody throughout
+preparation and Git removal. Only junctions inside approved disposable output
+with proven internal destinations qualify for link-only removal. Check every
+destination ancestor, including the existing prefix of a missing target. Reject
+unknown tags, mounted volumes, external destinations, tracked junction paths
+and links outside the caller's authority. Review leases without directory
+approval cannot inherit another caller's disposal policy. Preserve symlinks for
+Git. Complete validation before the first unlink, recheck physical identities
+before each unlink and hold the branch across preparation and verification.
+On partial preparation report progress and stop before Git removal.
+
 ### CLEANUP-03: Outcomes and partial completion
 
 Report worktree and local-branch outcomes independently with reasons. Verify

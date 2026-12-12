@@ -7,6 +7,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { TextDecoder, promisify } from "node:util";
+import { planJunctions, prepareJunctions } from "./checkout-junctions.js";
 
 const execFileAsync = promisify(execFile);
 const localInspection = new AsyncLocalStorage<boolean>();
@@ -342,7 +343,16 @@ export interface NestedRepositoryFact {
 
 export async function inspectNestedRepositories(
   worktree: string,
+  disposable?: readonly string[],
 ): Promise<NestedRepositoryFact[]> {
+  if (disposable) {
+    const links = await planJunctions(
+      worktree,
+      validateDisposableDirectories(disposable),
+    );
+    if (links.length)
+      requireJunctionCustody(await checkoutRegistration(worktree));
+  }
   const facts: NestedRepositoryFact[] = [];
   const worktreeGitDir = await realpath(
     (await git(["rev-parse", "--absolute-git-dir"], worktree)).stdout.trim(),
@@ -520,6 +530,13 @@ export function validateDisposableDirectories(
 export function validateDisposableFiles(values: readonly string[]): string[] {
   validateDisposableDirectories(values);
   return [...new Set(values)];
+}
+
+function requireJunctionCustody(identity: string) {
+  if (process.env.DEVCANON_CLEANUP_CUSTODY !== identity)
+    throw Error(
+      `junctions require exclusive custody: confirm DEVCANON_CLEANUP_CUSTODY=${identity}`,
+    );
 }
 
 export async function ignoredContentBlocker(
@@ -825,7 +842,10 @@ export async function removeLinkedWorktree(
     ) {
       throw new Error("worktree identity changed before removal");
     }
-    const nested = await inspectNestedRepositories(canonicalTarget);
+    const nested = await inspectNestedRepositories(
+      canonicalTarget,
+      disposableDirectories,
+    );
     const blocker = nestedRepositoryBlocker(nested);
     if (blocker) throw new Error(blocker);
     const ignoredBlocker = await ignoredContentBlocker(
@@ -846,6 +866,7 @@ export async function removeLinkedWorktree(
       record,
       records,
       allowDirty || nested.length > 0,
+      validateDisposableDirectories(disposableDirectories),
     );
   });
 }
@@ -856,6 +877,7 @@ export async function removeVerifiedCheckout(
   record: WorktreeRecord,
   records: WorktreeRecord[],
   force: boolean,
+  directories: readonly string[] = [],
 ) {
   const canonicalTarget = record.realPath;
   if (
@@ -867,12 +889,35 @@ export async function removeVerifiedCheckout(
     (await checkoutRegistration(canonicalTarget)) !== record.physicalIdentity
   )
     throw Error("protected or changed worktree");
+  const links = await planJunctions(canonicalTarget, directories);
+  if (links.length) requireJunctionCustody(record.physicalIdentity);
   // A second process can observe a detached ref before verification finishes.
   // Keep a branch-local hold across failed verification and process death.
   const hold = record.branch
     ? await branchHold(primary, record.branch, true)
     : "";
   if (hold) await mkdir(hold);
+  if ((await checkoutRegistration(canonicalTarget)) !== record.physicalIdentity)
+    throw Error("worktree registration changed");
+  if (links.length) {
+    let prepared = false;
+    try {
+      await prepareJunctions(canonicalTarget, links);
+      prepared = true;
+      if (
+        (await planJunctions(canonicalTarget, directories)).length ||
+        (await checkoutRegistration(canonicalTarget)) !==
+          record.physicalIdentity
+      )
+        throw Error(
+          "unexpected links or changed checkout after junction preparation",
+        );
+    } catch (e) {
+      throw Error(
+        `${prepared ? `removed=${links.length} pending=unknown ` : ""}${String(e)}; checkout retained, branch hold=${hold || "none"}`,
+      );
+    }
+  }
   const removal = await git(
     ["worktree", "remove", ...(force ? ["--force"] : []), canonicalTarget],
     primary,
