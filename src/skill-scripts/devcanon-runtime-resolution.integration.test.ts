@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { chmod, cp, mkdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   canCreateSymlinks,
   cleanupTempDir,
@@ -18,7 +18,9 @@ import {
   resolveRuntimeEntrypoint,
   toBashPath,
 } from "../__test-helpers__/runtime-conformance.js";
+import { diagnoseInstalledRuntime } from "../cli/commands/runtime-diagnostics.js";
 import type { ResolvedConfig } from "../config/schema.js";
+import { loadManifest } from "../install/manifest.js";
 import { sync as syncWithProvider } from "../install/sync.js";
 import { renderAll as renderAllWithProvider } from "../render/pipeline.js";
 
@@ -184,6 +186,56 @@ describe("devcanon-runtime resolver", () => {
       }
     },
   );
+  for (const mode of ["copy", "symlink"] as const) {
+    it.skipIf(mode === "symlink" && !symlinkAvailable)(
+      `checks both logical ${mode} homes and detects a missing managed runtime`,
+      async () => {
+        config = makeResolvedConfig(path.join(tempDir, "with spaces"), {
+          claude: { installMode: mode },
+          codex: { installMode: mode },
+          defaults: { installMode: mode },
+        });
+        await prepareRuntimeResolutionFixture(config);
+        const result = await sync(config, {
+          dryRun: false,
+          force: false,
+          strict: false,
+          mode,
+        });
+        expect(result.errors).toEqual([]);
+        const manifest = await loadManifest(config.manifest.path);
+        vi.stubEnv(
+          "DEVCANON_RUNTIME_DIR",
+          path.join(tempDir, "nonexistent override"),
+        );
+        try {
+          const checks = await diagnoseInstalledRuntime(config, manifest);
+          expect(checks).toMatchObject([
+            { name: "claude-runtime", status: "ok" },
+            { name: "codex-runtime", status: "ok" },
+          ]);
+          const runtime = path.join(
+            config.targets.codex.skillsHome,
+            "devcanon-runtime",
+          );
+          await rename(
+            runtime,
+            path.join(config.targets.codex.skillsHome, "away"),
+          );
+          expect(
+            await diagnoseInstalledRuntime(config, manifest),
+          ).toMatchObject([{ status: "ok" }, { status: "error" }]);
+          config.targets.codex.enabled = false;
+          expect(
+            await diagnoseInstalledRuntime(config, manifest),
+          ).toMatchObject([{ name: "claude-runtime", status: "ok" }]);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+  }
+
   it("reports the runtime command contract", async () => {
     const { stdout } = await execFileAsync("bash", [
       await toBashPath(

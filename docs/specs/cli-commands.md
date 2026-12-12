@@ -466,6 +466,14 @@ Checks:
   warning through the existing manifest-accessibility catch rather than as a
   healthy result. `doctor` never recovers or mutates the manifest, and its
   overall exit behavior is unchanged unless another check independently errors.
+- installed runtime resolution for each enabled target (`claude-runtime` and
+  `codex-runtime`). Check manifest ownership, payload identity and the bundled
+  shell adapter before invoking the installed logical entrypoint. Require
+  sibling resolution back to that path without a runtime override and verify
+  the read-only `devcanon-runtime` contract at major version 1. No workflow
+  action runs. An unrecorded runtime or unverifiable manifest ownership warns
+  without execution. A missing, changed or unusable managed runtime fails
+  the check and sets exit code 1. Disabled targets are skipped.
 - managed `.worktrees/` drift diagnostics, including orphaned entries,
   cross-repo Git metadata pointers, and unsafe symlink or path-containment
   shapes; this check is read-only and reports manual cleanup guidance

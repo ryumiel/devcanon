@@ -32,6 +32,7 @@ import { loadConfig } from "../../config/load.js";
 import { withManifestPersistenceFaultsForTesting } from "../../install/manifest.js";
 import { runGit } from "../../runtime/git.js";
 import { doctorAction } from "./doctor.js";
+import { validRuntimeContract } from "./runtime-diagnostics.js";
 
 const execFileAsync = promisify(execFile);
 const symlinkAvailable = await canCreateSymlinks();
@@ -300,6 +301,76 @@ describe("doctorAction", () => {
       infos.some((entry) => entry.includes("manifest: Manifest: 0 records")),
     ).toBe(false);
   }
+
+  it.each([
+    "not JSON",
+    '{"command_group":"different","major_version":1}',
+    '{"command_group":"devcanon-runtime","major_version":2}',
+  ])("rejects invalid runtime contract %s", (response) => {
+    expect(validRuntimeContract(response)).toBe(false);
+  });
+
+  it("warns for unrecorded runtimes without invoking files in the skill home", async () => {
+    const config = await loadConfig(configPath);
+    const scripts = path.join(
+      config.targets.codex.skillsHome,
+      "devcanon-runtime",
+      "scripts",
+    );
+    await mkdir(scripts, { recursive: true });
+    const entry = path.join(scripts, "devcanon-runtime.sh");
+    await writeFile(
+      entry,
+      '#!/usr/bin/env bash\ntouch "$(dirname "$0")/invoked"\n',
+    );
+    await chmod(entry, 0o755);
+    await runDoctor(true);
+    expect(testLogger.jsons.at(-1)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "claude-runtime", status: "warn" }),
+        expect.objectContaining({ name: "codex-runtime", status: "warn" }),
+      ]),
+    );
+    expect(await readdir(scripts)).toEqual(["devcanon-runtime.sh"]);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("fails only the affected runtime for a missing managed payload", async () => {
+    const config = await loadConfig(configPath);
+    const name = "devcanon-runtime";
+    await writeFile(
+      manifestPath,
+      makeManifestJson(
+        [
+          {
+            name,
+            type: "skill",
+            target: "codex",
+            installMode: "copy",
+            sourcePath: path.join(skillsDir, name),
+            generatedPath: path.join(
+              config.library.generatedDir,
+              "codex",
+              "skills",
+              name,
+            ),
+            installedPath: path.join(config.targets.codex.skillsHome, name),
+            contentHash: "0".repeat(64),
+            timestamp: new Date().toISOString(),
+          },
+        ],
+        { config },
+      ),
+    );
+    await runDoctor(true);
+    expect(testLogger.jsons.at(-1)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "claude-runtime", status: "warn" }),
+        expect.objectContaining({ name: "codex-runtime", status: "error" }),
+      ]),
+    );
+    expect(process.exitCode).toBe(1);
+  });
 
   it("reports agents-valid ok for agents using a neutral capability", async () => {
     await createAgentFixture(
