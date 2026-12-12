@@ -839,7 +839,12 @@ export async function removeLinkedWorktree(
   target: string,
   allowDirty = false,
   disposableDirectories: readonly string[] = [],
-  expected?: { head: string; branch: string; registration?: string },
+  expected?: {
+    head: string;
+    branch: string;
+    registration?: string;
+    selectedSiblings?: string[];
+  },
   disposableFiles: readonly string[] = [],
   source: RemovalSource = "checkout",
 ): Promise<void> {
@@ -896,6 +901,9 @@ export async function removeLinkedWorktree(
       source,
       disposableFiles,
       allowDirty,
+      source === "workspace"
+        ? JSON.stringify(expected?.selectedSiblings ?? [])
+        : undefined,
     );
   });
 }
@@ -1028,7 +1036,7 @@ export async function removeVerifiedCheckout(
       failure: String(error).slice(0, 2048),
     });
     throw Error(
-      `${String(error)}; directory=${directory} registration=${registration}; unfinished checkout=${canonicalTarget} --resume-removal ${proof.id} ${hold ? `Reconcile branch hold ${hold}` : ""}`,
+      `${String(error)}; directory=${directory} registration=${registration}; unfinished checkout=${canonicalTarget} --resume-removal ${proof.id} ${hold ? `Reconcile branch hold ${hold} before retry` : ""}`,
     );
   }
 }
@@ -1063,6 +1071,20 @@ export async function branchHold(
     `devcanon-pending-${createHash("sha256").update(branch).digest("hex")}`,
   );
 }
+export async function protectBranchAliases(repo: string, branch: string) {
+  const refs = await localBranches(repo);
+  for (const entry of await collectWorktrees(repo, true)) {
+    if (!entry.branch || entry.branch === branch) continue;
+    const candidate = `refs/heads/${entry.branch}`;
+    if (
+      !refs.includes(candidate) &&
+      entry.branch.normalize("NFC").toUpperCase() ===
+        branch.normalize("NFC").toUpperCase() &&
+      (await showRefExists(repo, candidate))
+    )
+      throw Error("branch in use through noncanonical spelling");
+  }
+}
 /** All linked checkouts share this directory. Never steal a lock by age. */
 export async function withCleanupLock<T>(
   repo: string,
@@ -1089,18 +1111,7 @@ export async function withCleanupLock<T>(
     .then(async () => {
       if (options.branch) {
         const hold = await branchHold(repo, options.branch);
-        const refs = await localBranches(repo);
-        for (const entry of await collectWorktrees(repo, true)) {
-          if (!entry.branch || entry.branch === options.branch) continue;
-          const candidate = `refs/heads/${entry.branch}`;
-          if (
-            !refs.includes(candidate) &&
-            entry.branch.normalize("NFC").toUpperCase() ===
-              options.branch.normalize("NFC").toUpperCase() &&
-            (await showRefExists(repo, candidate))
-          )
-            throw Error("branch in use through noncanonical spelling");
-        }
+        await protectBranchAliases(repo, options.branch);
         if ((await observePath(hold)) !== "absent")
           throw Error(`Reconcile branch hold ${hold} before retry`);
       }

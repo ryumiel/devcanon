@@ -341,39 +341,7 @@ export async function runPrReviewLeasesCommand(
         );
       case "cleanup-worktree":
         if (commandArgs.includes("--resume-removal"))
-          return await withReviewMutationReservation(
-            "cleanup-worktree",
-            async () => {
-              const identity = await readCleanupIdentity();
-              if (
-                path.resolve(commandArgs[3] ?? "") !== identity.worktreePath ||
-                path.resolve(commandArgs[1] ?? "") !== identity.primaryRoot
-              )
-                throw Error("wrong review checkout");
-              if (optionalEnv("RETAIN_SESSION_REASON"))
-                throw Error("session retained");
-              const lease = await readRequiredJson<PrReviewLease>(
-                identity.primaryRoot,
-                identity.leaseFile,
-                "lease file",
-              );
-              assertExistingLeaseIdentity(lease, identity);
-              validateLeaseShape(lease);
-              const result = await continueRemoval(
-                commandArgs,
-                "review",
-                leaseBinding(lease),
-              );
-              if (commandArgs.includes("--execute"))
-                await recordCleanupMetadata(
-                  identity,
-                  lease.state,
-                  "removed",
-                  false,
-                );
-              return result;
-            },
-          );
+          return await resumeReviewRemoval(commandArgs);
         return await withReviewMutationReservation(
           "cleanup-worktree",
           async () => ok(await cleanupWorktree()),
@@ -4189,6 +4157,58 @@ async function inspectWorktree(): Promise<string> {
   return cleanupOutput("inspect", decision);
 }
 
+async function resumeReviewRemoval(args: readonly string[]) {
+  const identity = await readCleanupIdentity();
+  if (
+    path.resolve(args[3] ?? "") !== identity.worktreePath ||
+    path.resolve(args[1] ?? "") !== identity.primaryRoot ||
+    optionalEnv("RETAIN_SESSION_REASON")
+  )
+    throw Error("wrong or retained review checkout");
+  const relative = `.ephemeral/pr-${identity.prNumber}-session-create-reservation.json`;
+  const target = path.join(identity.primaryRoot, relative);
+  const perform = async (stale?: string) => {
+    const lease = await readRequiredJson<PrReviewLease>(
+      identity.primaryRoot,
+      identity.leaseFile,
+      "lease file",
+    );
+    assertExistingLeaseIdentity(lease, identity);
+    validateLeaseShape(lease);
+    const result = await continueRemoval(
+      args,
+      "review",
+      leaseBinding(lease) + (stale ? `:${sha256Text(stale)}` : ""),
+    );
+    if (args.includes("--execute"))
+      await recordCleanupMetadata(identity, lease.state, "removed", false);
+    return result;
+  };
+  const existing = await readFile(target, "utf8").catch((e) => {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  });
+  if (existing === null)
+    return withReviewMutationReservation("cleanup-worktree", () => perform());
+  if (!args.includes("--confirm-quiescent"))
+    throw Error("review reservation still held");
+  const reservation = JSON.parse(existing);
+  if (!(await reservationMatches(target, reservation, existing)))
+    throw Error("unsafe review reservation");
+  const result = await perform(existing);
+  if (
+    args.includes("--execute") &&
+    !(await removeOwnedReservation(
+      identity.primaryRoot,
+      relative,
+      reservation,
+      existing,
+    ))
+  )
+    throw Error("review reservation release uncertain");
+  return result;
+}
+
 function leaseBinding(lease: PrReviewLease) {
   return sha256Text(JSON.stringify({ ...lease, cleanup: undefined }));
 }
@@ -4263,13 +4283,13 @@ async function finishCleanup(
       identity.worktreePath,
       registration,
       decision.forceRemoveAllowed,
-      leaseBinding(
+      `${leaseBinding(
         await readRequiredJson<PrReviewLease>(
           identity.primaryRoot,
           identity.leaseFile,
           "lease file",
         ),
-      ),
+      )}:${sha256Text(await readFile(path.join(identity.primaryRoot, `.ephemeral/pr-${identity.prNumber}-session-create-reservation.json`), "utf8"))}`,
     );
   } catch (error) {
     if (shouldRecordCleanupMetadata(decision)) {

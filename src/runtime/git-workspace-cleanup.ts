@@ -457,6 +457,13 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
             head: fact.head,
             branch: fact.record.branch,
             registration: fact.record.physicalIdentity,
+            ...(eligibleWorktrees > 1
+              ? {
+                  selectedSiblings: worktrees
+                    .filter((w) => w !== fact && w.status === "eligible")
+                    .map((w) => w.record.realPath),
+                }
+              : {}),
           },
           parsed.disposableFiles,
           "workspace",

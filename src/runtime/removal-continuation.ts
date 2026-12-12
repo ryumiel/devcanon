@@ -21,7 +21,11 @@ import {
   collectWorktrees,
   commonDirectory,
   git,
+  observePath,
+  protectBranchAliases,
+  resolveDefaultBranch,
   showRefExists,
+  stripGitLineEnding,
   verifyRemoval,
   withCleanupLock,
   withoutLazyFetch,
@@ -148,7 +152,9 @@ export async function captureRemoval(
   const common = await commonDirectory(primary);
   const target = record.realPath;
   const admin = await realpath(
-    (await git(["rev-parse", "--absolute-git-dir"], target)).stdout.trimEnd(),
+    stripGitLineEnding(
+      (await git(["rev-parse", "--absolute-git-dir"], target)).stdout,
+    ),
   );
   if (
     path.dirname(admin) !== path.join(common, "worktrees") ||
@@ -257,6 +263,45 @@ async function checkRemainder(p: Proof, branchGone: boolean) {
   )
     throw Error("branch changed");
   const others = records.filter((r) => !matched.includes(r));
+  // Workspace and post-merge cleanup can fast-forward the physical primary
+  // independently. Accept only the fetched base, never another checkout.
+  if (p.source === "workspace" && p.binding) {
+    const selected: string[] = JSON.parse(p.binding);
+    for (const r of [...p.siblings.slice(1)]) {
+      if (
+        selected.includes(r.realPath) &&
+        !others.some((o) => o.path === r.path) &&
+        (await observePath(r.realPath)) === "absent"
+      )
+        p.siblings.splice(p.siblings.indexOf(r), 1);
+    }
+  }
+  const base = p.siblings[0];
+  if (
+    (p.source === "pr-merge" || p.source === "workspace") &&
+    base &&
+    others[0]?.path === base.path &&
+    (others[0].head !== base.head || others[0].branch !== base.branch)
+  ) {
+    const branch =
+      p.source === "pr-merge"
+        ? process.env.PR_BASE_BRANCH
+        : await resolveDefaultBranch(p.primary);
+    if (
+      !branch ||
+      others[0].branch !== branch ||
+      others[0].head !==
+        (
+          await git(
+            ["rev-parse", "--verify", `refs/remotes/origin/${branch}`],
+            p.primary,
+          )
+        ).stdout.trim()
+    )
+      throw Error("unexpected primary drift");
+    base.head = others[0].head;
+    base.branch = branch;
+  }
   if (
     others.length !== p.siblings.length ||
     p.siblings.some(
@@ -378,7 +423,13 @@ async function resume(
   const file = proofFile(common, id);
   const anchor = await anchorPath(common, target);
   const proof = await loadProof(common, id, target);
-  if (source === "review" && (!binding || binding !== proof.binding))
+  if (
+    source === "review" &&
+    (!binding ||
+      (binding.includes(":")
+        ? !quiescent || binding !== proof.binding
+        : binding !== proof.binding?.split(":")[0]))
+  )
     throw Error("review lease changed or missing");
   if ((await realpath(repo)) !== proof.primary)
     throw Error("resume from the original primary checkout");
@@ -396,7 +447,7 @@ async function resume(
   )
     throw Error("PR binding changed");
   const lock = lockPath(common);
-  const run = async () => {
+  const apply = async () => {
     const p = await loadProof(common, id, target);
     const owner = await readOwner(anchor, id);
     const lockId = await directoryId(lock);
@@ -466,7 +517,14 @@ async function resume(
     const observed = `${history}DIRECTORY=${tree.length ? "present" : "absent"}\nREGISTRATION=${metadata.length ? "present" : "absent"}\n`;
     if (!execute) return `${observed}STATUS=eligible\n`;
     await finishEntries(target, tree, guard);
-    await finishEntries(p.admin, metadata, guard);
+    // Remove the listing pointer first so an interrupted admin purge never
+    // leaves a visible Git row whose HEAD has already been unlinked.
+    const pointer = metadata.find((e) => e.key === "gitdir");
+    await finishEntries(
+      p.admin,
+      pointer ? [pointer, ...metadata.filter((e) => e !== pointer)] : metadata,
+      guard,
+    );
     await verifyRemoval(repo, p.record, [...p.siblings, p.record], {
       exitCode: 0,
       stderr: "",
@@ -484,6 +542,7 @@ async function resume(
       if (!check.stdout.split("\n").includes("BRANCH_STATUS=eligible"))
         throw Error("branch no longer eligible");
       await guard();
+      await protectBranchAliases(repo, p.record.branch);
       await saveOwner(anchor, {
         ...current,
         deletingBranch: true,
@@ -513,6 +572,33 @@ async function resume(
     }
     await retireRemoval({ id, file, anchor }, held);
     return `${history}DIRECTORY=absent\nREGISTRATION=absent\nBRANCH=${branch}\nSTATUS=${tree.length || metadata.length ? "removed" : "already-absent"}\n`;
+  };
+  const run = async () => {
+    try {
+      return await apply();
+    } catch (error) {
+      const directory = await observePath(target);
+      const admin = await observePath(proof.admin);
+      const registration = await collectWorktrees(repo, true, false, true).then(
+        (rows) =>
+          rows.some((row) => path.resolve(row.path) === target)
+            ? "present"
+            : "absent",
+        () => "unknown",
+      );
+      const diagnostic = `incomplete directory=${directory} registration=${registration} admin=${admin} reason=${String(error).replace(/[\r\n]+/gu, " ")}; resolve the blocker and recheck --resume-removal ${id}`;
+      if (execute) {
+        const active = await readOwner(anchor, id);
+        if (active.pid === process.pid)
+          await saveOwner(anchor, {
+            ...active,
+            failure: [active.failure?.slice(0, 1024), diagnostic.slice(0, 1024)]
+              .filter(Boolean)
+              .join(" | "),
+          });
+      }
+      throw Error(diagnostic);
+    }
   };
   const prior = await readOwner(anchor, id);
   if (prior.launching && !quiescent)

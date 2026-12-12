@@ -756,7 +756,7 @@ it.runIf(process.platform === "win32")(
 async function interrupted(
   primary: string,
   linked: string,
-  source: "checkout" | "targeted" = "checkout",
+  source: "checkout" | "targeted" | "pr-merge" = "checkout",
 ) {
   return withCleanupLock(primary, async () => {
     const records = await collectWorktrees(primary, true, true);
@@ -961,7 +961,9 @@ it(
       throw Error("simulated interruption");
     });
     try {
-      expect((await resume()).stderr).toMatch(/simulated interruption/);
+      expect((await resume()).stderr).toMatch(
+        /directory=present registration=present.*simulated interruption/,
+      );
       const result = await resume();
       expect(result.stderr).toBe("");
       expect(result.stdout).toContain("STATUS=removed");
@@ -1027,5 +1029,31 @@ it(
     ]);
     expect(wrong.stderr).toMatch(/wrong removal workflow/);
     expect(await canonicalPath(linked)).toBe(linked);
+  }),
+);
+it(
+  "approved removal continuation accepts the verified PR base advance only",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { args } = await interrupted(primary, linked, "pr-merge");
+    const head = (await git(["rev-parse", "HEAD"], primary)).stdout.trim();
+    await git([...author, "commit", "--allow-empty", "-m", "merged"], primary);
+    for (const [name, value] of Object.entries({
+      PR_STATE: "MERGED",
+      PR_BASE_BRANCH: "main",
+      PR_HEAD_BRANCH: "feature/delivered",
+      PR_HEAD_SHA: head,
+    }))
+      vi.stubEnv(name, value);
+    try {
+      const resume = () =>
+        runPrMergeWorktreeCommand(["cleanup", ...args, "--execute"]);
+      expect((await resume()).stderr).toMatch(/unexpected primary drift/);
+      await git(["update-ref", "refs/remotes/origin/main", "HEAD"], primary);
+      const result = await resume();
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toContain("STATUS=removed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   }),
 );
