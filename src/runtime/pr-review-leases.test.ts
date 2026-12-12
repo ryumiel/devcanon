@@ -4243,6 +4243,23 @@ describe("pr-review lease Git cleanup safety", () => {
         expect(publish).toHaveBeenCalledTimes(1);
         await expect(lstat(worktree)).rejects.toMatchObject({ code: "ENOENT" });
         await expect(readFile(leasePath, "utf8")).resolves.toBe(original);
+        const id = /--resume-removal ([a-f0-9]{64})/u.exec(result.stderr)?.[1];
+        expect(id).toBeTruthy();
+        const retry = await runPrReviewLeasesCommand([
+          "cleanup-worktree",
+          "--repo",
+          physicalPrimary,
+          "--worktree",
+          physicalWorktree,
+          "--resume-removal",
+          id ?? "",
+          "--confirm-released",
+          "--execute",
+        ]);
+        expect(retry.exitCode, retry.stderr).toBe(0);
+        expect(
+          JSON.parse(await readFile(leasePath, "utf8")).cleanup.last_outcome,
+        ).toBe("removed");
       } finally {
         publish.mockRestore();
       }

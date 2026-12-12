@@ -50,6 +50,11 @@ the one abandoned by that operation. A dead PID or old timestamp is insufficient
 Verify directory and registration absence and follow the reported branch
 outcome. A paired targeted operation also rechecks the selected local branch.
 Workspace, merge and review owners handle their remaining obligations separately.
+When an operation remains pending, defer further worktree removals and base
+updates in that run. Resume it first, then inspect the remaining plan again.
+For completed reviews, retain the original completion decision and HEAD even
+when there was no lease. A surviving review reservation also requires verified
+quiescence. Only that operation's exact reservation can be released.
 Retry only after checking partial effects and resolving the blocker. Release
 no additional resources on a stale replay. Keep new or uncertain data intact.
 The separate residual route below retains its own approval requirements.

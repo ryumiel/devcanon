@@ -58,14 +58,18 @@ export function runTargetedCleanup(
   repo: string,
   mode: "dry-run" | "execute",
   target: CleanupTarget,
+  review?: { binding: string; finalize: () => Promise<void> },
 ): Promise<RuntimeCommandOutcome> {
-  return withoutLazyFetch(() => inspectAndCleanTarget(repo, mode, target));
+  return withoutLazyFetch(() =>
+    inspectAndCleanTarget(repo, mode, target, review),
+  );
 }
 
 async function inspectAndCleanTarget(
   repo: string,
   mode: "dry-run" | "execute",
   target: CleanupTarget,
+  review?: { binding: string; finalize: () => Promise<void> },
 ): Promise<RuntimeCommandOutcome> {
   const repoDirectory = await requireCanonicalDirectory(repo, "repository");
   const root = await requireCanonicalDirectory(
@@ -253,7 +257,8 @@ async function inspectAndCleanTarget(
               registration: boundRegistration,
             },
             target.disposableFiles,
-            "targeted",
+            review ? "review" : "targeted",
+            review,
           );
           worktree = {
             status: "removed",

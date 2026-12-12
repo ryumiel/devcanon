@@ -46,6 +46,7 @@ interface Owner {
   pid: number;
   lockId: string;
   verified?: boolean;
+  reservation?: string;
   deletingBranch?: boolean;
   childPid?: number;
   launching?: boolean;
@@ -81,6 +82,7 @@ export async function retireRemoval(
   const owner = await readOwner(proof.anchor, proof.id);
   await saveOwner(proof.anchor, { ...owner, verified: true });
   if (hold) await rmdir(hold);
-  await unlink(proof.file);
+  // Drop the exclusive path binding first. A leftover manifest alone has no authority.
   await unlink(proof.anchor);
+  await unlink(proof.file);
 }

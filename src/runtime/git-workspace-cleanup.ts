@@ -435,8 +435,14 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
     (entry) => entry.status === "eligible",
   ).length;
   if (parsed.mode === "execute") {
+    let pendingRemoval = false;
     for (const fact of worktrees) {
       if (fact.status !== "eligible") continue;
+      if (pendingRemoval) {
+        fact.status = "retained";
+        fact.reason = "pending-removal";
+        continue;
+      }
       try {
         const current = (await collectWorktrees(primary, true)).find(
           (entry) => entry.realPath === fact.record.realPath,
@@ -457,13 +463,6 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
             head: fact.head,
             branch: fact.record.branch,
             registration: fact.record.physicalIdentity,
-            ...(eligibleWorktrees > 1
-              ? {
-                  selectedSiblings: worktrees
-                    .filter((w) => w !== fact && w.status === "eligible")
-                    .map((w) => w.record.realPath),
-                }
-              : {}),
           },
           parsed.disposableFiles,
           "workspace",
@@ -473,8 +472,11 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
       } catch (err) {
         fact.status = "failed";
         fact.reason = message(err);
+        pendingRemoval = fact.reason.includes("--resume-removal");
       }
     }
+    if (pendingRemoval && base.status === "eligible")
+      base = { status: "retained", reason: "pending-removal" };
     if (base.status === "eligible") {
       try {
         await withCleanupLock(primary, async () => {

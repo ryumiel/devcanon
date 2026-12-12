@@ -23,7 +23,6 @@ import {
   git,
   observePath,
   protectBranchAliases,
-  resolveDefaultBranch,
   showRefExists,
   stripGitLineEnding,
   verifyRemoval,
@@ -124,6 +123,7 @@ export type RemovalSource =
   | "workspace"
   | "targeted"
   | "pr-merge"
+  | "rollback"
   | "review"
   | "checkout";
 async function refIdentity(common: string, branch: string) {
@@ -241,11 +241,20 @@ async function checkRemainder(p: Proof, branchGone: boolean) {
     throw Error("branch changed or replaced");
   const records = await collectWorktrees(p.primary, true, false, true);
   const matched = records.filter((r) => path.resolve(r.path) === p.target);
+  const missingHead =
+    matched.length === 1 &&
+    !matched[0].branch &&
+    /^0{40}(?:0{24})?$/u.test(matched[0].head ?? "") &&
+    !(await optionalStat(path.join(p.admin, "HEAD"))) &&
+    p.metadata.some((e) => e.key === "HEAD") &&
+    !!(await optionalStat(path.join(p.admin, "gitdir")));
   if (
     matched.length > 1 ||
     matched[0]?.locked ||
     matched.some(
-      (r) => r.branch !== p.record.branch || r.head !== p.record.head,
+      (r) =>
+        !missingHead &&
+        (r.branch !== p.record.branch || r.head !== p.record.head),
     ) ||
     records[0]?.path !== p.siblings[0]?.path ||
     matched.includes(records[0])
@@ -263,45 +272,6 @@ async function checkRemainder(p: Proof, branchGone: boolean) {
   )
     throw Error("branch changed");
   const others = records.filter((r) => !matched.includes(r));
-  // Workspace and post-merge cleanup can fast-forward the physical primary
-  // independently. Accept only the fetched base, never another checkout.
-  if (p.source === "workspace" && p.binding) {
-    const selected: string[] = JSON.parse(p.binding);
-    for (const r of [...p.siblings.slice(1)]) {
-      if (
-        selected.includes(r.realPath) &&
-        !others.some((o) => o.path === r.path) &&
-        (await observePath(r.realPath)) === "absent"
-      )
-        p.siblings.splice(p.siblings.indexOf(r), 1);
-    }
-  }
-  const base = p.siblings[0];
-  if (
-    (p.source === "pr-merge" || p.source === "workspace") &&
-    base &&
-    others[0]?.path === base.path &&
-    (others[0].head !== base.head || others[0].branch !== base.branch)
-  ) {
-    const branch =
-      p.source === "pr-merge"
-        ? process.env.PR_BASE_BRANCH
-        : await resolveDefaultBranch(p.primary);
-    if (
-      !branch ||
-      others[0].branch !== branch ||
-      others[0].head !==
-        (
-          await git(
-            ["rev-parse", "--verify", `refs/remotes/origin/${branch}`],
-            p.primary,
-          )
-        ).stdout.trim()
-    )
-      throw Error("unexpected primary drift");
-    base.head = others[0].head;
-    base.branch = branch;
-  }
   if (
     others.length !== p.siblings.length ||
     p.siblings.some(
@@ -418,16 +388,24 @@ async function resume(
   quiescent: boolean,
   source: RemovalSource,
   binding?: string,
+  finalize?: () => Promise<void>,
+  reservation?: string,
 ) {
   const common = await commonDirectory(repo);
   const file = proofFile(common, id);
   const anchor = await anchorPath(common, target);
   const proof = await loadProof(common, id, target);
+  const previousReservation = (await readOwner(anchor, id)).reservation;
   if (
     source === "review" &&
     (!binding ||
       (binding.includes(":")
-        ? !quiescent || binding !== proof.binding
+        ? !quiescent ||
+          !proof.binding ||
+          binding !==
+            (previousReservation
+              ? `${proof.binding.split(":")[0]}:${previousReservation}`
+              : proof.binding)
         : binding !== proof.binding?.split(":")[0]))
   )
     throw Error("review lease changed or missing");
@@ -435,7 +413,9 @@ async function resume(
     throw Error("resume from the original primary checkout");
   if (
     source === "workspace"
-      ? !["workspace", "targeted", "checkout"].includes(proof.source)
+      ? !["workspace", "targeted", "checkout", "rollback"].includes(
+          proof.source,
+        )
       : source !== proof.source
   )
     throw Error("wrong removal workflow");
@@ -451,7 +431,9 @@ async function resume(
     const p = await loadProof(common, id, target);
     const owner = await readOwner(anchor, id);
     const lockId = await directoryId(lock);
-    const current = execute ? { ...owner, pid: process.pid, lockId } : owner;
+    const current = execute
+      ? { ...owner, pid: process.pid, lockId, reservation }
+      : owner;
     if (execute) await saveOwner(anchor, current);
     const branchGone =
       !!owner.deletingBranch &&
@@ -570,6 +552,7 @@ async function resume(
         throw Error("branch remains");
       branch = "removed";
     }
+    await finalize?.();
     await retireRemoval({ id, file, anchor }, held);
     return `${history}DIRECTORY=absent\nREGISTRATION=absent\nBRANCH=${branch}\nSTATUS=${tree.length || metadata.length ? "removed" : "already-absent"}\n`;
   };
@@ -660,6 +643,8 @@ export async function continueRemoval(
   args: readonly string[],
   source: RemovalSource = "workspace",
   binding?: string,
+  finalize?: () => Promise<void>,
+  reservation?: string,
 ) {
   const [
     repoFlag,
@@ -698,6 +683,8 @@ export async function continueRemoval(
       rest.length === 1,
       source,
       binding,
+      finalize,
+      reservation,
     ),
   );
   return { stdout, stderr: "", exitCode: 0 as const };

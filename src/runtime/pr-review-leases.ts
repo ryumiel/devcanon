@@ -344,7 +344,7 @@ export async function runPrReviewLeasesCommand(
           return await resumeReviewRemoval(commandArgs);
         return await withReviewMutationReservation(
           "cleanup-worktree",
-          async () => ok(await cleanupWorktree()),
+          async (guard) => ok(await cleanupWorktree(guard)),
         );
       default:
         throw new PrReviewLeaseError(
@@ -357,9 +357,13 @@ export async function runPrReviewLeasesCommand(
   }
 }
 
+interface ReviewGuard {
+  digest: string;
+  release: () => Promise<void>;
+}
 async function withReviewMutationReservation(
   command: string,
-  mutate: () => Promise<RuntimeCommandOutcome>,
+  mutate: (guard: ReviewGuard) => Promise<RuntimeCommandOutcome>,
 ): Promise<RuntimeCommandOutcome> {
   const identity =
     command === "record-audit-failure"
@@ -408,26 +412,40 @@ async function withReviewMutationReservation(
     throw new PrReviewLeaseError(
       "review mutation reservation contended or unverifiable",
     );
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    if (
+      !(await removeOwnedReservation(
+        identity.primaryRoot,
+        reservationFile,
+        reservation,
+        reservationBytes,
+      ))
+    )
+      throw new PrReviewLeaseError(
+        "review mutation reservation release uncertain; reconcile exact operation",
+      );
+    released = true;
+  };
   let outcome: RuntimeCommandOutcome | undefined;
   let mutationError: unknown;
   let failed = false;
   try {
-    outcome = await mutate();
+    outcome = await mutate({ digest: sha256Text(reservationBytes), release });
   } catch (err) {
     failed = true;
     mutationError = err;
   }
-  if (
-    !(await removeOwnedReservation(
-      identity.primaryRoot,
-      reservationFile,
-      reservation,
-      reservationBytes,
-    ))
-  )
-    throw new PrReviewLeaseError(
-      "review mutation reservation release uncertain; reconcile exact operation",
+  try {
+    await release();
+  } catch (error) {
+    const resume = /--resume-removal [0-9a-f]{64}/u.exec(
+      failed ? String(mutationError) : (outcome?.stdout ?? ""),
     );
+    if (resume) throw new PrReviewLeaseError(`${String(error)}; ${resume[0]}`);
+    throw error;
+  }
   if (failed) throw mutationError;
   if (outcome === undefined)
     throw new PrReviewLeaseError("review mutation outcome uncertain");
@@ -4118,6 +4136,7 @@ async function readStatus(
 /** Completion/retention are caller decisions, never inferred from absent lease bytes. */
 async function completedSessionCleanup(
   mode: "dry-run" | "execute",
+  guard?: ReviewGuard,
 ): Promise<string> {
   const identity = await readCleanupIdentity();
   const head = requiredEnv("HEAD_SHA");
@@ -4130,12 +4149,22 @@ async function completedSessionCleanup(
       `MESSAGE=${retention.replace(/[\r\n]/gu, " ")}`,
       "",
     ].join("\n");
-  const result = await runTargetedCleanup(identity.primaryRoot, mode, {
-    kind: "detached",
-    worktree: requiredEnv("WORKTREE_PATH"),
-    branch: "",
-    expectedHead: head,
-  });
+  const result = await runTargetedCleanup(
+    identity.primaryRoot,
+    mode,
+    {
+      kind: "detached",
+      worktree: requiredEnv("WORKTREE_PATH"),
+      branch: "",
+      expectedHead: head,
+    },
+    guard
+      ? {
+          binding: `${completedBinding(identity)}:${guard.digest}`,
+          finalize: guard.release,
+        }
+      : undefined,
+  );
   if (result.stderr) throw new PrReviewLeaseError(result.stderr.trim());
   // Deliberately do not fabricate or rewrite missing/invalid lifecycle records.
   return result.stdout.trimEnd();
@@ -4157,6 +4186,17 @@ async function inspectWorktree(): Promise<string> {
   return cleanupOutput("inspect", decision);
 }
 
+function completedBinding(identity: CleanupIdentity) {
+  return sha256Text(
+    JSON.stringify([
+      "completed",
+      identity.repository,
+      identity.prNumber,
+      identity.worktreePath,
+      requiredEnv("HEAD_SHA"),
+    ]),
+  );
+}
 async function resumeReviewRemoval(args: readonly string[]) {
   const identity = await readCleanupIdentity();
   if (
@@ -4167,46 +4207,62 @@ async function resumeReviewRemoval(args: readonly string[]) {
     throw Error("wrong or retained review checkout");
   const relative = `.ephemeral/pr-${identity.prNumber}-session-create-reservation.json`;
   const target = path.join(identity.primaryRoot, relative);
-  const perform = async (stale?: string) => {
-    const lease = await readRequiredJson<PrReviewLease>(
-      identity.primaryRoot,
-      identity.leaseFile,
-      "lease file",
-    );
-    assertExistingLeaseIdentity(lease, identity);
-    validateLeaseShape(lease);
-    const result = await continueRemoval(
+  const perform = async (guard: ReviewGuard, stale = false) => {
+    const lease =
+      optionalEnv("SESSION_COMPLETED") === "yes"
+        ? undefined
+        : await readRequiredJson<PrReviewLease>(
+            identity.primaryRoot,
+            identity.leaseFile,
+            "lease file",
+          );
+    if (lease) {
+      assertExistingLeaseIdentity(lease, identity);
+      validateLeaseShape(lease);
+    }
+    const binding = lease ? leaseBinding(lease) : completedBinding(identity);
+    return continueRemoval(
       args,
       "review",
-      leaseBinding(lease) + (stale ? `:${sha256Text(stale)}` : ""),
+      binding + (stale ? `:${guard.digest}` : ""),
+      async () => {
+        if (lease)
+          await recordCleanupMetadata(identity, lease.state, "removed", false);
+        await guard.release();
+      },
+      guard.digest,
     );
-    if (args.includes("--execute"))
-      await recordCleanupMetadata(identity, lease.state, "removed", false);
-    return result;
   };
   const existing = await readFile(target, "utf8").catch((e) => {
     if (e.code === "ENOENT") return null;
     throw e;
   });
   if (existing === null)
-    return withReviewMutationReservation("cleanup-worktree", () => perform());
+    return withReviewMutationReservation("cleanup-worktree", (guard) =>
+      perform(guard),
+    );
   if (!args.includes("--confirm-quiescent"))
     throw Error("review reservation still held");
   const reservation = JSON.parse(existing);
   if (!(await reservationMatches(target, reservation, existing)))
     throw Error("unsafe review reservation");
-  const result = await perform(existing);
-  if (
-    args.includes("--execute") &&
-    !(await removeOwnedReservation(
-      identity.primaryRoot,
-      relative,
-      reservation,
-      existing,
-    ))
-  )
-    throw Error("review reservation release uncertain");
-  return result;
+  return perform(
+    {
+      digest: sha256Text(existing),
+      release: async () => {
+        if (
+          !(await removeOwnedReservation(
+            identity.primaryRoot,
+            relative,
+            reservation,
+            existing,
+          ))
+        )
+          throw Error("review reservation release uncertain");
+      },
+    },
+    true,
+  );
 }
 
 function leaseBinding(lease: PrReviewLease) {
@@ -4218,6 +4274,7 @@ async function removeReviewCheckout(
   registration: string,
   force: boolean,
   binding?: string,
+  finalize?: () => Promise<void>,
 ) {
   const records = await collectWorktrees(primary, true, true);
   const record = records.find((entry) => entry.realPath === target);
@@ -4229,16 +4286,17 @@ async function removeReviewCheckout(
     records,
     force,
     [],
-    "review",
+    binding ? "review" : "rollback",
     [],
     force,
     binding,
+    finalize,
   );
 }
 
-async function cleanupWorktree(): Promise<string> {
+async function cleanupWorktree(guard: ReviewGuard): Promise<string> {
   if (optionalEnv("SESSION_COMPLETED") === "yes")
-    return completedSessionCleanup("execute");
+    return completedSessionCleanup("execute", guard);
   const identity = await readCleanupIdentity();
   const registration = identity.worktreeExists
     ? await checkoutRegistration(identity.worktreePath).catch(() => undefined)
@@ -4252,7 +4310,7 @@ async function cleanupWorktree(): Promise<string> {
       registration !== (await checkoutRegistration(identity.worktreePath))
     )
       throw Error("review worktree registration changed");
-    return finishCleanup(identity, current, registration);
+    return finishCleanup(identity, current, registration, guard);
   });
 }
 
@@ -4260,6 +4318,7 @@ async function finishCleanup(
   identity: CleanupIdentity,
   decision: CleanupDecision,
   registration?: string,
+  guard?: ReviewGuard,
 ): Promise<string> {
   if (!decision.canRemove) {
     const outcome =
@@ -4276,8 +4335,10 @@ async function finishCleanup(
     return cleanupOutput(outcome, decision);
   }
 
+  let finalizing = false;
   try {
-    if (!registration) throw Error("missing review checkout identity");
+    if (!registration || !guard)
+      throw Error("missing review checkout identity");
     await removeReviewCheckout(
       identity.primaryRoot,
       identity.worktreePath,
@@ -4289,10 +4350,27 @@ async function finishCleanup(
           identity.leaseFile,
           "lease file",
         ),
-      )}:${sha256Text(await readFile(path.join(identity.primaryRoot, `.ephemeral/pr-${identity.prNumber}-session-create-reservation.json`), "utf8"))}`,
+      )}:${guard.digest}`,
+      async () => {
+        finalizing = true;
+        if (shouldRecordCleanupMetadata(decision)) {
+          await recordCleanupMetadata(
+            identity,
+            decision.leaseState,
+            "removed",
+            false,
+          );
+          decision.metadataOutcome = "removed";
+        }
+        await guard.release();
+      },
     );
   } catch (error) {
-    if (shouldRecordCleanupMetadata(decision)) {
+    if (finalizing) throw error;
+    if (
+      decision.metadataOutcome !== "removed" &&
+      shouldRecordCleanupMetadata(decision)
+    ) {
       await recordCleanupMetadata(
         identity,
         decision.leaseState,
@@ -4307,15 +4385,6 @@ async function finishCleanup(
     });
   }
 
-  if (shouldRecordCleanupMetadata(decision)) {
-    await recordCleanupMetadata(
-      identity,
-      decision.leaseState,
-      "removed",
-      false,
-    );
-    decision.metadataOutcome = "removed";
-  }
   return cleanupOutput("removed", {
     ...decision,
     metadataOutcome: "removed",

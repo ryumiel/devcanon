@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { link, lstat, rename, symlink, unlink } from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -24,12 +25,13 @@ import {
 } from "./cleanup-git.js";
 import { runGitWorkspaceCleanupCommand } from "./git-workspace-cleanup.js";
 import { runPrMergeWorktreeCommand } from "./pr-merge-worktree.js";
+import { runPrReviewLeasesCommand } from "./pr-review-leases.js";
 import { captureRemoval } from "./removal-continuation.js";
 import { anchorPath, readOwner, saveOwner } from "./removal-owner.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, unlink: vi.fn(actual.unlink) };
+  return { ...actual, rm: vi.fn(actual.rm), unlink: vi.fn(actual.unlink) };
 });
 const author = [
   "-c",
@@ -1032,7 +1034,7 @@ it(
   }),
 );
 it(
-  "approved removal continuation accepts the verified PR base advance only",
+  "approved removal continuation rejects PR primary drift even if origin moved",
   withCheckout("plain", async ({ primary, linked }) => {
     const { args } = await interrupted(primary, linked, "pr-merge");
     const head = (await git(["rev-parse", "HEAD"], primary)).stdout.trim();
@@ -1047,13 +1049,118 @@ it(
     try {
       const resume = () =>
         runPrMergeWorktreeCommand(["cleanup", ...args, "--execute"]);
-      expect((await resume()).stderr).toMatch(/unexpected primary drift/);
+      expect((await resume()).stderr).toMatch(/sibling registration drift/);
       await git(["update-ref", "refs/remotes/origin/main", "HEAD"], primary);
-      const result = await resume();
-      expect(result.stderr).toBe("");
-      expect(result.stdout).toContain("STATUS=removed");
+      expect((await resume()).stderr).toMatch(/sibling registration drift/);
     } finally {
       vi.unstubAllEnvs();
+    }
+  }),
+);
+it(
+  "approved removal continuation accepts only missing administrative HEAD",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { admin, resume } = await interrupted(primary, linked);
+    await rm(linked, { recursive: true });
+    await unlink(path.join(admin, "HEAD"));
+    const result = await resume();
+    expect(result.stderr).toBe("");
+    expect(await canonicalPath(admin)).toBeNull();
+  }),
+);
+it(
+  "approved removal continuation retries verified anchor retirement",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { anchor, resume, file } = await interrupted(primary, linked);
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    vi.mocked(unlink).mockImplementation(async (name) => {
+      if (name === anchor) throw Error("anchor busy");
+      await actual.unlink(name);
+    });
+    try {
+      expect((await resume()).stderr).toContain("anchor busy");
+      await readFile(file);
+    } finally {
+      vi.mocked(unlink).mockReset();
+    }
+    expect((await resume()).stderr).toBe("");
+    expect(await canonicalPath(anchor)).toBeNull();
+  }),
+);
+it(
+  "approved removal continuation finalizes a completed review without a lease after reservation failure",
+  withCheckout("plain", async ({ primary, linked }) => {
+    await git(["switch", "--detach"], linked);
+    const head = (await git(["rev-parse", "HEAD"], primary)).stdout.trim();
+    const cwd = process.cwd();
+    const comparable =
+      process.platform === "win32"
+        ? linked.replaceAll("\\", "/").toLowerCase()
+        : linked;
+    const lease = `.ephemeral/pr-432-${createHash("sha256").update(comparable).digest("hex")}-lease.json`;
+    const reservation = path.join(
+      primary,
+      ".ephemeral",
+      "pr-432-session-create-reservation.json",
+    );
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    try {
+      process.chdir(primary);
+      for (const [key, value] of Object.entries({
+        REPOSITORY: "owner/repo",
+        PR_NUMBER: "432",
+        PRIMARY_REPOSITORY_ROOT: primary,
+        WORKTREE_PATH: linked,
+        HEAD_SHA: head,
+        SESSION_COMPLETED: "yes",
+        LEASE_FILE: lease,
+        RETAIN_SESSION_REASON: "",
+      }))
+        vi.stubEnv(key, value);
+      vi.mocked(rm).mockImplementation(async (name, options) => {
+        if (name === reservation) throw Error("busy");
+        await actual.rm(name, options);
+      });
+      const result = await runPrReviewLeasesCommand(["cleanup-worktree"]);
+      vi.mocked(rm).mockReset();
+      expect(result.exitCode, result.stdout + result.stderr).not.toBe(0);
+      const anchor = await anchorPath(path.join(primary, ".git"), linked);
+      const { id } = JSON.parse(await readFile(anchor, "utf8"));
+      expect(result.stderr).toContain(`--resume-removal ${id}`);
+      const args = [
+        "cleanup-worktree",
+        "--repo",
+        primary,
+        "--worktree",
+        linked,
+        "--resume-removal",
+        id,
+        "--confirm-released",
+        "--execute",
+      ];
+      expect((await runPrReviewLeasesCommand(args)).exitCode).not.toBe(0);
+      const retry = await runPrReviewLeasesCommand([
+        ...args,
+        "--confirm-quiescent",
+      ]);
+      expect(retry.exitCode, retry.stderr).toBe(0);
+      for (const file of [
+        linked,
+        anchor,
+        reservation,
+        path.join(primary, lease),
+      ])
+        expect(await canonicalPath(file)).toBeNull();
+    } finally {
+      vi.mocked(rm).mockReset();
+      vi.unstubAllEnvs();
+      process.chdir(cwd);
     }
   }),
 );

@@ -843,10 +843,10 @@ export async function removeLinkedWorktree(
     head: string;
     branch: string;
     registration?: string;
-    selectedSiblings?: string[];
   },
   disposableFiles: readonly string[] = [],
   source: RemovalSource = "checkout",
+  review?: { binding: string; finalize: () => Promise<void> },
 ): Promise<void> {
   const registration =
     expected?.registration ?? (await checkoutRegistration(target));
@@ -901,9 +901,8 @@ export async function removeLinkedWorktree(
       source,
       disposableFiles,
       allowDirty,
-      source === "workspace"
-        ? JSON.stringify(expected?.selectedSiblings ?? [])
-        : undefined,
+      review?.binding,
+      review?.finalize,
     );
   });
 }
@@ -919,6 +918,7 @@ export async function removeVerifiedCheckout(
   files: readonly string[] = [],
   dirtyApproved = force,
   binding?: string,
+  finalize?: () => Promise<void>,
 ) {
   const canonicalTarget = record.realPath;
   if (
@@ -953,7 +953,7 @@ export async function removeVerifiedCheckout(
           record.physicalIdentity
         )
           throw Error("worktree registration changed before capture");
-        if (source !== "review") {
+        if (source !== "review" && source !== "rollback") {
           const refusal = await ignoredContentBlocker(
             canonicalTarget,
             directories,
@@ -1015,6 +1015,7 @@ export async function removeVerifiedCheckout(
       throw Error(
         "original administrative directory remains or is inaccessible",
       );
+    await finalize?.();
     await retireRemoval(proof, hold);
   } catch (error) {
     const owner = await readOwner(proof.anchor, proof.id);

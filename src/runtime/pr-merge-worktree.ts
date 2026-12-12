@@ -614,7 +614,10 @@ async function cleanup(
     }
   }
 
-  if (
+  if (worktreeRemoveFailed && stderr.includes("--resume-removal")) {
+    baseUpdateFailed = true;
+    stderr += "Base update deferred until removal completes.\n";
+  } else if (
     env.prState === "MERGED" &&
     !(headWorktreeReal === primaryWorktreeReal && primaryWorktreeDirty)
   ) {
