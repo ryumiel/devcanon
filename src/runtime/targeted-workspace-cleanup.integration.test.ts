@@ -115,6 +115,32 @@ describe("read-only checkout discovery", () => {
         ["stale", "stale-pointer", null],
       ]);
       expect(rows.every((row) => row.disposition === "retain")).toBe(true);
+      const marker = path.join(linked, ".git");
+      const original = await readFile(marker);
+      await rm(marker);
+      await writeFile(marker, "gitdir: ../primary/.git/worktrees/other\n");
+      expect((await runGitWorkspaceCleanupCommand(args)).stdout).toContain(
+        '"reason":"registration-mismatch"',
+      );
+      await writeFile(marker, original);
+      if (process.platform === "win32") {
+        const backlink = path.join(
+          repo,
+          ".git",
+          "worktrees",
+          "missing",
+          "gitdir",
+        );
+        const old = await readFile(backlink, "utf8");
+        await writeFile(
+          backlink,
+          old.replace(path.basename(root), path.basename(root).toUpperCase()),
+        );
+        expect((await runGitWorkspaceCleanupCommand(args)).stdout).toContain(
+          "missing-registered",
+        );
+        await writeFile(backlink, old);
+      }
       expect(
         await runGitWorkspaceCleanupCommand([...args, "--estimate-size"]),
       ).toEqual(run);

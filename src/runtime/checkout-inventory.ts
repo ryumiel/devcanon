@@ -1,4 +1,5 @@
-import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { lstat, open, opendir, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   CleanupUsageError,
@@ -47,20 +48,74 @@ export async function optionalStat(file: string) {
   }
 }
 
+async function readMarker(file: string, expected: BigIntStats) {
+  const handle = await open(file, "r");
+  try {
+    const actual = await handle.stat({ bigint: true });
+    if (
+      !actual.isFile() ||
+      actual.ino !== expected.ino ||
+      actual.dev !== expected.dev ||
+      actual.size !== expected.size ||
+      actual.nlink !== 1n ||
+      (await realpath(file)) !== file
+    )
+      throw Error("metadata changed during discovery");
+    const buffer = Buffer.alloc(8193);
+    const { bytesRead } = await handle.read(buffer);
+    if (BigInt(bytesRead) !== expected.size)
+      throw Error("metadata changed during read");
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+export const samePath = (a: string, b: string) => path.relative(a, b) === "";
+
+// Start from the repository's own administrative namespace. Do not follow
+// Git paths supplied by candidates, even when they appear to be local.
+async function readBindings(namespace: string, root: string) {
+  const bindings = new Map<string, string>();
+  if (!(await optionalStat(namespace))) return bindings;
+  await physicalDirectory(namespace);
+  for (const id of await readdir(namespace)) {
+    const admin = path.join(namespace, id);
+    try {
+      await physicalDirectory(admin);
+      const file = path.join(admin, "gitdir");
+      const stat = await optionalStat(file);
+      if (!stat?.isFile() || stat.nlink !== 1n || stat.size > 8192n) continue;
+      const pointer = path.resolve(
+        admin,
+        stripGitLineEnding(await readMarker(file, stat)),
+      );
+      if (samePath(path.dirname(path.dirname(pointer)), root))
+        bindings.set(admin, pointer);
+    } catch {
+      /* An unreadable binding cannot establish a match. */
+    }
+  }
+  return bindings;
+}
+
 async function classify(
   directory: string,
   registration: string | undefined,
   namespace: string,
+  bindings: Map<string, string>,
 ) {
   const stat = await optionalStat(directory);
   if (!stat) return registration ? "missing-registered" : "disappeared";
   if (stat.isSymbolicLink()) return "linked-path";
   if (!stat.isDirectory()) return "non-directory";
   await physicalDirectory(directory);
-  if (registration) return registration;
+  if (registration === "primary" || registration === "registration-mismatch")
+    return registration;
   const pointer = path.join(directory, ".git");
   const metadata = await optionalStat(pointer);
   if (!metadata) {
+    if (registration) return "registration-mismatch";
     if (
       (await optionalStat(path.join(directory, "HEAD"))) ||
       (await optionalStat(path.join(directory, "objects")))
@@ -68,15 +123,23 @@ async function classify(
       return "possible-bare-repository";
     return "residual-candidate";
   }
-  if (metadata.isDirectory()) return "other-repository";
+  if (metadata.isDirectory())
+    return registration ? "registration-mismatch" : "other-repository";
   if (!metadata.isFile() || metadata.nlink !== 1n || metadata.size > 8192n)
     return "unsafe-metadata";
   const match = /^gitdir: ([^\r\n\0]+)\r?\n?$/u.exec(
-    await readFile(pointer, "utf8"),
+    await readMarker(pointer, metadata),
   );
   if (!match) return "ambiguous-pointer";
   // Compare lexically only. Never open a candidate-supplied Git directory.
-  return path.dirname(path.resolve(directory, match[1])) === namespace
+  const admin = path.resolve(directory, match[1]);
+  if (registration)
+    return [...bindings].some(
+      ([known, back]) => samePath(known, admin) && samePath(pointer, back),
+    )
+      ? registration
+      : "registration-mismatch";
+  return samePath(path.dirname(admin), namespace)
     ? "stale-pointer"
     : "foreign-pointer";
 }
@@ -89,14 +152,10 @@ async function estimate(directory: string) {
     const current = pending.pop();
     if (!current) break;
     await physicalDirectory(current);
-    const names = await readdir(current);
-    if (
-      names.some((name) =>
-        [".git", "head", "objects"].includes(name.toLowerCase()),
-      )
-    )
-      return null;
-    for (const name of names) {
+    for (const marker of [".git", "HEAD", "objects"])
+      if (await optionalStat(path.join(current, marker))) return null;
+    for await (const { name } of await opendir(current)) {
+      if ([".git", "head", "objects"].includes(name.toLowerCase())) return null;
       if (--budget < 0) return null;
       const child = path.join(current, name);
       const stat = await lstat(child, { bigint: true });
@@ -151,9 +210,13 @@ export function discoverCheckouts(
       ),
       "worktrees",
     );
+    const bindings = await readBindings(namespace, root);
     const names = new Set(await readdir(root));
     for (const record of records)
-      if (path.dirname(path.resolve(record.path)) === root)
+      if (
+        samePath(path.dirname(path.resolve(record.path)), root) &&
+        ![...names].some((name) => samePath(path.join(root, name), record.path))
+      )
         names.add(path.basename(record.path));
     const fields: Array<[string, string]> = [
       ["MODE", "dry-run"],
@@ -177,7 +240,7 @@ export function discoverCheckouts(
                 : "registered";
       let reason: string;
       try {
-        reason = await classify(directory, registered, namespace);
+        reason = await classify(directory, registered, namespace, bindings);
       } catch (error) {
         reason = "unavailable";
         fields.push([
