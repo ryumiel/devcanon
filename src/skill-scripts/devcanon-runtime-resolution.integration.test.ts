@@ -168,7 +168,10 @@ describe("devcanon-runtime resolver", () => {
           "-c",
           [
             "unset DEVCANON_RUNTIME_DIR",
+            // Model Git Bash only when the host also supplies its realpath utility.
+            "if command -v realpath >/dev/null 2>&1; then",
             'pwd() { if [[ "${1:-}" == -P && "$PWD" == */devcanon-runtime/scripts ]]; then builtin pwd -L; else builtin pwd "$@"; fi; }',
+            "fi",
             'resolver=$1; shift; source "$resolver" "$@"',
           ].join("\n"),
           "bash",

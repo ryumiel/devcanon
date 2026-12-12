@@ -337,10 +337,14 @@ describe("devcanon-runtime source validation", () => {
     const runtimeDir = path.join(config.library.skillsDir, "devcanon-runtime");
     const shellPath = path.join(runtimeDir, "scripts", "devcanon-runtime.sh");
     const resolverPath = path.join(runtimeDir, "scripts", "resolve-bash.mjs");
-    const currentShell = await readFile(shellPath, "utf8");
-    const currentResolver = await readFile(resolverPath, "utf8");
-    await writeFile(shellPath, legacyShellAdapter(currentShell));
-    await writeFile(resolverPath, legacyResolverAdapter(currentResolver));
+    await writeFile(
+      shellPath,
+      await readFile("src/__test-helpers__/legacy-runtime-shell.txt"),
+    );
+    await writeFile(
+      resolverPath,
+      await readFile("src/__test-helpers__/legacy-runtime-resolver.txt"),
+    );
 
     await expect(
       validateDevcanonRuntime(runtimeDir, { operation: "compose" }),
@@ -593,71 +597,3 @@ describe("devcanon-runtime source validation", () => {
     ).resolves.toBeUndefined();
   });
 });
-
-function legacyShellAdapter(current: string): string {
-  return current
-    .replace(
-      [
-        '  local js_entrypoint="$script_dir/runtime/devcanon-runtime.mjs"',
-        '  [ -f "$js_entrypoint" ] || runtime_error "devcanon-runtime bundle missing: $js_entrypoint"',
-        '  command -v node >/dev/null 2>&1 || runtime_error "node is required for devcanon-runtime typed helpers"',
-        "  unset DEBUG NODE_OPTIONS",
-        '  exec node "$js_entrypoint" runtime "$@"',
-      ].join("\n"),
-      [
-        '  local js_entrypoint="$script_dir/runtime/cli.js"',
-        '  [ -f "$js_entrypoint" ] || runtime_error "devcanon-runtime JS entrypoint missing: $js_entrypoint"',
-        '  command -v node >/dev/null 2>&1 || runtime_error "node is required for devcanon-runtime typed helpers"',
-        "  unset DEBUG NODE_OPTIONS",
-        '  exec node "$js_entrypoint" "$@"',
-      ].join("\n"),
-    )
-    .replace(
-      [
-        '  local js_entrypoint="$script_dir/runtime/devcanon-runtime.mjs"',
-        '  [ -f "$js_entrypoint" ] || runtime_error "devcanon-runtime bundle missing: $js_entrypoint"',
-        '  command -v node >/dev/null 2>&1 || runtime_error "node is required for devcanon-runtime bootstrap"',
-        '  exec node "$js_entrypoint" bootstrap "$@"',
-      ].join("\n"),
-      [
-        '  local js_entrypoint="$script_dir/runtime/bootstrap-cli.js"',
-        '  [ -f "$js_entrypoint" ] || runtime_error "devcanon-runtime bootstrap entrypoint missing: $js_entrypoint"',
-        '  command -v node >/dev/null 2>&1 || runtime_error "node is required for devcanon-runtime bootstrap"',
-        '  exec node "$js_entrypoint" "$@"',
-      ].join("\n"),
-    );
-}
-
-function legacyResolverAdapter(current: string): string {
-  return current
-    .replace(
-      'const cliPath = path.join(scriptDir, "runtime", "devcanon-runtime.mjs");',
-      'const cliPath = path.join(scriptDir, "runtime", "cli.js");',
-    )
-    .replaceAll(
-      "devcanon-runtime bundle missing",
-      "devcanon-runtime JS entrypoint missing",
-    )
-    .replace(
-      [
-        "const child = spawnSync(",
-        "  process.execPath,",
-        '  [cliPath, "runtime", "resolve-bash"],',
-        "  {",
-        '    encoding: "utf8",',
-        "    env: process.env,",
-        '    input: "",',
-        "    windowsHide: true,",
-        "  },",
-        ");",
-      ].join("\n"),
-      [
-        'const child = spawnSync(process.execPath, [cliPath, "resolve-bash"], {',
-        '  encoding: "utf8",',
-        "  env: process.env,",
-        '  input: "",',
-        "  windowsHide: true,",
-        "});",
-      ].join("\n"),
-    );
-}
