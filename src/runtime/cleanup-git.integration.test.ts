@@ -82,7 +82,7 @@ function withCheckout(
 
 // Each child signals its first unsuccessful lock acquisition. The parent
 // releases the barrier only after both processes have bound their targets.
-function contender(primary: string, target: string) {
+function contender(primary: string, target: string, workspace = false) {
   const child = spawn(
     process.execPath,
     [
@@ -103,10 +103,15 @@ function contender(primary: string, target: string) {
  };
  syncBuiltinESMExports();
  const {removeLinkedWorktree}=await import("./src/runtime/cleanup-git.ts");
- await removeLinkedWorktree(process.argv[1],process.argv[2]);
+ if(process.argv[3]==="workspace"){
+ const {runGitWorkspaceCleanupCommand}=await import("./src/runtime/git-workspace-cleanup.ts");
+ const result=await runGitWorkspaceCleanupCommand(["--repo",process.argv[1],"--execute","--retain-worktree",process.argv[2]]);
+ if(!result.stdout.includes("default-checkout-fast-forwarded"))throw Error(JSON.stringify(result));
+ }else await removeLinkedWorktree(process.argv[1],process.argv[2]);
  `,
       primary,
       target,
+      workspace ? "workspace" : "primitive",
     ],
     { windowsHide: true, timeout: 25000 },
   );
@@ -125,6 +130,75 @@ function contender(primary: string, target: string) {
 }
 
 describe("repository removal coordination", () => {
+  it(
+    "blocks a workspace primary switch while another removal verifies",
+    withCheckout("plain", async ({ primary, linked }) => {
+      await git(["checkout", "-b", "pending"], primary);
+      const result = await withCleanupLock(primary, async () => {
+        const child = contender(primary, linked, true);
+        await child.waiting;
+        expect(
+          (await git(["branch", "--show-current"], primary)).stdout.trim(),
+        ).toBe("pending");
+        return child;
+      });
+      expect(await result.finished).toEqual({
+        code: 0,
+        errors: expect.any(String),
+      });
+      expect(
+        (await git(["branch", "--show-current"], primary)).stdout.trim(),
+      ).toBe("main");
+    }),
+  );
+  it(
+    "preserves a locked offline sibling without treating it as drift",
+    withCheckout("plain", async ({ root, primary, linked }) => {
+      const offline = path.join(root, "offline");
+      await git(["worktree", "add", "--detach", offline], primary);
+      await git(["worktree", "lock", offline], primary);
+      await rm(offline, { recursive: true });
+      await removeLinkedWorktree(primary, linked);
+      expect(
+        (await collectWorktrees(primary, true)).some((entry) => entry.locked),
+      ).toBe(true);
+    }),
+  );
+  it(
+    "detects replacement of a detached sibling with the same commit",
+    withCheckout("plain", async ({ root, primary, linked }) => {
+      const sibling = path.join(root, "other");
+      await git(["worktree", "add", "--detach", sibling], primary);
+      const records = await collectWorktrees(primary, true, true);
+      const selected = records.find((entry) => entry.realPath === linked);
+      if (!selected) throw Error("fixture");
+      await git(["worktree", "remove", linked], primary);
+      await git(
+        ["worktree", "move", sibling, path.join(root, "moved")],
+        primary,
+      );
+      await git(["worktree", "add", "--detach", sibling], primary);
+      await expect(
+        verifyRemoval(primary, selected, records, { exitCode: 0, stderr: "" }),
+      ).rejects.toThrow("unrelated worktree changed");
+    }),
+  );
+  it(
+    "preserves operation failure if lock release also fails",
+    withCheckout("plain", async ({ primary }) => {
+      await expect(
+        withCleanupLock(primary, async () => {
+          await writeFile(
+            path.join(primary, ".git", "devcanon-cleanup.lock", "held"),
+            "hold",
+          );
+          throw Error("directory=present registration=absent");
+        }),
+      ).rejects.toThrow(
+        /directory=present registration=absent.*cannot release/,
+      );
+    }),
+  );
   it(
     "refuses a same-branch replacement while waiting",
     withCheckout("plain", async ({ root, primary, linked }) => {

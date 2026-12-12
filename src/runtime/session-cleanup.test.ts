@@ -106,6 +106,9 @@ async function controlledCleanup(primaryBranch = "main") {
   }
   register(primary, primaryBranch);
 
+  vi.spyOn(cleanupGit, "withCleanupLock").mockImplementation(
+    async (_repo, run) => run(),
+  );
   vi.spyOn(cleanupGit, "isInsideWorktree").mockImplementation(async (repo) =>
     worktrees.has(repo),
   );

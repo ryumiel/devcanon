@@ -56,6 +56,9 @@ async function controlledTarget() {
     symbolic: false,
     branchDeleteError: "",
   };
+  vi.spyOn(cleanupGit, "withCleanupLock").mockImplementation(
+    async (_repo, run) => run(),
+  );
   function record(
     directory: string,
     name: string,

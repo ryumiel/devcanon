@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as cleanupGit from "./cleanup-git.js";
 import {
   reduceCleanup,
@@ -7,6 +7,11 @@ import {
 } from "./pr-merge-worktree.js";
 
 vi.mock("./cleanup-git.js", { spy: true });
+beforeEach(() => {
+  vi.mocked(cleanupGit.withCleanupLock).mockImplementation(async (_repo, run) =>
+    run(),
+  );
+});
 
 describe("PR merge worktree preflight reducer", () => {
   const base = {

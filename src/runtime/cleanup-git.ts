@@ -28,6 +28,7 @@ export interface WorktreeRecord {
   locked: boolean;
   lockedReason: string;
   prunable: boolean;
+  physicalIdentity?: string;
 }
 
 export async function git(
@@ -139,6 +140,7 @@ export async function currentBranch(cwd: string): Promise<string> {
 export async function collectWorktrees(
   cwd: string,
   includeUnavailable = false,
+  snapshot = false,
 ): Promise<WorktreeRecord[]> {
   const result = await git(["worktree", "list", "--porcelain", "-z"], cwd);
   const records: WorktreeRecord[] = [];
@@ -153,7 +155,13 @@ export async function collectWorktrees(
     } else {
       const real = await canonicalPath(current.path);
       if (real !== null) {
-        records.push({ ...current, realPath: real });
+        records.push({
+          ...current,
+          realPath: real,
+          ...(snapshot
+            ? { physicalIdentity: await checkoutRegistration(real) }
+            : {}),
+        });
       } else if (includeUnavailable) {
         records.push(current);
       }
@@ -783,13 +791,19 @@ export async function removeLinkedWorktree(
   const registration =
     expected?.registration ?? (await checkoutRegistration(target));
   return withCleanupLock(primary, async () => {
-    const records = await collectWorktrees(primary, true);
+    const records = await collectWorktrees(primary, true, true);
     const canonicalTarget = await requireCanonicalDirectory(
       target,
       "cleanup target",
     );
     const record = records.find((entry) => entry.realPath === canonicalTarget);
-    if (!record || record === records[0] || record.locked) {
+    if (
+      !record ||
+      record === records[0] ||
+      record.locked ||
+      record.prunable ||
+      !record.physicalIdentity
+    ) {
       throw new Error(`protected or unregistered worktree: ${target}`);
     }
     if (
@@ -860,11 +874,21 @@ export async function withCleanupLock<T>(
       await delay(50);
     }
   }
+  const result = await Promise.resolve()
+    .then(run)
+    .then(
+      (value) => ({ ok: true as const, value }),
+      (error) => ({ ok: false as const, error }),
+    );
   try {
-    return await run();
-  } finally {
     await rmdir(lock);
+  } catch (error) {
+    throw Error(
+      `${result.ok ? "" : String(result.error)} cannot release ${lock}: ${error}. Reconcile before retry`,
+    );
   }
+  if (!result.ok) throw result.error;
+  return result.value;
 }
 
 export async function observePath(target: string): Promise<string> {
@@ -896,6 +920,11 @@ export async function verifyRemoval(
     )
       ? "present"
       : "absent";
+    for (const addition of remaining.filter(
+      (entry) => !records.some((old) => old.path === entry.path),
+    )) {
+      errors.push(`unexpected registration during removal: ${addition.path}`);
+    }
     for (const unrelated of records.filter(
       (entry) => entry !== record && !entry.prunable,
     )) {
@@ -907,7 +936,9 @@ export async function verifyRemoval(
             entry.locked === unrelated.locked &&
             !entry.prunable,
         ) ||
-        !(await canonicalPath(unrelated.realPath))
+        (unrelated.physicalIdentity &&
+          (await checkoutRegistration(unrelated.realPath)) !==
+            unrelated.physicalIdentity)
       ) {
         errors.push(
           `unrelated worktree changed during removal: ${unrelated.path}`,

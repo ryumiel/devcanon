@@ -119,6 +119,9 @@ describe("git workspace cleanup command", () => {
 
     const localRefs = hasLocalDefault ? [baseRef, featureRef] : [featureRef];
     const refs = new Set([...localRefs, remoteRef]);
+    vi.spyOn(cleanupGit, "withCleanupLock").mockImplementation(
+      async (_repo, run) => run(),
+    );
     vi.spyOn(cleanupGit, "isInsideWorktree").mockResolvedValue(true);
     vi.spyOn(cleanupGit, "isBareRepository").mockResolvedValue(false);
     vi.spyOn(cleanupGit, "showTopLevel").mockResolvedValue(primary);

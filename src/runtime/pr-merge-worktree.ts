@@ -19,6 +19,7 @@ import {
   validateDisposableDirectories,
   validateDisposableFiles,
   validateSha,
+  withCleanupLock,
   worktreeStatus,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
@@ -606,16 +607,23 @@ async function cleanup(
     env.prState === "MERGED" &&
     !(headWorktreeReal === primaryWorktreeReal && primaryWorktreeDirty)
   ) {
-    const checkout = await git(
-      ["checkout", env.prBaseBranch],
-      primaryWorktreeReal,
-      [0, 1],
-    );
-    const pull =
-      checkout.exitCode === 0
-        ? await git(["pull", "--ff-only"], primaryWorktreeReal, [0, 1])
-        : { exitCode: 1 };
-    baseUpdateFailed = checkout.exitCode !== 0 || pull.exitCode !== 0;
+    try {
+      await withCleanupLock(primaryWorktreeReal, async () => {
+        const checkout = await git(
+          ["checkout", env.prBaseBranch],
+          primaryWorktreeReal,
+          [0, 1],
+        );
+        const pull =
+          checkout.exitCode === 0
+            ? await git(["pull", "--ff-only"], primaryWorktreeReal, [0, 1])
+            : { exitCode: 1 };
+        baseUpdateFailed = checkout.exitCode !== 0 || pull.exitCode !== 0;
+      });
+    } catch (error) {
+      baseUpdateFailed = true;
+      stderr += `${error}\n`;
+    }
   }
 
   const localBranchExists = await showRefExists(
@@ -638,14 +646,33 @@ async function cleanup(
     !headBranchProtected &&
     !branchStillCheckedOut;
   if (canDeleteLocal) {
-    localDeleteFailed =
-      (
-        await git(
-          ["branch", "-D", env.prHeadBranch],
-          primaryWorktreeReal,
-          [0, 1],
-        )
-      ).exitCode !== 0;
+    try {
+      localDeleteFailed = await withCleanupLock(
+        primaryWorktreeReal,
+        async () => {
+          if (
+            (await branchCheckedOut(primaryWorktreeReal, env.prHeadBranch)) ||
+            (await revParse(
+              primaryWorktreeReal,
+              `refs/heads/${env.prHeadBranch}`,
+            )) !== env.prHeadSha
+          )
+            return true;
+          return (
+            (
+              await git(
+                ["branch", "-D", env.prHeadBranch],
+                primaryWorktreeReal,
+                [0, 1],
+              )
+            ).exitCode !== 0
+          );
+        },
+      );
+    } catch (error) {
+      localDeleteFailed = true;
+      stderr += `${error}\n`;
+    }
   }
 
   let originMatchesBase = true;
