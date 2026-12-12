@@ -35,6 +35,7 @@ import {
   createPrReviewResultValidationContext,
   validatePrReviewResultCommandAuthority,
 } from "./pr-review-result-validation.js";
+import { continueRemoval } from "./removal-continuation.js";
 import { runTargetedCleanup } from "./targeted-workspace-cleanup.js";
 
 import {
@@ -339,6 +340,40 @@ export async function runPrReviewLeasesCommand(
           async () => ok(await inspectWorktree()),
         );
       case "cleanup-worktree":
+        if (commandArgs.includes("--resume-removal"))
+          return await withReviewMutationReservation(
+            "cleanup-worktree",
+            async () => {
+              const identity = await readCleanupIdentity();
+              if (
+                path.resolve(commandArgs[3] ?? "") !== identity.worktreePath ||
+                path.resolve(commandArgs[1] ?? "") !== identity.primaryRoot
+              )
+                throw Error("wrong review checkout");
+              if (optionalEnv("RETAIN_SESSION_REASON"))
+                throw Error("session retained");
+              const lease = await readRequiredJson<PrReviewLease>(
+                identity.primaryRoot,
+                identity.leaseFile,
+                "lease file",
+              );
+              assertExistingLeaseIdentity(lease, identity);
+              validateLeaseShape(lease);
+              const result = await continueRemoval(
+                commandArgs,
+                "review",
+                leaseBinding(lease),
+              );
+              if (commandArgs.includes("--execute"))
+                await recordCleanupMetadata(
+                  identity,
+                  lease.state,
+                  "removed",
+                  false,
+                );
+              return result;
+            },
+          );
         return await withReviewMutationReservation(
           "cleanup-worktree",
           async () => ok(await cleanupWorktree()),
@@ -4154,17 +4189,31 @@ async function inspectWorktree(): Promise<string> {
   return cleanupOutput("inspect", decision);
 }
 
+function leaseBinding(lease: PrReviewLease) {
+  return sha256Text(JSON.stringify({ ...lease, cleanup: undefined }));
+}
 async function removeReviewCheckout(
   primary: string,
   target: string,
   registration: string,
   force: boolean,
+  binding?: string,
 ) {
   const records = await collectWorktrees(primary, true, true);
   const record = records.find((entry) => entry.realPath === target);
   if (!record || record.physicalIdentity !== registration)
     throw Error("review worktree registration changed");
-  await removeVerifiedCheckout(primary, record, records, force);
+  await removeVerifiedCheckout(
+    primary,
+    record,
+    records,
+    force,
+    [],
+    "review",
+    [],
+    force,
+    binding,
+  );
 }
 
 async function cleanupWorktree(): Promise<string> {
@@ -4214,6 +4263,13 @@ async function finishCleanup(
       identity.worktreePath,
       registration,
       decision.forceRemoveAllowed,
+      leaseBinding(
+        await readRequiredJson<PrReviewLease>(
+          identity.primaryRoot,
+          identity.leaseFile,
+          "lease file",
+        ),
+      ),
     );
   } catch (error) {
     if (shouldRecordCleanupMetadata(decision)) {

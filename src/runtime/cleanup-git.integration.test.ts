@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { link, lstat, symlink, unlink } from "node:fs/promises";
+import { link, lstat, rename, symlink, unlink } from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +12,7 @@ import {
   validateDestination,
 } from "./checkout-junctions.js";
 import {
+  branchHold,
   canonicalPath,
   checkoutRegistration,
   collectWorktrees,
@@ -23,6 +24,8 @@ import {
 } from "./cleanup-git.js";
 import { runGitWorkspaceCleanupCommand } from "./git-workspace-cleanup.js";
 import { runPrMergeWorktreeCommand } from "./pr-merge-worktree.js";
+import { captureRemoval } from "./removal-continuation.js";
+import { anchorPath, readOwner, saveOwner } from "./removal-owner.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -86,6 +89,11 @@ function withCheckout(
       }
       await check({ root, primary, linked });
     } finally {
+      const key = await anchorPath(
+        path.join(root, "primary", ".git"),
+        path.join(root, "linked"),
+      );
+      await rm(key, { force: true });
       await cleanupTempDir(root);
     }
   };
@@ -743,5 +751,281 @@ it.runIf(process.platform === "win32")(
       vi.unstubAllEnvs();
       vi.mocked(unlink).mockReset();
     }
+  }),
+);
+async function interrupted(
+  primary: string,
+  linked: string,
+  source: "checkout" | "targeted" = "checkout",
+) {
+  return withCleanupLock(primary, async () => {
+    const records = await collectWorktrees(primary, true, true);
+    const record = records.find((r) => r.realPath === linked);
+    if (!record) throw Error("fixture missing");
+    const hold = record.branch
+      ? await branchHold(primary, record.branch, true)
+      : "";
+    if (hold) await mkdir(hold);
+    const admin = (
+      await git(["rev-parse", "--absolute-git-dir"], linked)
+    ).stdout.trim();
+    const { id, file, anchor } = await captureRemoval(
+      primary,
+      record,
+      records,
+      hold,
+      ["ignored"],
+      source,
+    );
+    const args = [
+      "--repo",
+      primary,
+      "--worktree",
+      linked,
+      "--resume-removal",
+      id,
+      "--confirm-released",
+    ];
+    const resume = (mode = "--execute") =>
+      runGitWorkspaceCleanupCommand([...args, mode]);
+    return { admin, hold, file, resume, args, anchor, id };
+  });
+}
+describe("approved removal continuation", () => {
+  for (const state of ["both", "directory", "registration", "absent"]) {
+    it(
+      `finishes the original operation from ${state}`,
+      withCheckout("plain", async ({ primary, linked, root }) => {
+        const sentinel = path.join(root, "sentinel");
+        await writeFile(sentinel, "shared");
+        await mkdir(path.join(linked, "ignored"));
+        await link(sentinel, path.join(linked, "ignored/shared"));
+        const { admin, hold, file, resume } = await interrupted(
+          primary,
+          linked,
+        );
+        if (state === "absent" || state === "registration")
+          await rm(linked, { recursive: true });
+        else await unlink(path.join(linked, ".git"));
+        if (state === "absent" || state === "directory")
+          await rm(admin, { recursive: true });
+        const preview = await resume("--dry-run");
+        expect(preview.stderr).toBe("");
+        expect(preview.stdout).toContain("STATUS=eligible");
+        const result = await resume();
+        expect(result.stderr).toBe("");
+        expect(result.stdout).toContain(
+          state === "absent" ? "STATUS=already-absent" : "STATUS=removed",
+        );
+        for (const name of [linked, admin, file, hold])
+          expect(await canonicalPath(name)).toBeNull();
+        expect(await readFile(sentinel, "utf8")).toBe("shared");
+        expect(await collectWorktrees(primary, true)).toHaveLength(1);
+        await mkdir(linked);
+        await writeFile(path.join(linked, "new"), "safe");
+        expect((await resume()).exitCode).not.toBe(0);
+        expect(await readFile(path.join(linked, "new"), "utf8")).toBe("safe");
+      }),
+    );
+  }
+  it(
+    "retains new data, changed content and tampered proof",
+    withCheckout("plain", async ({ primary, linked }) => {
+      const { resume, file, hold, args } = await interrupted(primary, linked);
+      expect(
+        (
+          await runGitWorkspaceCleanupCommand([
+            ...args.slice(0, -1),
+            "--execute",
+          ])
+        ).exitCode,
+      ).not.toBe(0);
+      const extra = path.join(linked, "user");
+      await writeFile(extra, "user");
+      expect((await resume()).stderr).toMatch(/unexpected entry/);
+      await unlink(extra);
+      await writeFile(path.join(linked, ".gitignore"), "user");
+      expect((await resume()).stderr).toMatch(/changed entry/);
+      await writeFile(file, "{}");
+      expect((await resume()).stderr).toMatch(/changed removal proof/);
+      expect(await canonicalPath(hold)).toBe(hold);
+    }),
+  );
+  it(
+    "rejects an inserted admin lock and same-path substitution",
+    withCheckout("plain", async ({ primary, linked, root }) => {
+      const { resume, admin } = await interrupted(primary, linked);
+      await writeFile(path.join(admin, "locked"), "retain");
+      expect((await resume()).stderr).toMatch(/protected/);
+      await unlink(path.join(admin, "locked"));
+      await rename(linked, path.join(root, "old"));
+      await mkdir(linked);
+      expect((await resume()).stderr).toMatch(/replaced checkout/);
+    }),
+  );
+});
+it(
+  "approved removal continuation requires a stopped process and explicit quiescence after interruption",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `
+ import {mkdir,unlink} from "node:fs/promises";
+ import {branchHold,collectWorktrees,withCleanupLock} from "./src/runtime/cleanup-git.ts";
+ import {captureRemoval} from "./src/runtime/removal-continuation.ts";
+ const [primary,linked]=process.argv.slice(1);
+ await withCleanupLock(primary,async()=>{
+ const records=await collectWorktrees(primary,true,true);
+ const selected=records.find(r=>r.realPath===linked);
+ const hold=await branchHold(primary,selected.branch,true);
+ await mkdir(hold);
+ const receipt=await captureRemoval(primary,selected,records,hold,[],"targeted");
+ await unlink(linked+"/.git");
+ process.stdout.write(receipt.id);
+ await new Promise(()=>setInterval(()=>{},1000));
+ });`,
+        primary,
+        linked,
+      ],
+      { windowsHide: true, timeout: 30000 },
+    );
+    const closed = once(child, "close");
+    const id = await Promise.race([
+      once(child.stdout, "data").then(([v]) => String(v)),
+      closed.then(() => {
+        throw Error("fixture exited before interruption");
+      }),
+    ]);
+    const args = [
+      "--repo",
+      primary,
+      "--worktree",
+      linked,
+      "--resume-removal",
+      id,
+      "--confirm-released",
+      "--execute",
+    ];
+    const retry = () =>
+      runGitWorkspaceCleanupCommand([...args, "--confirm-quiescent"]);
+    try {
+      expect((await retry()).stderr).toMatch(/still active/);
+    } finally {
+      child.kill("SIGKILL");
+      await closed;
+    }
+    expect((await runGitWorkspaceCleanupCommand(args)).stderr).toMatch(
+      /unverified cleanup lock/,
+    );
+    const anchor = await anchorPath(path.join(primary, ".git"), linked);
+    const owner = await readOwner(anchor, id);
+    const oldClaim = `${anchor}.${id}.${owner.lockId.replaceAll(":", "-")}.0`;
+    await saveOwner(oldClaim, owner, true);
+    const retries = await Promise.all([retry(), retry()]);
+    const completed = retries.filter((r) => r.exitCode === 0);
+    expect(completed, retries.map((r) => r.stderr).join(" ")).toHaveLength(1);
+    expect(completed[0].stdout).toContain("BRANCH=removed");
+    expect(await canonicalPath(oldClaim)).toBeNull();
+    expect(await canonicalPath(linked)).toBeNull();
+    expect(
+      await canonicalPath(path.join(primary, ".git/devcanon-cleanup.lock")),
+    ).toBeNull();
+  }),
+);
+it(
+  "approved removal continuation refuses a same-tip replacement branch",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { resume } = await interrupted(primary, linked);
+    await git(["update-ref", "-d", "refs/heads/feature/delivered"], primary);
+    await git(["update-ref", "refs/heads/feature/delivered", "HEAD"], primary);
+    expect((await resume()).stderr).toMatch(/branch/);
+    expect(await canonicalPath(linked)).toBe(linked);
+  }),
+);
+it(
+  "approved removal continuation stops on interruption and completes the unchanged remainder once",
+  withCheckout("plain", async ({ primary, linked }) => {
+    await git(["switch", "--detach"], linked);
+    const { resume } = await interrupted(primary, linked);
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    vi.mocked(unlink).mockImplementationOnce(async (name) => {
+      await actual.unlink(name);
+      throw Error("simulated interruption");
+    });
+    try {
+      expect((await resume()).stderr).toMatch(/simulated interruption/);
+      const result = await resume();
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toContain("STATUS=removed");
+    } finally {
+      vi.mocked(unlink).mockReset();
+    }
+  }),
+);
+it(
+  "reports verified absence independently of a nonzero Git exit",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const records = await collectWorktrees(primary, true, true);
+    await git(["worktree", "remove", linked], primary);
+    const warning = vi
+      .spyOn(process, "emitWarning")
+      .mockImplementation(() => {});
+    try {
+      await verifyRemoval(primary, records[1], records, {
+        exitCode: 255,
+        stderr: "fixture failure",
+      });
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining("fixture failure"),
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  }),
+);
+it(
+  "approved removal continuation recognizes an interrupted paired ref deletion",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { resume, anchor, id, hold } = await interrupted(
+      primary,
+      linked,
+      "targeted",
+    );
+    await git(["worktree", "remove", linked], primary);
+    await saveOwner(anchor, {
+      ...(await readOwner(anchor, id)),
+      deletingBranch: true,
+    });
+    await git(["update-ref", "-d", "refs/heads/feature/delivered"], primary);
+    const result = await resume();
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("BRANCH=already-absent");
+    expect(await canonicalPath(hold)).toBeNull();
+  }),
+);
+it(
+  "approved removal continuation blocks a live recorded child and wrong workflow",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { resume, anchor, id, args } = await interrupted(primary, linked);
+    await saveOwner(anchor, {
+      ...(await readOwner(anchor, id)),
+      childPid: process.pid,
+    });
+    expect((await resume()).stderr).toMatch(/child/);
+    const wrong = await runPrMergeWorktreeCommand([
+      "cleanup",
+      ...args,
+      "--execute",
+    ]);
+    expect(wrong.stderr).toMatch(/wrong removal workflow/);
+    expect(await canonicalPath(linked)).toBe(linked);
   }),
 );

@@ -21,6 +21,39 @@ file bytes only for unmarked candidates, with a 10,000-entry budget per
 candidate. Null means unavailable or skipped, including for nested Git markers
 or links. All results require independent ownership and consumer checks.
 
+## Continue an approved removal
+
+Use the original primary checkout and execution environment. Before the first
+mutation the shared remover binds a manifest in the common Git directory
+(`devcanon-removal-<digest>.json`) to an independent per-user temporary record.
+Use the failure's digest. After a process crash, match the original selection,
+owner and registration to the surviving operation before using its digest.
+Missing evidence, including a cleared temporary directory, blocks continuation.
+Never copy, edit or recreate a proof.
+
+```bash
+bash "$SKILL_DIR/scripts/git-workspace-cleanup.sh" \
+  --repo "$PRIMARY" --worktree "$ABSOLUTE_TARGET" --resume-removal "$DIGEST" \
+  --confirm-released --dry-run
+```
+
+Use exactly this order. Replace `--dry-run` with `--execute` after checking
+the same scope. PR merge and review owners pass these arguments to their
+original runtime subcommand (`cleanup` or `cleanup-worktree`) with the same
+caller context. Never switch workflows to bypass an ownership refusal.
+`--confirm-released` asserts continued exclusive custody, unchanged approval,
+no new work or hidden attributes, and no outstanding consumer, Git child or
+host effect. Append `--confirm-quiescent` only after independently verifying
+that the original holder and its children stopped and the remaining lock is
+the one abandoned by that operation. A dead PID or old timestamp is insufficient.
+
+Verify directory and registration absence and follow the reported branch
+outcome. A paired targeted operation also rechecks the selected local branch.
+Workspace, merge and review owners handle their remaining obligations separately.
+Retry only after checking partial effects and resolving the blocker. Release
+no additional resources on a stale replay. Keep new or uncertain data intact.
+The separate residual route below retains its own approval requirements.
+
 ## Exact residual cleanup
 
 This separate route covers an exceptional failure where Git registration

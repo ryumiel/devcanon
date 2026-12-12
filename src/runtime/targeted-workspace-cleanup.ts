@@ -253,6 +253,7 @@ async function inspectAndCleanTarget(
               registration: boundRegistration,
             },
             target.disposableFiles,
+            "targeted",
           );
           worktree = {
             status: "removed",

@@ -27,6 +27,7 @@ import {
   worktreeStatus,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
+import { continueRemoval } from "./removal-continuation.js";
 import { runResidualCleanup } from "./residual-cleanup.js";
 import {
   type CleanupTarget,
@@ -73,6 +74,7 @@ export async function runGitWorkspaceCleanupCommand(
   args: readonly string[],
 ): Promise<RuntimeCommandOutcome> {
   try {
+    if (args.includes("--resume-removal")) return await continueRemoval(args);
     if (
       args.some((flag) =>
         [
@@ -457,6 +459,7 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
             registration: fact.record.physicalIdentity,
           },
           parsed.disposableFiles,
+          "workspace",
         );
         fact.status = "removed";
         fact.reason = "directory-and-registration-removal-verified";

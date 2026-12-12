@@ -8,6 +8,8 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { TextDecoder, promisify } from "node:util";
 import { planJunctions, prepareJunctions } from "./checkout-junctions.js";
+import { type RemovalSource, captureRemoval } from "./removal-continuation.js";
+import { readOwner, retireRemoval, saveOwner } from "./removal-owner.js";
 
 const execFileAsync = promisify(execFile);
 const localInspection = new AsyncLocalStorage<boolean>();
@@ -38,9 +40,10 @@ export async function git(
   args: readonly string[],
   cwd: string,
   allowExitCodes: readonly number[] = [0],
+  onChild?: (pid: number) => Promise<void>,
 ): Promise<ExecResult> {
   try {
-    const { stdout, stderr } = await execFileAsync(
+    const launched = execFileAsync(
       "git",
       [
         ...(localInspection.getStore() ? ["--no-lazy-fetch"] : []),
@@ -56,6 +59,16 @@ export async function git(
         maxBuffer: 10 * 1024 * 1024,
       },
     );
+    if (onChild && launched.child?.pid) {
+      void launched.catch(() => {});
+      try {
+        await onChild(launched.child.pid);
+      } catch (error) {
+        await launched.catch(() => {});
+        throw error;
+      }
+    }
+    const { stdout, stderr } = await launched;
     return { exitCode: 0, stdout, stderr };
   } catch (err) {
     const error = err as NodeJS.ErrnoException & {
@@ -828,6 +841,7 @@ export async function removeLinkedWorktree(
   disposableDirectories: readonly string[] = [],
   expected?: { head: string; branch: string; registration?: string },
   disposableFiles: readonly string[] = [],
+  source: RemovalSource = "checkout",
 ): Promise<void> {
   const registration =
     expected?.registration ?? (await checkoutRegistration(target));
@@ -879,6 +893,9 @@ export async function removeLinkedWorktree(
       records,
       allowDirty || nested.length > 0,
       validateDisposableDirectories(disposableDirectories),
+      source,
+      disposableFiles,
+      allowDirty,
     );
   });
 }
@@ -890,6 +907,10 @@ export async function removeVerifiedCheckout(
   records: WorktreeRecord[],
   force: boolean,
   directories: readonly string[] = [],
+  source: RemovalSource = "review",
+  files: readonly string[] = [],
+  dirtyApproved = force,
+  binding?: string,
 ) {
   const canonicalTarget = record.realPath;
   if (
@@ -909,42 +930,110 @@ export async function removeVerifiedCheckout(
     ? await branchHold(primary, record.branch, true)
     : "";
   if (hold) await mkdir(hold);
-  if ((await checkoutRegistration(canonicalTarget)) !== record.physicalIdentity)
-    throw Error("worktree registration changed");
-  if (process.platform === "win32") {
-    let prepared = false;
-    try {
-      await prepareJunctions(canonicalTarget, links);
-      prepared = true;
-      if (
-        (await planJunctions(canonicalTarget, directories)).length ||
-        (await checkoutRegistration(canonicalTarget)) !==
-          record.physicalIdentity
-      )
-        throw Error(
-          "unexpected links or changed checkout after junction preparation",
-        );
-    } catch (e) {
-      throw Error(
-        `${prepared ? `removed=${links.length} pending=unknown ` : ""}${String(e)}; checkout retained, branch hold=${hold || "none"}`,
-      );
-    }
-  }
-  const removal = await git(
-    ["worktree", "remove", ...(force ? ["--force"] : []), canonicalTarget],
-    primary,
-    [0, 1, 2, 128, 255],
-  ).catch((error: Error) => ({ exitCode: -1, stderr: error.message }));
+  let proof: Awaited<ReturnType<typeof captureRemoval>>;
   try {
-    await verifyRemoval(primary, record, records, removal);
-    if (hold) await rmdir(hold);
+    proof = await captureRemoval(
+      primary,
+      record,
+      records,
+      hold,
+      directories,
+      source,
+      async () => {
+        if (
+          (await checkoutRegistration(canonicalTarget)) !==
+          record.physicalIdentity
+        )
+          throw Error("worktree registration changed before capture");
+        if (source !== "review") {
+          const refusal = await ignoredContentBlocker(
+            canonicalTarget,
+            directories,
+            files,
+          );
+          if (refusal) throw Error(refusal);
+        }
+        if (!dirtyApproved && (await worktreeStatus(canonicalTarget)))
+          throw Error("dirty worktree before first mutation");
+      },
+      binding,
+    );
   } catch (error) {
-    if (!hold) throw error;
-    throw Error(`${error} Reconcile branch hold ${hold} before retry`);
+    if (hold) await rmdir(hold);
+    throw error;
+  }
+  try {
+    if (
+      (await checkoutRegistration(canonicalTarget)) !== record.physicalIdentity
+    )
+      throw Error("worktree registration changed");
+
+    if (process.platform === "win32") {
+      let prepared = false;
+      try {
+        await prepareJunctions(canonicalTarget, links);
+        prepared = true;
+        if (
+          (await planJunctions(canonicalTarget, directories)).length ||
+          (await checkoutRegistration(canonicalTarget)) !==
+            record.physicalIdentity
+        )
+          throw Error(
+            "unexpected links or changed checkout after junction preparation",
+          );
+      } catch (e) {
+        throw Error(
+          `${prepared ? `removed=${links.length} pending=unknown ` : ""}${String(e)}; checkout retained, branch hold=${hold || "none"}`,
+        );
+      }
+    }
+    await saveOwner(proof.anchor, {
+      ...(await readOwner(proof.anchor, proof.id)),
+      launching: true,
+    });
+    const removal = await git(
+      ["worktree", "remove", ...(force ? ["--force"] : []), canonicalTarget],
+      primary,
+      [0, 1, 2, 128, 255],
+      async (childPid) =>
+        saveOwner(proof.anchor, {
+          ...(await readOwner(proof.anchor, proof.id)),
+          childPid,
+          launching: false,
+        }),
+    ).catch((error: Error) => ({ exitCode: -1, stderr: error.message }));
+    await verifyRemoval(primary, record, records, removal);
+    if ((await observePath(proof.admin)) !== "absent")
+      throw Error(
+        "original administrative directory remains or is inaccessible",
+      );
+    await retireRemoval(proof, hold);
+  } catch (error) {
+    const owner = await readOwner(proof.anchor, proof.id);
+    const directory = await observePath(canonicalTarget);
+    const registration = await collectWorktrees(
+      primary,
+      true,
+      false,
+      true,
+    ).then(
+      (rows) =>
+        rows.some((r) => path.resolve(r.path) === canonicalTarget)
+          ? "present"
+          : "absent",
+      () => "unknown",
+    );
+    await saveOwner(proof.anchor, {
+      ...owner,
+      failure: String(error).slice(0, 2048),
+    });
+    throw Error(
+      `${String(error)}; directory=${directory} registration=${registration}; unfinished checkout=${canonicalTarget} --resume-removal ${proof.id} ${hold ? `Reconcile branch hold ${hold}` : ""}`,
+    );
   }
 }
 
-async function commonDirectory(repo: string) {
+export async function commonDirectory(repo: string) {
   const common = stripGitLineEnding(
     (
       await git(
@@ -957,7 +1046,11 @@ async function commonDirectory(repo: string) {
     throw Error("missing absolute Git common directory");
   return realpath(common);
 }
-async function branchHold(repo: string, branch: string, requireExact = false) {
+export async function branchHold(
+  repo: string,
+  branch: string,
+  requireExact = false,
+) {
   const ref = `refs/heads/${branch}`;
   if (
     (requireExact || (await showRefExists(repo, ref))) &&
@@ -1087,6 +1180,17 @@ export async function verifyRemoval(
     }
   } catch (error) {
     errors.push(String(error));
+  }
+  if (
+    removal.exitCode !== 0 &&
+    errors.length === 1 &&
+    directory === "absent" &&
+    registration === "absent"
+  ) {
+    process.emitWarning(
+      `checkout and registration verified absent despite Git failure: ${errors[0]}`,
+    );
+    return;
   }
   if (errors.length || directory !== "absent" || registration !== "absent") {
     throw Error(

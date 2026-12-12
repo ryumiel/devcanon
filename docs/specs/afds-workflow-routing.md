@@ -1477,7 +1477,15 @@ the task and its delegates. Prefer project-defined build outputs and keep
 task-specific scratch inside the checkout where practical. Identify external
 outputs and temporary services needing later release in existing task context.
 Location or creation alone grants no disposal authority.
-For an unregistered checkout, retain uncertain content. Use the exact residual
+For an interrupted approved removal, the owner retains responsibility for each
+outstanding resource. Under CLEANUP-03 the same owner can continue the exact
+verified operation without restoring registration or repeating disposal
+approval. Verify custody, prior process and child shutdown and resolved host
+effects. Report any blocker, owner and release condition. Retire operation
+evidence after verified completion. A coordinator may track the obligation
+without acquiring removal authority.
+
+For an unregistered checkout outside that operation, retain uncertain content. Use the exact residual
 route under CLEANUP-04 only with independently established former identity,
 exclusive custody, resolved effects, verified consumer release and authorization
 covering the complete remaining generated contents. A discovery result cannot

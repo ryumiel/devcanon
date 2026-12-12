@@ -23,6 +23,7 @@ import {
   worktreeStatus,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
+import { continueRemoval } from "./removal-continuation.js";
 
 interface PreflightResult {
   mode: "safe-direct" | "remote-only" | "cd-primary" | "stop";
@@ -82,6 +83,8 @@ export async function runPrMergeWorktreeCommand(
           stderr: "",
         };
       case "cleanup": {
+        if (rest.includes("--resume-removal"))
+          return await continueRemoval(rest, "pr-merge");
         const directories: string[] = [];
         const files: string[] = [];
         for (let i = 0; i < rest.length; i += 2) {
@@ -601,6 +604,7 @@ async function cleanup(
           registration: registeredHead?.physicalIdentity,
         },
         disposableFiles,
+        "pr-merge",
       );
     } catch (err) {
       worktreeRemoveFailed = true;

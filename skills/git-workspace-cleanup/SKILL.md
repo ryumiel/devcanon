@@ -28,6 +28,14 @@ on the explicitly selected checkout parent only. Every result is observational.
 Keep active consumers, unknown ownership, unrelated repositories and nested
 work protected. Never infer authority from a missing registration or size.
 
+## Interrupted approved removal
+
+Follow [continuation](references/git-workspace-cleanup-usage.md#continue-an-approved-removal)
+for a verified in-flight operation before ordinary checkout inspection. The
+owner checks consumer and child shutdown, custody and pending effects. Keep
+blocked resources outstanding with their release conditions. Never use a new
+inventory to reconstruct missing approval.
+
 ## Residual checkout cleanup
 
 Use [exact residual cleanup](references/git-workspace-cleanup-usage.md#exact-residual-cleanup)

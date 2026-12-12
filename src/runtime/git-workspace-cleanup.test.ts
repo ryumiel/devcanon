@@ -405,6 +405,7 @@ describe("git workspace cleanup command", () => {
           [".ephemeral"],
           { head: linkedHead, branch: linkedBranch },
           [],
+          "workspace",
         ],
       ]);
       const checkoutCall = git.mock.calls.findIndex(
