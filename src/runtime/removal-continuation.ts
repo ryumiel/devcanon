@@ -31,6 +31,7 @@ import {
 } from "./cleanup-git.js";
 import {
   anchorPath,
+  isRetiring,
   readOwner,
   retireRemoval,
   saveOwner,
@@ -432,6 +433,14 @@ async function resume(
   const apply = async () => {
     const p = await loadProof(common, id, target);
     const owner = await readOwner(anchor, id);
+    // Admission may have observed the predecessor before it released the lock.
+    if (
+      isRetiring(id) ||
+      (owner.pid !== process.pid && !confirmedStopped(owner.pid))
+    )
+      throw Error("previous owner still active");
+    if (owner.reservation !== previousReservation)
+      throw Error("reservation changed while waiting");
     const lockId = await directoryId(lock);
     const current = execute
       ? { ...owner, pid: process.pid, lockId, reservation }
@@ -577,7 +586,7 @@ async function resume(
       const diagnostic = `incomplete directory=${directory} registration=${registration} admin=${admin} reason=${String(error).replace(/[\r\n]+/gu, " ")}; resolve the blocker and recheck --resume-removal ${id}`;
       if (execute) {
         const active = await readOwner(anchor, id);
-        if (active.pid === process.pid)
+        if (!isRetiring(id) && active.pid === process.pid)
           await saveOwner(anchor, {
             ...active,
             failure: [active.failure?.slice(0, 1024), diagnostic.slice(0, 1024)]
@@ -589,13 +598,15 @@ async function resume(
     }
   };
   const prior = await readOwner(anchor, id);
+  if (isRetiring(id)) throw Error("previous owner still active");
   if (prior.launching && !quiescent)
     throw Error("verify unknown Git launch before resuming");
   if (prior.childPid && !confirmedStopped(prior.childPid))
     throw Error("previous Git child may still be active");
   if (prior.pid !== process.pid && !confirmedStopped(prior.pid))
     throw Error("previous owner still active");
-  if (!(await optionalStat(lock))) return withCleanupLock(repo, run);
+  if (!(await optionalStat(lock)))
+    return withCleanupLock(repo, run, { waitMs: 0 });
   if (
     !quiescent ||
     !confirmedStopped(prior.pid) ||

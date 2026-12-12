@@ -1195,3 +1195,31 @@ it(
     expect(await canonicalPath(anchor)).toBeNull();
   }),
 );
+it(
+  "approved removal continuation refuses a contender during verified retirement",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { resume, anchor, id } = await interrupted(primary, linked);
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    let observed = false;
+    vi.mocked(unlink).mockImplementation(async (name) => {
+      if (name === anchor && !observed) {
+        observed = true;
+        const owner = await readOwner(anchor, id);
+        expect((await resume()).stderr).toContain(
+          "previous owner still active",
+        );
+        expect(await readOwner(anchor, id)).toEqual(owner);
+      }
+      await actual.unlink(name);
+    });
+    try {
+      expect((await resume()).stderr).toBe("");
+      expect(observed).toBe(true);
+    } finally {
+      vi.mocked(unlink).mockReset();
+    }
+  }),
+);

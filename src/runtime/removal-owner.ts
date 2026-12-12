@@ -77,6 +77,10 @@ export async function saveOwner(file: string, owner: Owner, create = false) {
   if (!create) await rename(destination, file);
 }
 type Receipt = { id: string; file: string; anchor: string };
+const retiring = new Set<string>();
+export function isRetiring(id: string) {
+  return retiring.has(id);
+}
 const pending = new AsyncLocalStorage<{ proof?: Receipt }>();
 // Keep the trusted binding available until even the common lock is gone.
 export async function withRetirement<T>(run: () => Promise<T>): Promise<T> {
@@ -98,6 +102,8 @@ export async function withRetirement<T>(run: () => Promise<T>): Promise<T> {
         `${String(err)}; verify release and check --resume-removal ${state.proof.id}`,
       );
     throw err;
+  } finally {
+    if (state.proof) retiring.delete(state.proof.id);
   }
 }
 export async function retireRemoval(proof: Receipt, hold: string) {
@@ -107,4 +113,5 @@ export async function retireRemoval(proof: Receipt, hold: string) {
   const state = pending.getStore();
   if (!state) throw Error("missing lock scope");
   state.proof = proof;
+  retiring.add(proof.id);
 }
