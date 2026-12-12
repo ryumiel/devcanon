@@ -21,6 +21,39 @@ file bytes only for unmarked candidates, with a 10,000-entry budget per
 candidate. Null means unavailable or skipped, including for nested Git markers
 or links. All results require independent ownership and consumer checks.
 
+## Exact residual cleanup
+
+This separate route covers an exceptional failure where Git registration
+and the checkout marker disappeared but verified generated output remains.
+Use an existing registered entry's `identity` from approved-root discovery
+while the checkout was healthy. It binds the canonical repository common
+directory, root and checkout to physical identifiers and birth times.
+Never derive it retrospectively. It proves neither ownership nor release.
+
+Before passing `--confirm-released`, the owner must verify continuity since
+registration, completed use, preserved evidence, no unique history or source
+changes at risk, resolved host and process effects, and exclusive control
+of the full path, contents and Git registrations through verification. Verify
+each remaining file against independent build provenance. Preserve user data,
+shared caches and all uncertain resources. If any condition is unknown, stop.
+The cooperative lock cannot exclude other writers.
+
+Preview with `--repo <checkout> --residual-root <canonical-parent> --residual-target <canonical-child> --former-checkout <identity> --confirm-released --dry-run`.
+Repeat `--disposable-file <relative-leaf>` for every generated file using
+forward slashes. Only their parent directories and the exact target may also
+be removed. An empty target needs no file arguments. Git markers, nested
+repositories, links, hard-linked files, unlisted content, overlapping checkouts
+and redirected ancestors prevent removal.
+
+After review and explicit authorization of this target and complete discard
+scope, replace `--dry-run` with `--execute --approve-residual <PREVIEW>`.
+The digest binds the preview to file bytes, identities and paths. A digest
+alone confers no authority. Retain the same selection and release checks.
+Check `STATUS`, `DIRECTORY`, `REGISTRATION` and `REMOVED`. On failure inspect
+`REMAINING` and reconcile actual effects before a new preview and explicit
+approval of the remainder. Do not retry a stale plan, prune, stop processes
+or remove branches. Repeating after verified absence is a no-op.
+
 ## Contention and recovery
 
 Linked checkout removals share a `devcanon-cleanup.lock` directory under the

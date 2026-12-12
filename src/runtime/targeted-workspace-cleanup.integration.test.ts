@@ -1,8 +1,11 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   mkdir,
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -286,6 +289,174 @@ describe("read-only checkout discovery", () => {
       );
     });
   });
+});
+
+async function residualFixture(raw: string, repo: string) {
+  const root = await realpath(raw);
+  const target = path.join(root, "former");
+  await git(["worktree", "add", "--detach", target], repo);
+  const discovery = await runGitWorkspaceCleanupCommand([
+    "--repo",
+    repo,
+    "--discover-root",
+    root,
+  ]);
+  const former = discovery.stdout.match(/"identity":"([0-9a-f]{64})"/u)?.[1];
+  if (!former) throw Error(discovery.stdout + discovery.stderr);
+  // Simulate a previous removal leaving exactly two known generated leaves.
+  await rm(path.join(repo, ".git", "worktrees", "former"), { recursive: true });
+  await rm(path.join(target, ".git"));
+  await rm(path.join(target, "file"));
+  await mkdir(path.join(target, "build"));
+  const output = path.join(target, "build", "out");
+  await writeFile(output, "verified build");
+  await writeFile(path.join(target, "a.log"), "generated");
+  const args = [
+    "--repo",
+    repo,
+    "--residual-root",
+    root,
+    "--residual-target",
+    target,
+    "--former-checkout",
+    former,
+    "--confirm-released",
+    "--disposable-file",
+    "a.log",
+    "--disposable-file",
+    "build/out",
+  ];
+  const run = (...extra: string[]) =>
+    runGitWorkspaceCleanupCommand([...args, ...extra]);
+  const preview = await run("--dry-run");
+  const token = preview.stdout.match(/^PREVIEW=(\w{64})$/mu)?.[1];
+  if (!token) throw Error(preview.stdout + preview.stderr);
+  const execute = () => run("--execute", "--approve-residual", token);
+  return { target, output, execute, run, args, root };
+}
+
+describe("exact residual disposal", () => {
+  it("requires release and exact approval and removes only the verified former checkout once", async () => {
+    await withRepository(async (raw, repo) => {
+      const { target, output, execute, run, args } = await residualFixture(
+        raw,
+        repo,
+      );
+      const before = await readPreviewState(
+        repo,
+        path.join(repo, ".git", "index"),
+      );
+      expect((await run("--execute")).exitCode).toBe(2);
+      expect(
+        (
+          await runGitWorkspaceCleanupCommand(
+            args.filter((arg) => arg !== "--confirm-released"),
+          )
+        ).exitCode,
+      ).toBe(2);
+      expect(
+        (await run("--execute", "--approve-residual", "0".repeat(64))).exitCode,
+      ).toBe(1);
+      expect(await readFile(output, "utf8")).toBe("verified build");
+      expect((await execute()).stdout).toContain("STATUS=removed");
+      expect(await canonicalPath(target)).toBeNull();
+      expect((await execute()).stdout).toContain("STATUS=already-absent");
+      expect(
+        await readPreviewState(repo, path.join(repo, ".git", "index")),
+      ).toEqual(before);
+    });
+  });
+  it.each([
+    "user",
+    "changed",
+    "stale",
+    "swap",
+    "redirect",
+    "register",
+    "nested",
+  ])("retains a target after %s drift", async (drift) => {
+    await withRepository(async (raw, repo) => {
+      const { target, output, execute, root } = await residualFixture(
+        raw,
+        repo,
+      );
+      const moved = path.join(root, "moved");
+      if (drift === "user")
+        await writeFile(path.join(target, "private"), "preserve");
+      if (drift === "changed") await writeFile(output, "changed");
+      if (drift === "stale")
+        await writeFile(path.join(target, ".git"), "gitdir: elsewhere");
+      if (drift === "nested")
+        await git(["init", path.join(target, "build")], repo);
+      if (["swap", "redirect", "register"].includes(drift)) {
+        await rename(target, moved);
+        if (drift === "swap") await mkdir(target);
+        if (drift === "redirect")
+          await symlink(
+            moved,
+            target,
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        if (drift === "register")
+          await git(["worktree", "add", "--detach", target], repo);
+      }
+      const result = await execute();
+      expect(result.exitCode, result.stdout).toBe(1);
+      expect(result.stdout).toContain("REMOVED_COUNT=0");
+      expect(
+        await readFile(
+          path.join(
+            ["swap", "redirect", "register"].includes(drift) ? moved : target,
+            "a.log",
+          ),
+          "utf8",
+        ),
+      ).toBe("generated");
+    });
+  });
+  it.runIf(process.platform === "win32")(
+    "reports a partial deletion after a Windows sharing violation",
+    async () => {
+      await withRepository(async (raw, repo) => {
+        const { execute, output } = await residualFixture(raw, repo);
+        const holder = spawn(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$f=[IO.File]::Open($env:PROBE,'Open','Read','Read'); try { [Console]::WriteLine('ready'); [Console]::ReadLine() } finally { $f.Dispose() }",
+          ],
+          {
+            env: { ...process.env, PROBE: output },
+            windowsHide: true,
+            timeout: 20000,
+          },
+        );
+        const stopped = once(holder, "close");
+        try {
+          await Promise.race([
+            once(holder.stdout, "data"),
+            stopped.then(() => {
+              throw Error("lock failed");
+            }),
+          ]);
+          const result = await execute();
+          expect(result.exitCode).toBe(1);
+          expect(result.stdout).toContain("STATUS=partial");
+          expect(result.stdout).toContain("REMOVED_COUNT=1");
+          expect(result.stdout).toContain("DIRECTORY=present");
+          expect(result.stdout).toContain("REGISTRATION=absent");
+          expect(result.stdout).toContain("REMAINING=");
+        } finally {
+          holder.stdin.end("\n");
+          await stopped;
+        }
+        expect(await readFile(output, "utf8")).toBe("verified build");
+        expect((await execute()).exitCode).toBe(1);
+      });
+    },
+  );
 });
 
 describe("targeted local cleanup", () => {

@@ -1,0 +1,323 @@
+import { createHash } from "node:crypto";
+import {
+  lstat,
+  open,
+  readdir,
+  realpath,
+  rmdir,
+  unlink,
+} from "node:fs/promises";
+import path from "node:path";
+import {
+  checkoutIdentity,
+  physicalDirectory,
+  samePath,
+} from "./checkout-inventory.js";
+import {
+  CleanupUsageError,
+  collectWorktrees,
+  isInsideWorktree,
+  lineOutput,
+  observePath,
+  validateDisposableFiles,
+  withCleanupLock,
+  withoutLazyFetch,
+} from "./cleanup-git.js";
+import type { RuntimeCommandOutcome } from "./command.js";
+
+interface Selection {
+  repo: string;
+  root: string;
+  target: string;
+  former: string;
+  files: string[];
+  approval?: string;
+}
+
+function parse(args: readonly string[]): Selection {
+  const values = new Map<string, string>();
+  const files: string[] = [];
+  let execute = false;
+  let released = false;
+  let preview = false;
+  for (let i = 0; i < args.length; i++) {
+    const key = args[i];
+    if (key === "--execute" && !execute) {
+      execute = true;
+      continue;
+    }
+    if (key === "--dry-run" && !preview) {
+      preview = true;
+      continue;
+    }
+    if (key === "--confirm-released" && !released) {
+      released = true;
+      continue;
+    }
+    const value = args[++i];
+    if (!value || value.startsWith("--") || /[\r\n\0]/u.test(value))
+      throw new CleanupUsageError("invalid residual arguments");
+    if (key === "--disposable-file") {
+      files.push(value);
+      continue;
+    }
+    if (
+      ![
+        "--repo",
+        "--residual-root",
+        "--residual-target",
+        "--former-checkout",
+        "--approve-residual",
+      ].includes(key) ||
+      values.has(key)
+    )
+      throw new CleanupUsageError(
+        "residual cleanup requires a separate exact selection",
+      );
+    values.set(key, value);
+  }
+  const repo = values.get("--repo");
+  const root = values.get("--residual-root");
+  const target = values.get("--residual-target");
+  const former = values.get("--former-checkout");
+  const approval = values.get("--approve-residual");
+  const digest = /^[a-f0-9]{64}$/u;
+  if (
+    !repo ||
+    !root ||
+    !target ||
+    !former ||
+    !digest.test(former) ||
+    !path.isAbsolute(target) ||
+    path.resolve(target) !== target ||
+    path.dirname(target) !== path.resolve(root) ||
+    !released ||
+    (execute && preview) ||
+    execute !== Boolean(approval) ||
+    (approval && !digest.test(approval))
+  )
+    throw new CleanupUsageError(
+      "require canonical direct child, former identity and confirmed release. Execute requires exact preview approval",
+    );
+  if (
+    files.some((name) =>
+      name
+        .split("/")
+        .some(
+          (part) =>
+            /[:\\]|[. ]$/u.test(part) ||
+            [".git", "head", "objects", "refs"].includes(part.toLowerCase()),
+        ),
+    )
+  )
+    throw new CleanupUsageError("unsafe residual file");
+  return {
+    repo,
+    root,
+    target,
+    former,
+    files: validateDisposableFiles(files).sort(),
+    approval,
+  };
+}
+
+async function registration({ repo, target }: Selection) {
+  const records = await collectWorktrees(repo, true, false, true);
+  if (!records.length) throw Error("missing repository inventory");
+  for (const record of records) {
+    const other = path.resolve(record.path);
+    if (samePath(target, other)) return "present";
+    if (
+      [path.relative(target, other), path.relative(other, target)].some(
+        (rel) =>
+          !path.isAbsolute(rel) &&
+          rel !== ".." &&
+          !rel.startsWith(`..${path.sep}`),
+      )
+    )
+      return "overlapping";
+  }
+  return "absent";
+}
+
+async function assertCustody(s: Selection) {
+  if ((await registration(s)) !== "absent")
+    throw Error("registered or overlapping checkout");
+  if ((await checkoutIdentity(s.repo, s.root, s.target)) !== s.former)
+    throw Error("former checkout identity changed");
+}
+
+async function fingerprint(file: string) {
+  const stat = await lstat(file, { bigint: true });
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1n ||
+    !stat.ino ||
+    (await realpath(file)) !== file
+  )
+    throw Error(`unsafe generated leaf: ${file}`);
+  const handle = await open(file, "r");
+  try {
+    const binding = [
+      stat.dev,
+      stat.ino,
+      stat.birthtimeNs,
+      stat.size,
+      stat.mtimeNs,
+      stat.ctimeNs,
+    ].join(":");
+    const hash = createHash("sha256").update(binding);
+    const verify = async () => {
+      const now = await handle.stat({ bigint: true });
+      if (
+        now.nlink !== 1n ||
+        binding !==
+          [
+            now.dev,
+            now.ino,
+            now.birthtimeNs,
+            now.size,
+            now.mtimeNs,
+            now.ctimeNs,
+          ].join(":")
+      )
+        throw Error("generated leaf changed");
+    };
+    await verify();
+    for await (const bytes of handle.createReadStream({ autoClose: false }))
+      hash.update(bytes);
+    await verify();
+    return hash.digest("hex");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function inventory(s: Selection) {
+  await assertCustody(s);
+  const allowed = new Set(s.files);
+  const rows: Array<{ file: string; hash: string; directory: boolean }> = [];
+  const visit = async (directory: string, relative: string) => {
+    await physicalDirectory(directory);
+    const initial = await lstat(directory, { bigint: true });
+    const names = (await readdir(directory, { encoding: "buffer" }))
+      .map((name) =>
+        new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(name),
+      )
+      .sort();
+    for (const name of names) {
+      const key = relative ? `${relative}/${name}` : name;
+      const file = path.join(directory, name);
+      if (allowed.delete(key))
+        rows.push({ file, hash: await fingerprint(file), directory: false });
+      else if (s.files.some((item) => item.startsWith(`${key}/`)))
+        await visit(file, key);
+      else throw Error(`unassessed content: ${file}`);
+    }
+    rows.push({
+      file: directory,
+      hash: [initial.dev, initial.ino, initial.birthtimeNs].join(":"),
+      directory: true,
+    });
+  };
+  await visit(s.target, "");
+  if (allowed.size) throw Error("designated generated file missing");
+  const digest = createHash("sha256")
+    .update(JSON.stringify([s.former, rows]))
+    .digest("hex");
+  return { rows, digest };
+}
+
+async function reconcile(s: Selection): Promise<RuntimeCommandOutcome> {
+  const mode = s.approval ? "execute" : "dry-run";
+  const fields: Array<[string, string]> = [
+    ["MODE", mode],
+    ["SCOPE", "residual"],
+    ["TARGET", s.target],
+  ];
+  const removed: string[] = [];
+  let issue = "";
+  let pending: string[] = [];
+  let status = "retained";
+  try {
+    if ((await registration(s)) !== "absent")
+      throw Error("registered or overlapping checkout");
+    if ((await observePath(s.target)) === "absent") status = "already-absent";
+    else {
+      const { rows, digest } = await inventory(s);
+      pending = rows.map((entry) => entry.file);
+      if (!s.approval) {
+        fields.push(["PREVIEW", digest]);
+        status = "eligible";
+      } else {
+        if (digest !== s.approval) throw Error("preview changed");
+        for (const row of rows) {
+          await assertCustody(s);
+          await physicalDirectory(
+            row.directory ? row.file : path.dirname(row.file),
+          );
+          if (row.directory) {
+            const now = await lstat(row.file, { bigint: true });
+            if ([now.dev, now.ino, now.birthtimeNs].join(":") !== row.hash)
+              throw Error("directory changed");
+            await rmdir(row.file);
+          } else {
+            if ((await fingerprint(row.file)) !== row.hash)
+              throw Error("leaf changed");
+            await unlink(row.file);
+          }
+          removed.push(row.file);
+        }
+        status = "removed";
+      }
+    }
+  } catch (error) {
+    issue = String(error);
+    status = removed.length ? "partial" : "retained";
+  }
+  const directory = await observePath(s.target);
+  const registered = await registration(s).catch(() => "unknown");
+  if (
+    registered !== "absent" ||
+    directory !== (status === "eligible" ? "present" : "absent")
+  ) {
+    if (!issue) issue = "outcome not verified";
+    status = removed.length ? "partial" : "retained";
+  }
+  fields.push(
+    ["STATUS", status],
+    ["DIRECTORY", directory],
+    ["REGISTRATION", registered],
+    ["REMOVED_COUNT", String(removed.length)],
+    ["REMOVED", JSON.stringify(removed)],
+  );
+  if (issue)
+    fields.push(
+      ["REASON", JSON.stringify(issue)],
+      [
+        "REMAINING",
+        JSON.stringify(
+          pending.length > removed.length
+            ? pending.slice(removed.length)
+            : directory === "absent"
+              ? []
+              : [s.target],
+        ),
+      ],
+      [
+        "RETRY",
+        "Reconcile effects and verify remaining scope before a fresh preview",
+      ],
+    );
+  return { exitCode: issue ? 1 : 0, stdout: lineOutput(fields), stderr: "" };
+}
+
+export async function runResidualCleanup(args: readonly string[]) {
+  const s = parse(args);
+  s.root = await physicalDirectory(s.root);
+  if (!(await isInsideWorktree(s.repo)))
+    throw new CleanupUsageError("expected a worktree repository");
+  return withoutLazyFetch(() =>
+    s.approval ? withCleanupLock(s.repo, () => reconcile(s)) : reconcile(s),
+  );
+}
