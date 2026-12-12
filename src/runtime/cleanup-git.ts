@@ -776,6 +776,13 @@ export async function checkoutRegistration(target: string): Promise<string> {
   const admin = stripGitLineEnding(
     (await git(["rev-parse", "--absolute-git-dir"], target)).stdout,
   );
+  return physicalRegistration(target, admin);
+}
+
+export async function physicalRegistration(
+  target: string,
+  admin: string,
+): Promise<string> {
   const [tree, registration] = await Promise.all([
     lstat(target, { bigint: true }),
     lstat(admin, { bigint: true }),
@@ -931,6 +938,18 @@ export async function withCleanupLock<T>(
     .then(async () => {
       if (options.branch) {
         const hold = await branchHold(repo, options.branch);
+        const refs = await localBranches(repo);
+        for (const entry of await collectWorktrees(repo, true)) {
+          if (!entry.branch || entry.branch === options.branch) continue;
+          const candidate = `refs/heads/${entry.branch}`;
+          if (
+            !refs.includes(candidate) &&
+            entry.branch.normalize("NFC").toUpperCase() ===
+              options.branch.normalize("NFC").toUpperCase() &&
+            (await showRefExists(repo, candidate))
+          )
+            throw Error("branch in use through noncanonical spelling");
+        }
         if ((await observePath(hold)) !== "absent")
           throw Error(`Reconcile branch hold ${hold} before retry`);
       }

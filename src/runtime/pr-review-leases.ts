@@ -21,6 +21,8 @@ import { writeTextAtomically } from "./artifacts.js";
 import {
   checkoutRegistration,
   collectWorktrees,
+  observePath,
+  physicalRegistration,
   removeVerifiedCheckout,
   withCleanupLock,
 } from "./cleanup-git.js";
@@ -2851,7 +2853,10 @@ async function verifyCreatedSessionWorktree(
       return {
         worktree_path: worktreePath,
         git_directory: gitDirectoryPath,
-        physicalIdentity: await checkoutRegistration(worktreePath),
+        physicalIdentity: await physicalRegistration(
+          worktreePath,
+          gitDirectoryPath,
+        ),
       };
     try {
       await execFileAsync("git", [
@@ -2868,7 +2873,10 @@ async function verifyCreatedSessionWorktree(
     return {
       worktree_path: worktreePath,
       git_directory: gitDirectoryPath,
-      physicalIdentity: await checkoutRegistration(worktreePath),
+      physicalIdentity: await physicalRegistration(
+        worktreePath,
+        gitDirectoryPath,
+      ),
     };
   } catch {
     return null;
@@ -3030,8 +3038,7 @@ async function sessionCreateRollbackResult({
     }
   }
   if (worktreeCreated) {
-    observed.push("worktree");
-    if (registration !== null) observed.push("registration");
+    let diagnostic = "";
     if (
       registration === null ||
       !(await reservationMatches(
@@ -3044,15 +3051,33 @@ async function sessionCreateRollbackResult({
         registration,
         reservation.common_git_directory,
         reservation.immutable_head,
-      ))
+      ).catch((error) => {
+        diagnostic = String(error);
+        return false;
+      }))
     ) {
-      return sessionCreateManualCleanup(
+      const target = reservation.canonical_worktree_path;
+      const directory = await observePath(target);
+      const registered = await registeredWorktreeState(
+        identity.primaryRoot,
+        target,
+      ).catch(() => "unknown");
+      if (directory === "present") observed.push("worktree");
+      if (registered === "present") observed.push("registration");
+      const result = sessionCreateManualCleanup(
         manualReason,
         reservation,
         registration,
         leaseSha256,
         observed,
       );
+      if (
+        diagnostic ||
+        directory.startsWith("unknown") ||
+        registered === "unknown"
+      )
+        result.stderr = `${diagnostic} directory=${directory} registration=${registered}\n`;
+      return result;
     }
   }
   if (
@@ -3222,7 +3247,7 @@ async function removeOwnedSessionWorktree(
       false,
     );
     return true;
-  }).catch(() => false);
+  });
 }
 
 function sessionCreateSuccess(

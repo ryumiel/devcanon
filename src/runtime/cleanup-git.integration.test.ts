@@ -161,6 +161,26 @@ describe("repository removal coordination", () => {
     }),
   );
   it(
+    "protects a live branch used through a case alias",
+    withCheckout("plain", async ({ primary, linked }) => {
+      const branch = "feature/delivered";
+      const ref = `refs/heads/${branch.toUpperCase()}`;
+      if (
+        (await git(["show-ref", "--verify", "--quiet", ref], primary, [0, 1]))
+          .exitCode !== 0
+      )
+        return;
+      await git(["symbolic-ref", "HEAD", ref], linked);
+      await expect(
+        withCleanupLock(primary, async () => true, { branch }),
+      ).rejects.toThrow("branch in use");
+      await expect(
+        removeLinkedWorktree(primary, linked, false, []),
+      ).rejects.toThrow("noncanonical branch spelling");
+      expect(await canonicalPath(linked)).toBe(linked);
+    }),
+  );
+  it(
     "holds only the unresolved branch across callers",
     withCheckout("plain", async ({ primary, linked }) => {
       const { createHash } = await import("node:crypto");
