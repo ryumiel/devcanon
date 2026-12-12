@@ -833,28 +833,50 @@ export async function removeLinkedWorktree(
     }
     if ((await checkoutRegistration(canonicalTarget)) !== registration)
       throw Error("worktree registration changed before removal");
-    // A second process can observe a detached ref before verification finishes.
-    // Keep a branch-local hold across failed verification and process death.
-    const hold = record.branch ? await branchHold(primary, record.branch) : "";
-    if (hold) await mkdir(hold);
-    const removal = await git(
-      [
-        "worktree",
-        "remove",
-        ...(allowDirty || nested.length ? ["--force"] : []),
-        canonicalTarget,
-      ],
+    await removeVerifiedCheckout(
       primary,
-      [0, 1, 2, 128, 255],
-    ).catch((error: Error) => ({ exitCode: -1, stderr: error.message }));
-    try {
-      await verifyRemoval(primary, record, records, removal);
-      if (hold) await rmdir(hold);
-    } catch (error) {
-      if (!hold) throw error;
-      throw Error(`${error} Reconcile branch hold ${hold} before retry`);
-    }
+      record,
+      records,
+      allowDirty || nested.length > 0,
+    );
   });
+}
+
+/** Caller holds the common cleanup lock and has verified authority and content. */
+export async function removeVerifiedCheckout(
+  primary: string,
+  record: WorktreeRecord,
+  records: WorktreeRecord[],
+  force: boolean,
+) {
+  const canonicalTarget = record.realPath;
+  if (
+    record === records[0] ||
+    !records.includes(record) ||
+    record.locked ||
+    record.prunable ||
+    !record.physicalIdentity ||
+    (await checkoutRegistration(canonicalTarget)) !== record.physicalIdentity
+  )
+    throw Error("protected or changed worktree");
+  // A second process can observe a detached ref before verification finishes.
+  // Keep a branch-local hold across failed verification and process death.
+  const hold = record.branch
+    ? await branchHold(primary, record.branch, true)
+    : "";
+  if (hold) await mkdir(hold);
+  const removal = await git(
+    ["worktree", "remove", ...(force ? ["--force"] : []), canonicalTarget],
+    primary,
+    [0, 1, 2, 128, 255],
+  ).catch((error: Error) => ({ exitCode: -1, stderr: error.message }));
+  try {
+    await verifyRemoval(primary, record, records, removal);
+    if (hold) await rmdir(hold);
+  } catch (error) {
+    if (!hold) throw error;
+    throw Error(`${error} Reconcile branch hold ${hold} before retry`);
+  }
 }
 
 async function commonDirectory(repo: string) {
@@ -870,7 +892,14 @@ async function commonDirectory(repo: string) {
     throw Error("missing absolute Git common directory");
   return realpath(common);
 }
-async function branchHold(repo: string, branch: string) {
+async function branchHold(repo: string, branch: string, requireExact = false) {
+  const ref = `refs/heads/${branch}`;
+  if (
+    (requireExact || (await showRefExists(repo, ref))) &&
+    !(await localBranches(repo)).includes(ref)
+  )
+    throw Error(`noncanonical branch spelling: ${ref}`);
+
   return path.join(
     await commonDirectory(repo),
     `devcanon-pending-${createHash("sha256").update(branch).digest("hex")}`,
@@ -901,12 +930,6 @@ export async function withCleanupLock<T>(
   const result = await Promise.resolve()
     .then(async () => {
       if (options.branch) {
-        const ref = `refs/heads/${options.branch}`;
-        if (
-          (await showRefExists(repo, ref)) &&
-          !(await localBranches(repo)).includes(ref)
-        )
-          throw Error(`noncanonical branch spelling: ${ref}`);
         const hold = await branchHold(repo, options.branch);
         if ((await observePath(hold)) !== "absent")
           throw Error(`Reconcile branch hold ${hold} before retry`);

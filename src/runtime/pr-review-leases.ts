@@ -20,7 +20,8 @@ import { promisify } from "node:util";
 import { writeTextAtomically } from "./artifacts.js";
 import {
   checkoutRegistration,
-  observePath,
+  collectWorktrees,
+  removeVerifiedCheckout,
   withCleanupLock,
 } from "./cleanup-git.js";
 import { requireDirectEphemeralChild } from "./paths.js";
@@ -146,6 +147,7 @@ type SessionCreateManualReason =
   | "interrupted";
 
 interface RegistrationIdentity {
+  physicalIdentity: string;
   worktree_path: string;
   git_directory: string;
 }
@@ -2846,7 +2848,11 @@ async function verifyCreatedSessionWorktree(
       return null;
     }
     if (!requireDetached)
-      return { worktree_path: worktreePath, git_directory: gitDirectoryPath };
+      return {
+        worktree_path: worktreePath,
+        git_directory: gitDirectoryPath,
+        physicalIdentity: await checkoutRegistration(worktreePath),
+      };
     try {
       await execFileAsync("git", [
         "-C",
@@ -2859,7 +2865,11 @@ async function verifyCreatedSessionWorktree(
     } catch (err) {
       if ((err as { code?: unknown }).code !== 1) return null;
     }
-    return { worktree_path: worktreePath, git_directory: gitDirectoryPath };
+    return {
+      worktree_path: worktreePath,
+      git_directory: gitDirectoryPath,
+      physicalIdentity: await checkoutRegistration(worktreePath),
+    };
   } catch {
     return null;
   }
@@ -2942,6 +2952,7 @@ async function verifySessionCreateFinalState({
     );
     if (
       worktree === null ||
+      worktree.physicalIdentity !== registration.physicalIdentity ||
       worktree.git_directory !== registration.git_directory ||
       !(await directSessionLeaseMatches(
         identity.primaryRoot,
@@ -3181,6 +3192,7 @@ async function removeOwnedSessionWorktree(
     );
     if (
       verified === null ||
+      verified.physicalIdentity !== registration.physicalIdentity ||
       verified.git_directory !== registration.git_directory
     ) {
       return false;
@@ -3203,24 +3215,13 @@ async function removeOwnedSessionWorktree(
     } catch {
       return false;
     }
-    try {
-      await execFileAsync("git", [
-        "-C",
-        primaryRoot,
-        "worktree",
-        "remove",
-        registration.worktree_path,
-      ]);
-      return (
-        !(await pathExists(registration.worktree_path)) &&
-        (await registeredWorktreeState(
-          primaryRoot,
-          registration.worktree_path,
-        )) === "absent"
-      );
-    } catch {
-      return false;
-    }
+    await removeReviewCheckout(
+      primaryRoot,
+      registration.worktree_path,
+      registration.physicalIdentity,
+      false,
+    );
+    return true;
   }).catch(() => false);
 }
 
@@ -3265,7 +3266,7 @@ function sessionCreateManualCleanup(
   ).filter((item) => observed.includes(item));
   return {
     exitCode: 1,
-    stdout: `${JSON.stringify({ schema: "pr-review/session-create/v1", outcome: "manual-cleanup" as SessionCreateOutcome, invocation_token: reservation.invocation_token, canonical_worktree_path: reservation.canonical_worktree_path, immutable_head: reservation.immutable_head, registration_identity: registration, lease_sha256: leaseSha256, observed_artifacts: ordered, reason })}\n`,
+    stdout: `${JSON.stringify({ schema: "pr-review/session-create/v1", outcome: "manual-cleanup" as SessionCreateOutcome, invocation_token: reservation.invocation_token, canonical_worktree_path: reservation.canonical_worktree_path, immutable_head: reservation.immutable_head, registration_identity: registration ? { worktree_path: registration.worktree_path, git_directory: registration.git_directory } : null, lease_sha256: leaseSha256, observed_artifacts: ordered, reason })}\n`,
     stderr: "",
   };
 }
@@ -4127,13 +4128,28 @@ async function inspectWorktree(): Promise<string> {
   return cleanupOutput("inspect", decision);
 }
 
+async function removeReviewCheckout(
+  primary: string,
+  target: string,
+  registration: string,
+  force: boolean,
+) {
+  const records = await collectWorktrees(primary, true, true);
+  const record = records.find((entry) => entry.realPath === target);
+  if (!record || record.physicalIdentity !== registration)
+    throw Error("review worktree registration changed");
+  await removeVerifiedCheckout(primary, record, records, force);
+}
+
 async function cleanupWorktree(): Promise<string> {
   if (optionalEnv("SESSION_COMPLETED") === "yes")
     return completedSessionCleanup("execute");
   const identity = await readCleanupIdentity();
+  const registration = identity.worktreeExists
+    ? await checkoutRegistration(identity.worktreePath).catch(() => undefined)
+    : undefined;
   const decision = await classifyCleanup(identity);
   if (!decision.canRemove) return finishCleanup(identity, decision);
-  const registration = await checkoutRegistration(identity.worktreePath);
   return withCleanupLock(identity.primaryRoot, async () => {
     const current = await classifyCleanup(identity);
     if (
@@ -4141,13 +4157,14 @@ async function cleanupWorktree(): Promise<string> {
       registration !== (await checkoutRegistration(identity.worktreePath))
     )
       throw Error("review worktree registration changed");
-    return finishCleanup(identity, current);
+    return finishCleanup(identity, current, registration);
   });
 }
 
 async function finishCleanup(
   identity: CleanupIdentity,
   decision: CleanupDecision,
+  registration?: string,
 ): Promise<string> {
   if (!decision.canRemove) {
     const outcome =
@@ -4164,22 +4181,15 @@ async function finishCleanup(
     return cleanupOutput(outcome, decision);
   }
 
-  const args = ["-C", identity.primaryRoot, "worktree", "remove"];
-  if (decision.forceRemoveAllowed) {
-    args.push("-f");
-  }
-  args.push(identity.worktreePath);
   try {
-    await execFileAsync("git", args);
-    if (
-      (await observePath(identity.worktreePath)) !== "absent" ||
-      (await registeredWorktreeState(
-        identity.primaryRoot,
-        identity.worktreePath,
-      )) !== "absent"
-    )
-      throw Error("review removal not verified");
-  } catch {
+    if (!registration) throw Error("missing review checkout identity");
+    await removeReviewCheckout(
+      identity.primaryRoot,
+      identity.worktreePath,
+      registration,
+      decision.forceRemoveAllowed,
+    );
+  } catch (error) {
     if (shouldRecordCleanupMetadata(decision)) {
       await recordCleanupMetadata(
         identity,
@@ -4191,7 +4201,7 @@ async function finishCleanup(
     return cleanupOutput("failed", {
       ...decision,
       metadataOutcome: "failed",
-      message: "git worktree remove failed",
+      message: `git worktree remove failed ${JSON.stringify(String(error))}`,
     });
   }
 
