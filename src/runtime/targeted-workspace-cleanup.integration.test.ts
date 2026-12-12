@@ -7,9 +7,10 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cleanupTempDir, createTempDir } from "../__test-helpers__/fixtures.js";
 import {
   canonicalPath,
@@ -59,6 +60,102 @@ async function readPreviewState(repo: string, indexPath: string) {
 }
 
 describe("read-only checkout discovery", () => {
+  it("rejects a redirected Git worktree namespace", async () => {
+    await withRepository(async (raw, repo) => {
+      const root = await realpath(raw);
+      const outside = path.join(root, "outside");
+      await mkdir(outside);
+      await symlink(
+        outside,
+        path.join(repo, ".git", "worktrees"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const result = await runGitWorkspaceCleanupCommand([
+        "--repo",
+        repo,
+        "--discover-root",
+        root,
+      ]);
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout).not.toContain("ENTRY=");
+    });
+  });
+  it("keeps a missing registration separate from a differently cased sibling", async () => {
+    await withRepository(async (raw, repo) => {
+      const root = await realpath(raw);
+      const registered = path.join(root, "Topic");
+      await git(["worktree", "add", "--detach", registered], repo);
+      await rm(registered, { recursive: true });
+      const other = path.join(root, "topic");
+      await mkdir(other);
+      const result = await runGitWorkspaceCleanupCommand([
+        "--repo",
+        repo,
+        "--discover-root",
+        root,
+      ]);
+      const entries = result.stdout
+        .split("\n")
+        .filter((line) => line.startsWith("ENTRY="))
+        .map((line) => JSON.parse(line.slice(6)));
+      if ((await canonicalPath(registered)) === null) {
+        expect(entries).toContainEqual(
+          expect.objectContaining({
+            path: registered,
+            reason: "missing-registered",
+          }),
+        );
+        expect(entries).toContainEqual(
+          expect.objectContaining({ path: other, registered: false }),
+        );
+      } else
+        expect(
+          entries.filter(
+            (entry) => entry.path.toLowerCase() === other.toLowerCase(),
+          ),
+        ).toEqual([
+          expect.objectContaining({ reason: "registration-mismatch" }),
+        ]);
+    });
+  });
+  it("stops size traversal when a queued directory becomes a link", async () => {
+    await withRepository(async (raw, repo) => {
+      const root = await realpath(raw);
+      const parent = path.join(root, "approved");
+      const target = path.join(parent, "output");
+      const outside = path.join(root, "outside");
+      await mkdir(target, { recursive: true });
+      await mkdir(outside);
+      await writeFile(path.join(outside, "private"), "abc");
+      const open = fs.opendir;
+      let swapped = false;
+      const spy = vi.spyOn(fs, "opendir").mockImplementation(async (input) => {
+        if (input === target && !swapped) {
+          swapped = true;
+          await fs.rename(target, path.join(root, "saved"));
+          await symlink(
+            outside,
+            target,
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        }
+        return open(input);
+      });
+      try {
+        const result = await runGitWorkspaceCleanupCommand([
+          "--repo",
+          repo,
+          "--discover-root",
+          parent,
+          "--estimate-size",
+        ]);
+        expect(swapped).toBe(true);
+        expect(result.stdout).toContain('"estimatedBytes":null');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
   it("compares only an approved parent without altering Git state or following pointers", async () => {
     await withRepository(async (raw, repo) => {
       const root = await realpath(raw);

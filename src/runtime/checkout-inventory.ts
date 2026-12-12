@@ -1,5 +1,5 @@
-import type { BigIntStats } from "node:fs";
-import { lstat, open, opendir, readdir, realpath } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import fs, { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   CleanupUsageError,
@@ -48,9 +48,49 @@ export async function optionalStat(file: string) {
   }
 }
 
-async function readMarker(file: string, expected: BigIntStats) {
-  const handle = await open(file, "r");
+async function guardDirectory(directory: string) {
+  const expected = await lstat(directory, { bigint: true });
+  const check = async () => {
+    await physicalDirectory(directory);
+    const actual = await lstat(directory, { bigint: true });
+    if (
+      !actual.isDirectory() ||
+      actual.dev !== expected.dev ||
+      actual.ino !== expected.ino
+    )
+      throw Error("directory changed during discovery");
+  };
+  await check();
+  return check;
+}
+
+// Open first, then confirm the original directory before consuming any names.
+async function* checkedNames(directory: string) {
+  const check = await guardDirectory(directory);
+  const handle = await fs.opendir(directory);
   try {
+    while (true) {
+      await check();
+      const entry = await handle.read();
+      await check();
+      if (!entry) break;
+      yield entry.name;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readMarker(file: string, expected: BigIntStats) {
+  const check = await guardDirectory(path.dirname(file));
+  const handle = await open(
+    file,
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    await check();
     const actual = await handle.stat({ bigint: true });
     if (
       !actual.isFile() ||
@@ -71,6 +111,23 @@ async function readMarker(file: string, expected: BigIntStats) {
   }
 }
 
+async function sameDirectory(a: string, b: string) {
+  try {
+    const [first, second] = await Promise.all([
+      lstat(a, { bigint: true }),
+      lstat(b, { bigint: true }),
+    ]);
+    return (
+      first.isDirectory() &&
+      second.isDirectory() &&
+      first.dev === second.dev &&
+      first.ino === second.ino
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const samePath = (a: string, b: string) => path.relative(a, b) === "";
 
 // Start from the repository's own administrative namespace. Do not follow
@@ -79,10 +136,13 @@ async function readBindings(namespace: string, root: string) {
   const bindings = new Map<string, string>();
   if (!(await optionalStat(namespace))) return bindings;
   await physicalDirectory(namespace);
-  for (const id of await readdir(namespace)) {
+  for await (const id of checkedNames(namespace)) {
     const admin = path.join(namespace, id);
+    await physicalDirectory(admin);
+    for (const file of ["gitdir", "HEAD", "locked", "commondir"])
+      if ((await optionalStat(path.join(admin, file)))?.isSymbolicLink())
+        throw new CleanupUsageError("linked registration metadata");
     try {
-      await physicalDirectory(admin);
       const file = path.join(admin, "gitdir");
       const stat = await optionalStat(file);
       if (!stat?.isFile() || stat.nlink !== 1n || stat.size > 8192n) continue;
@@ -154,7 +214,7 @@ async function estimate(directory: string) {
     await physicalDirectory(current);
     for (const marker of [".git", "HEAD", "objects"])
       if (await optionalStat(path.join(current, marker))) return null;
-    for await (const { name } of await opendir(current)) {
+    for await (const name of checkedNames(current)) {
       if ([".git", "head", "objects"].includes(name.toLowerCase())) return null;
       if (--budget < 0) return null;
       const child = path.join(current, name);
@@ -198,7 +258,7 @@ export function discoverCheckouts(
         "discovery requires a worktree repository and approved root",
       );
     const root = await physicalDirectory(input);
-    const records = await collectWorktrees(repo, true, false, true);
+    const checkRoot = await guardDirectory(root);
     const namespace = path.join(
       stripGitLineEnding(
         (
@@ -211,13 +271,31 @@ export function discoverCheckouts(
       "worktrees",
     );
     const bindings = await readBindings(namespace, root);
-    const names = new Set(await readdir(root));
-    for (const record of records)
-      if (
-        samePath(path.dirname(path.resolve(record.path)), root) &&
-        ![...names].some((name) => samePath(path.join(root, name), record.path))
-      )
-        names.add(path.basename(record.path));
+    const records = await collectWorktrees(repo, true, false, true);
+    await checkRoot();
+    const names = new Set<string>();
+    for await (const name of checkedNames(root)) names.add(name);
+    const registrations = new Map<string, number>();
+    for (const [index, record] of records.entries()) {
+      const registeredPath = path.resolve(record.path);
+      const parent = path.dirname(registeredPath);
+      if (!samePath(parent, root)) continue;
+      if (parent !== root && !(await sameDirectory(parent, root))) continue;
+      const name = path.basename(registeredPath);
+      let matched = name;
+      if (!names.has(name) && process.platform === "win32") {
+        for (const entry of names)
+          if (
+            samePath(path.join(root, entry), registeredPath) &&
+            (await sameDirectory(path.join(root, entry), registeredPath))
+          ) {
+            matched = entry;
+            break;
+          }
+      }
+      names.add(matched);
+      registrations.set(matched, index);
+    }
     const fields: Array<[string, string]> = [
       ["MODE", "dry-run"],
       ["SCOPE", "discovery"],
@@ -225,9 +303,8 @@ export function discoverCheckouts(
     ];
     for (const name of [...names].sort()) {
       const directory = path.join(root, name);
-      const index = records.findIndex(
-        (entry) => path.relative(directory, path.resolve(entry.path)) === "",
-      );
+      await checkRoot();
+      const index = registrations.get(name) ?? -1;
       const registered =
         index < 0
           ? undefined
@@ -269,6 +346,7 @@ export function discoverCheckouts(
         }),
       ]);
     }
+    await checkRoot();
     return { exitCode: 0, stdout: lineOutput(fields), stderr: "" };
   });
 }
