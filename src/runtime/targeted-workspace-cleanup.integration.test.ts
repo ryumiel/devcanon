@@ -15,6 +15,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { cleanupTempDir, createTempDir } from "../__test-helpers__/fixtures.js";
+import * as cleanupGit from "./cleanup-git.js";
 import {
   canonicalPath,
   checkoutRegistration,
@@ -24,6 +25,7 @@ import {
   showRefExists,
 } from "./cleanup-git.js";
 import { runGitWorkspaceCleanupCommand } from "./git-workspace-cleanup.js";
+import { checkMounts } from "./residual-storage.js";
 
 async function withRepository(
   run: (root: string, repo: string) => Promise<void>,
@@ -336,6 +338,119 @@ async function residualFixture(raw: string, repo: string) {
 }
 
 describe("exact residual disposal", () => {
+  it("rejects Linux bind mounts including escaped paths and malformed observations", () => {
+    expect(() =>
+      checkMounts(
+        "/work/out dir",
+        "1 2 0:2 /other /work/out\\040dir/build rw - ext4 dev rw\n",
+      ),
+    ).toThrow("mounted");
+    expect(() => checkMounts("/work/out", "")).toThrow("unavailable");
+    expect(() =>
+      checkMounts(
+        "/work/out",
+        "1 2 0:2 /other /work/outside rw - ext4 dev rw\n",
+      ),
+    ).not.toThrow();
+  });
+  it.runIf(process.platform === "win32")(
+    "refuses NTFS named streams on files and directories",
+    async () => {
+      await withRepository(async (raw, repo) => {
+        const { target, output, execute } = await residualFixture(raw, repo);
+        for (const file of [output, path.dirname(output)]) {
+          const stream = `${file}:held`;
+          await writeFile(stream, "user data");
+          const result = await execute();
+          expect(result.exitCode, result.stdout).toBe(1);
+          expect(result.stdout).toContain("REMOVED_COUNT=0");
+          expect(await readFile(stream, "utf8")).toBe("user data");
+          expect(await readFile(path.join(target, "a.log"), "utf8")).toBe(
+            "generated",
+          );
+          await rm(stream);
+        }
+      });
+    },
+  );
+  it("holds a residual containing a registration under a junction alias", async () => {
+    await withRepository(async (raw, repo) => {
+      const { root, target, execute } = await residualFixture(raw, repo);
+      const alias = path.join(root, "alias");
+      await symlink(
+        target,
+        alias,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await git(["worktree", "add", "--detach", path.join(root, "old")], repo);
+      await writeFile(
+        path.join(repo, ".git", "worktrees", "old", "gitdir"),
+        `${path.join(alias, "missing", ".git").replaceAll("\\", "/")}\n`,
+      );
+      const result = await execute();
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain("REGISTRATION=overlapping");
+      expect(result.stdout).toContain("REMOVED_COUNT=0");
+    });
+  });
+
+  it("retains the receipt even when releasing the lock fails", async () => {
+    await withRepository(async (raw, repo) => {
+      const { execute } = await residualFixture(raw, repo);
+      const original = cleanupGit.withCleanupLock;
+      const spy = vi
+        .spyOn(cleanupGit, "withCleanupLock")
+        .mockImplementation((cwd, run) =>
+          original(cwd, async () => {
+            const result = await run();
+            await writeFile(
+              path.join(repo, ".git", "devcanon-cleanup.lock", "busy"),
+              "hold",
+            );
+            return result;
+          }),
+        );
+      try {
+        const result = await execute();
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain("cannot release");
+        expect(result.stdout).toContain("DIRECTORY=absent");
+        expect(result.stdout).toContain("REGISTRATION=absent");
+        expect(result.stdout).toContain("REMOVED_COUNT=4");
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+  it("requires exact new approval for an empty subdirectory left by partial removal", async () => {
+    await withRepository(async (raw, repo) => {
+      const { target, output, args, execute } = await residualFixture(
+        raw,
+        repo,
+      );
+      await rm(output);
+      await rm(path.join(target, "a.log"));
+      expect((await execute()).exitCode).toBe(1);
+      const remaining = [
+        ...args.slice(0, args.indexOf("--disposable-file")),
+        "--empty-dir",
+        "build",
+      ];
+      const preview = await runGitWorkspaceCleanupCommand(remaining);
+      const approval = preview.stdout.match(/^PREVIEW=(\w{64})$/mu)?.[1];
+      if (!approval) throw Error(preview.stdout + preview.stderr);
+      expect(
+        (
+          await runGitWorkspaceCleanupCommand([
+            ...remaining,
+            "--execute",
+            "--approve-residual",
+            approval,
+          ])
+        ).stdout,
+      ).toContain("STATUS=removed");
+    });
+  });
   it("requires release and exact approval and removes only the verified former checkout once", async () => {
     await withRepository(async (raw, repo) => {
       const { target, output, execute, run, args } = await residualFixture(

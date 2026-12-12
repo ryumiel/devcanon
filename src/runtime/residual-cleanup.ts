@@ -24,6 +24,7 @@ import {
   withoutLazyFetch,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
+import { checkStorage } from "./residual-storage.js";
 
 interface Selection {
   repo: string;
@@ -31,12 +32,14 @@ interface Selection {
   target: string;
   former: string;
   files: string[];
+  empty: string[];
   approval?: string;
 }
 
 function parse(args: readonly string[]): Selection {
   const values = new Map<string, string>();
   const files: string[] = [];
+  const empty: string[] = [];
   let execute = false;
   let released = false;
   let preview = false;
@@ -57,6 +60,10 @@ function parse(args: readonly string[]): Selection {
     const value = args[++i];
     if (!value || value.startsWith("--") || /[\r\n\0]/u.test(value))
       throw new CleanupUsageError("invalid residual arguments");
+    if (key === "--empty-dir") {
+      empty.push(value);
+      continue;
+    }
     if (key === "--disposable-file") {
       files.push(value);
       continue;
@@ -100,7 +107,7 @@ function parse(args: readonly string[]): Selection {
       "require canonical direct child, former identity and confirmed release. Execute requires exact preview approval",
     );
   if (
-    files.some((name) =>
+    [...files, ...empty].some((name) =>
       name
         .split("/")
         .some(
@@ -117,25 +124,52 @@ function parse(args: readonly string[]): Selection {
     target,
     former,
     files: validateDisposableFiles(files).sort(),
+    empty: validateDisposableFiles(empty).sort(),
     approval,
   };
+}
+
+// Resolve existing ancestors even for stale Git entries. A missing leaf
+// below a junction can still denote a path inside the selected directory.
+async function registrationPath(input: string) {
+  let cursor = path.resolve(input);
+  const suffix: string[] = [];
+  while (true) {
+    try {
+      return path.join(await realpath(cursor), ...suffix);
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        path.dirname(cursor) === cursor
+      )
+        throw error;
+      if ((await observePath(cursor)) !== "absent")
+        throw Error("unresolved registration alias");
+      suffix.unshift(path.basename(cursor));
+      cursor = path.dirname(cursor);
+    }
+  }
 }
 
 async function registration({ repo, target }: Selection) {
   const records = await collectWorktrees(repo, true, false, true);
   if (!records.length) throw Error("missing repository inventory");
   for (const record of records) {
-    const other = path.resolve(record.path);
-    if (samePath(target, other)) return "present";
-    if (
-      [path.relative(target, other), path.relative(other, target)].some(
-        (rel) =>
-          !path.isAbsolute(rel) &&
-          rel !== ".." &&
-          !rel.startsWith(`..${path.sep}`),
+    for (const other of [
+      path.resolve(record.path),
+      await registrationPath(record.path),
+    ]) {
+      if (samePath(target, other)) return "present";
+      if (
+        [path.relative(target, other), path.relative(other, target)].some(
+          (rel) =>
+            !path.isAbsolute(rel) &&
+            rel !== ".." &&
+            !rel.startsWith(`..${path.sep}`),
+        )
       )
-    )
-      return "overlapping";
+        return "overlapping";
+    }
   }
   return "absent";
 }
@@ -196,6 +230,8 @@ async function fingerprint(file: string) {
 async function inventory(s: Selection) {
   await assertCustody(s);
   const allowed = new Set(s.files);
+  const empty = new Set(s.empty);
+  const selected = [...s.files, ...s.empty];
   const rows: Array<{ file: string; hash: string; directory: boolean }> = [];
   const visit = async (directory: string, relative: string) => {
     await physicalDirectory(directory);
@@ -205,12 +241,17 @@ async function inventory(s: Selection) {
         new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(name),
       )
       .sort();
+    if (empty.delete(relative) && names.length)
+      throw Error("expected empty directory");
     for (const name of names) {
       const key = relative ? `${relative}/${name}` : name;
       const file = path.join(directory, name);
       if (allowed.delete(key))
         rows.push({ file, hash: await fingerprint(file), directory: false });
-      else if (s.files.some((item) => item.startsWith(`${key}/`)))
+      else if (
+        empty.has(key) ||
+        selected.some((item) => item.startsWith(`${key}/`))
+      )
         await visit(file, key);
       else throw Error(`unassessed content: ${file}`);
     }
@@ -221,7 +262,13 @@ async function inventory(s: Selection) {
     });
   };
   await visit(s.target, "");
-  if (allowed.size) throw Error("designated generated file missing");
+  if (allowed.size || empty.size)
+    throw Error("designated generated entry missing");
+  await checkStorage(
+    s.root,
+    s.target,
+    rows.map((row) => row.file),
+  );
   const digest = createHash("sha256")
     .update(JSON.stringify([s.former, rows]))
     .digest("hex");
@@ -312,12 +359,28 @@ async function reconcile(s: Selection): Promise<RuntimeCommandOutcome> {
   return { exitCode: issue ? 1 : 0, stdout: lineOutput(fields), stderr: "" };
 }
 
-export async function runResidualCleanup(args: readonly string[]) {
+export async function runResidualCleanup(
+  args: readonly string[],
+): Promise<RuntimeCommandOutcome> {
   const s = parse(args);
   s.root = await physicalDirectory(s.root);
   if (!(await isInsideWorktree(s.repo)))
     throw new CleanupUsageError("expected a worktree repository");
-  return withoutLazyFetch(() =>
-    s.approval ? withCleanupLock(s.repo, () => reconcile(s)) : reconcile(s),
-  );
+  return withoutLazyFetch(async () => {
+    if (!s.approval) return reconcile(s);
+    let receipt: RuntimeCommandOutcome | undefined;
+    try {
+      return await withCleanupLock(s.repo, async () => {
+        receipt = await reconcile(s);
+        return receipt;
+      });
+    } catch (error) {
+      if (!receipt) throw error;
+      return {
+        ...receipt,
+        exitCode: 1 as const,
+        stderr: `ERROR=${JSON.stringify(String(error))}\n`,
+      };
+    }
+  });
 }

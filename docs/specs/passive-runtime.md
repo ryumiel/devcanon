@@ -719,6 +719,10 @@ target contents and registration changes exclusively through verification.
 The repository lock coordinates cooperating helpers only. Refuse when that
 control is uncertain. Stop on the first discrepancy, report removed and pending
 entries and require fresh explicit approval for a verified remainder.
+Exact empty directories may be named for partial recovery. Reject mount
+redirects and unassessed named streams. On Windows require PowerShell 7.2+
+stream inspection for files and directories. Preserve the effect report when
+lock release fails.
 
 Cooperating cleanup processes serialize linked checkout removal per Git common
 directory from fresh identity and preservation checks through verification.

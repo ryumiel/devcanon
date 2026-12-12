@@ -41,9 +41,16 @@ The cooperative lock cannot exclude other writers.
 Preview with `--repo <checkout> --residual-root <canonical-parent> --residual-target <canonical-child> --former-checkout <identity> --confirm-released --dry-run`.
 Repeat `--disposable-file <relative-leaf>` for every generated file using
 forward slashes. Only their parent directories and the exact target may also
-be removed. An empty target needs no file arguments. Git markers, nested
+be removed. An empty target needs no file arguments. To recover an empty
+subdirectory left after partial removal, name that exact directory with
+`--empty-dir <relative-directory>` in a fresh preview. It must still be empty.
+Git markers, nested
 repositories, links, hard-linked files, unlisted content, overlapping checkouts
-and redirected ancestors prevent removal.
+and redirected ancestors prevent removal. On Windows the residual route
+requires PowerShell 7.2 or later (`pwsh.exe`) to exclude named streams and
+reparse points on files and directories. Linux requires a readable mount
+inventory. macOS checks device boundaries. Refuse unsupported storage or
+uncertain mount topology. Keep control of all path components during the run.
 
 After review and explicit authorization of this target and complete discard
 scope, replace `--dry-run` with `--execute --approve-residual <PREVIEW>`.
@@ -51,7 +58,9 @@ The digest binds the preview to file bytes, identities and paths. A digest
 alone confers no authority. Retain the same selection and release checks.
 Check `STATUS`, `DIRECTORY`, `REGISTRATION` and `REMOVED`. On failure inspect
 `REMAINING` and reconcile actual effects before a new preview and explicit
-approval of the remainder. Do not retry a stale plan, prune, stop processes
+approval of the remainder. If the lock cannot be released after execution,
+the nonzero result includes the original observations and the lock error.
+Do not retry a stale plan, prune, stop processes
 or remove branches. Repeating after verified absence is a no-op.
 
 ## Contention and recovery

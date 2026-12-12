@@ -35,7 +35,7 @@ import {
 
 type CleanupMode = "dry-run" | "execute";
 const usage =
-  "usage: git-workspace-cleanup.sh --repo <path> --residual-root <parent> --residual-target <path> --former-checkout <identity> --confirm-released [--disposable-file <leaf>] [--dry-run | --execute --approve-residual <preview>] | git-workspace-cleanup.sh --repo <path> --discover-root <absolute-path> [--estimate-size] [--dry-run] | git-workspace-cleanup.sh [--repo <path>] [--dry-run|--execute] [--retain-worktree <path>] [--retain-branch <name>] [--disposable-dir <relative-directory>] [--disposable-file <relative-file>] [--force-branches] [--force-dirty-worktrees] [--worktree <path> --branch <name> --expected-head <sha> | --detached --worktree <path> --expected-head <sha> | --branch-only --branch <name> --expected-head <sha>]";
+  "usage: git-workspace-cleanup.sh --repo <path> --residual-root <parent> --residual-target <path> --former-checkout <identity> --confirm-released [--disposable-file <leaf>] [--empty-dir <relative-directory>] [--dry-run | --execute --approve-residual <preview>] | git-workspace-cleanup.sh --repo <path> --discover-root <absolute-path> [--estimate-size] [--dry-run] | git-workspace-cleanup.sh [--repo <path>] [--dry-run|--execute] [--retain-worktree <path>] [--retain-branch <name>] [--disposable-dir <relative-directory>] [--disposable-file <relative-file>] [--force-branches] [--force-dirty-worktrees] [--worktree <path> --branch <name> --expected-head <sha> | --detached --worktree <path> --expected-head <sha> | --branch-only --branch <name> --expected-head <sha>]";
 class HelpRequested extends Error {}
 interface Args {
   mode: CleanupMode;
@@ -81,6 +81,7 @@ export async function runGitWorkspaceCleanupCommand(
           "--former-checkout",
           "--approve-residual",
           "--confirm-released",
+          "--empty-dir",
         ].includes(flag),
       )
     )
