@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdir,
@@ -13,6 +13,7 @@ import {
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { cleanupTempDir, createTempDir } from "../__test-helpers__/fixtures.js";
 import * as cleanupGit from "./cleanup-git.js";
@@ -331,13 +332,53 @@ async function residualFixture(raw: string, repo: string) {
   const run = (...extra: string[]) =>
     runGitWorkspaceCleanupCommand([...args, ...extra]);
   const preview = await run("--dry-run");
-  const token = preview.stdout.match(/^PREVIEW=(\w{64})$/mu)?.[1];
+  const token = preview.stdout.match(/^PREVIEW=(\w{128})$/mu)?.[1];
   if (!token) throw Error(preview.stdout + preview.stderr);
   const execute = () => run("--execute", "--approve-residual", token);
-  return { target, output, execute, run, args, root };
+  return { target, output, execute, run, args, root, token };
 }
 
 describe("exact residual disposal", () => {
+  it.runIf(process.platform === "linux")(
+    "refuses user streams stored in extended attributes",
+    async () => {
+      await withRepository(async (raw, repo) => {
+        const { output, run, execute } = await residualFixture(raw, repo);
+        await promisify(execFile)("/usr/bin/python3", [
+          "-I",
+          "-S",
+          "-c",
+          "import os,sys; os.setxattr(sys.argv[1], 'user.DosStream.note', b'private')",
+          output,
+        ]);
+        for (const result of [await run("--dry-run"), await execute()]) {
+          expect(result.exitCode).toBe(1);
+          expect(result.stdout).toContain("unassessed extended attributes");
+          expect(result.stdout).toContain("REMOVED_COUNT=0");
+        }
+        expect(await readFile(output, "utf8")).toBe("verified build");
+      });
+    },
+  );
+  it.runIf(process.platform === "darwin")(
+    "retains unassessed resource forks before preview and execution",
+    async () => {
+      await withRepository(async (raw, repo) => {
+        const { output, execute, run } = await residualFixture(raw, repo);
+        const fork = path.join(output, "..namedfork", "rsrc");
+        await writeFile(fork, "keep");
+        for (const result of [await run("--dry-run"), await execute()]) {
+          expect(result.exitCode).toBe(1);
+          expect(result.stdout).toContain(
+            "unassessed macOS extended attributes",
+          );
+          expect(result.stdout).not.toContain("PREVIEW=");
+          expect(result.stdout).toContain("REMOVED_COUNT=0");
+        }
+        expect(await readFile(fork, "utf8")).toBe("keep");
+      });
+    },
+  );
   it("rejects Linux bind mounts including escaped paths and malformed observations", () => {
     expect(() =>
       checkMounts(
@@ -446,7 +487,7 @@ describe("exact residual disposal", () => {
         "build",
       ];
       const preview = await runGitWorkspaceCleanupCommand(remaining);
-      const approval = preview.stdout.match(/^PREVIEW=(\w{64})$/mu)?.[1];
+      const approval = preview.stdout.match(/^PREVIEW=(\w{128})$/mu)?.[1];
       if (!approval) throw Error(preview.stdout + preview.stderr);
       expect(
         (
@@ -458,6 +499,29 @@ describe("exact residual disposal", () => {
           ])
         ).stdout,
       ).toContain("STATUS=removed");
+    });
+  });
+  it("rejects an approval replayed against a missing sibling or different repository", async () => {
+    await withRepository(async (raw, repo) => {
+      const { target, root, args, token, execute } = await residualFixture(
+        raw,
+        repo,
+      );
+      const replay = (from: string, to: string) =>
+        runGitWorkspaceCleanupCommand([
+          ...args.map((arg) => (arg === from ? to : arg)),
+          "--execute",
+          "--approve-residual",
+          token,
+        ]);
+      expect((await replay(target, path.join(root, "typo"))).exitCode).toBe(1);
+      expect(await canonicalPath(target)).toBe(target);
+      expect((await execute()).exitCode).toBe(0);
+      const other = path.join(root, "other");
+      await git(["init", other], root);
+      expect((await replay(repo, other)).exitCode).toBe(1);
+      expect((await replay("build/out", "build/different")).exitCode).toBe(1);
+      expect((await execute()).stdout).toContain("STATUS=already-absent");
     });
   });
   it("requires release and exact approval and removes only the verified former checkout once", async () => {
@@ -479,7 +543,8 @@ describe("exact residual disposal", () => {
         ).exitCode,
       ).toBe(2);
       expect(
-        (await run("--execute", "--approve-residual", "0".repeat(64))).exitCode,
+        (await run("--execute", "--approve-residual", "0".repeat(128)))
+          .exitCode,
       ).toBe(1);
       expect(await readFile(output, "utf8")).toBe("verified build");
       expect((await execute()).stdout).toContain("STATUS=removed");

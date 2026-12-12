@@ -97,10 +97,32 @@ export async function checkStorage(
     }
   } else if (process.platform === "linux") {
     checkMounts(target, await readFile("/proc/self/mountinfo", "utf8"));
+    // Linux file servers can store additional data streams in user xattrs.
+    const inspect = `import os, sys, stat
+for name in sys.argv[1:]:
+    if stat.S_ISLNK(os.lstat(name).st_mode) or os.listxattr(name, follow_symlinks=False):
+        sys.exit("redirected entry or unassessed extended attributes")
+print("verified")`;
+    for (let start = 0; start < entries.length; start += 64) {
+      const { stdout, stderr } = await run(
+        "/usr/bin/python3",
+        ["-I", "-S", "-c", inspect, ...entries.slice(start, start + 64)],
+        { timeout: 15000 },
+      );
+      if (stdout.trim() !== "verified" || stderr)
+        throw Error("unverified Linux extended attributes");
+    }
   } else if (process.platform === "darwin") {
     const device = (await lstat(root, { bigint: true })).dev;
-    for (const entry of entries)
-      if ((await lstat(entry, { bigint: true })).dev !== device)
-        throw Error("mounted residual content");
+    for (const entry of entries) {
+      const stat = await lstat(entry, { bigint: true });
+      if (stat.isSymbolicLink() || stat.dev !== device)
+        throw Error("redirected or mounted residual content");
+      // The data fork does not account for resource forks or extended attributes.
+      const { stdout, stderr } = await run("/usr/bin/xattr", ["-s", entry], {
+        timeout: 15000,
+      });
+      if (stdout || stderr) throw Error("unassessed macOS extended attributes");
+    }
   } else throw Error("unsupported residual storage");
 }

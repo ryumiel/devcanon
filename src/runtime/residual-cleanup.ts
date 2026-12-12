@@ -10,6 +10,7 @@ import {
 import path from "node:path";
 import {
   checkoutIdentity,
+  checkoutParentIdentity,
   physicalDirectory,
   samePath,
 } from "./checkout-inventory.js";
@@ -101,7 +102,7 @@ function parse(args: readonly string[]): Selection {
     !released ||
     (execute && preview) ||
     execute !== Boolean(approval) ||
-    (approval && !digest.test(approval))
+    (approval && !/^[a-f0-9]{128}$/u.test(approval))
   )
     throw new CleanupUsageError(
       "require canonical direct child, former identity and confirmed release. Execute requires exact preview approval",
@@ -282,6 +283,20 @@ async function inventory(s: Selection) {
   return { rows, digest };
 }
 
+// The checkout itself no longer exists on a successful replay. Keep the
+// inventory digest and bind it to independently observable scope.
+async function bindPreview(s: Selection, content: string) {
+  const scope = await checkoutParentIdentity(s.repo, s.root);
+  return (
+    content +
+    createHash("sha256")
+      .update(
+        JSON.stringify([scope, s.target, s.former, s.files, s.empty, content]),
+      )
+      .digest("hex")
+  );
+}
+
 async function reconcile(s: Selection): Promise<RuntimeCommandOutcome> {
   const mode = s.approval ? "execute" : "dry-run";
   const fields: Array<[string, string]> = [
@@ -296,9 +311,16 @@ async function reconcile(s: Selection): Promise<RuntimeCommandOutcome> {
   try {
     if ((await registration(s)) !== "absent")
       throw Error("registered or overlapping checkout");
-    if ((await observePath(s.target)) === "absent") status = "already-absent";
-    else {
-      const { rows, digest } = await inventory(s);
+    if ((await observePath(s.target)) === "absent") {
+      if (
+        !s.approval ||
+        (await bindPreview(s, s.approval.slice(0, 64))) !== s.approval
+      )
+        throw Error("absent target lacks matching preview scope");
+      status = "already-absent";
+    } else {
+      const { rows, digest: content } = await inventory(s);
+      const digest = await bindPreview(s, content);
       pending = rows.map((entry) => entry.file);
       if (!s.approval) {
         fields.push(["PREVIEW", digest]);

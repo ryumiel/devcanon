@@ -153,6 +153,12 @@ export async function checkoutIdentity(
   root: string,
   target: string,
 ) {
+  return identity(repo, [root, target]);
+}
+export async function checkoutParentIdentity(repo: string, root: string) {
+  return identity(repo, [root]);
+}
+async function identity(repo: string, paths: string[]) {
   const common = await realpath(
     stripGitLineEnding(
       (
@@ -164,7 +170,7 @@ export async function checkoutIdentity(
     ),
   );
   const hash = createHash("sha256");
-  for (const directory of [common, root, target]) {
+  for (const directory of [common, ...paths]) {
     await physicalDirectory(directory);
     const stat = await lstat(directory, { bigint: true });
     if (!stat.ino || stat.birthtimeNs <= 0n)

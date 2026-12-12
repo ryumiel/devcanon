@@ -49,7 +49,9 @@ repositories, links, hard-linked files, unlisted content, overlapping checkouts
 and redirected ancestors prevent removal. On Windows the residual route
 requires PowerShell 7.2 or later (`pwsh.exe`) to exclude named streams and
 reparse points on files and directories. Linux requires a readable mount
-inventory. macOS checks device boundaries. Refuse unsupported storage or
+inventory and `/usr/bin/python3` for isolated extended attribute checks.
+macOS checks device boundaries and requires `/usr/bin/xattr` to confirm
+that entries have no extended attributes, including resource forks. Refuse unsupported storage or
 uncertain mount topology. Keep control of all path components during the run.
 
 After review and explicit authorization of this target and complete discard
@@ -61,7 +63,8 @@ Check `STATUS`, `DIRECTORY`, `REGISTRATION` and `REMOVED`. On failure inspect
 approval of the remainder. If the lock cannot be released after execution,
 the nonzero result includes the original observations and the lock error.
 Do not retry a stale plan, prune, stop processes
-or remove branches. Repeating after verified absence is a no-op.
+or remove branches. Repeating after verified absence is a no-op only with the original execution
+arguments and approval. Keep the complete `PREVIEW` value for that retry.
 
 ## Contention and recovery
 

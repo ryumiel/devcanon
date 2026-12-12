@@ -721,7 +721,11 @@ control is uncertain. Stop on the first discrepancy, report removed and pending
 entries and require fresh explicit approval for a verified remainder.
 Exact empty directories may be named for partial recovery. Reject mount
 redirects and unassessed named streams. On Windows require PowerShell 7.2+
-stream inspection for files and directories. Preserve the effect report when
+stream inspection for files and directories. Linux requires `/usr/bin/python3`
+for isolated extended attribute inspection and macOS requires `/usr/bin/xattr`.
+Retain entries with unassessed extended attributes. An absent-target execution
+can report completion only for the original repository, parent, target,
+former identity and approved selection. Preserve the effect report when
 lock release fails.
 
 Cooperating cleanup processes serialize linked checkout removal per Git common
