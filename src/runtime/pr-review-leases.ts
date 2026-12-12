@@ -18,6 +18,11 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { promisify } from "node:util";
 import { writeTextAtomically } from "./artifacts.js";
+import {
+  checkoutRegistration,
+  observePath,
+  withCleanupLock,
+} from "./cleanup-git.js";
 import { requireDirectEphemeralChild } from "./paths.js";
 import { validateSharedContextFamilyBinding } from "./play-review-shared-context.js";
 import { validatePrReviewPreparationHandoff } from "./pr-review-manifests.js";
@@ -3167,54 +3172,56 @@ async function removeOwnedSessionWorktree(
   commonGitDirectory: string,
   immutableHead: string,
 ): Promise<boolean> {
-  const verified = await verifyCreatedSessionWorktree(
-    primaryRoot,
-    registration.worktree_path,
-    commonGitDirectory,
-    immutableHead,
-  );
-  if (
-    verified === null ||
-    verified.git_directory !== registration.git_directory
-  ) {
-    return false;
-  }
-  try {
-    if (await hasUnexpectedSessionGitAdminOutput(verified.git_directory))
-      return false;
-    if (await hasSessionCreateRollbackChanges(registration.worktree_path))
-      return false;
+  return withCleanupLock(primaryRoot, async () => {
+    const verified = await verifyCreatedSessionWorktree(
+      primaryRoot,
+      registration.worktree_path,
+      commonGitDirectory,
+      immutableHead,
+    );
     if (
-      (
-        await findUnmanagedEphemeralArtifacts(
-          { artifacts: emptyArtifacts() } as PrReviewLease,
-          registration.worktree_path,
-        )
-      ).length > 0
+      verified === null ||
+      verified.git_directory !== registration.git_directory
     ) {
       return false;
     }
-  } catch {
-    return false;
-  }
-  try {
-    await execFileAsync("git", [
-      "-C",
-      primaryRoot,
-      "worktree",
-      "remove",
-      registration.worktree_path,
-    ]);
-    return (
-      !(await pathExists(registration.worktree_path)) &&
-      (await registeredWorktreeState(
+    try {
+      if (await hasUnexpectedSessionGitAdminOutput(verified.git_directory))
+        return false;
+      if (await hasSessionCreateRollbackChanges(registration.worktree_path))
+        return false;
+      if (
+        (
+          await findUnmanagedEphemeralArtifacts(
+            { artifacts: emptyArtifacts() } as PrReviewLease,
+            registration.worktree_path,
+          )
+        ).length > 0
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    try {
+      await execFileAsync("git", [
+        "-C",
         primaryRoot,
+        "worktree",
+        "remove",
         registration.worktree_path,
-      )) === "absent"
-    );
-  } catch {
-    return false;
-  }
+      ]);
+      return (
+        !(await pathExists(registration.worktree_path)) &&
+        (await registeredWorktreeState(
+          primaryRoot,
+          registration.worktree_path,
+        )) === "absent"
+      );
+    } catch {
+      return false;
+    }
+  }).catch(() => false);
 }
 
 function sessionCreateSuccess(
@@ -4125,6 +4132,23 @@ async function cleanupWorktree(): Promise<string> {
     return completedSessionCleanup("execute");
   const identity = await readCleanupIdentity();
   const decision = await classifyCleanup(identity);
+  if (!decision.canRemove) return finishCleanup(identity, decision);
+  const registration = await checkoutRegistration(identity.worktreePath);
+  return withCleanupLock(identity.primaryRoot, async () => {
+    const current = await classifyCleanup(identity);
+    if (
+      current.canRemove &&
+      registration !== (await checkoutRegistration(identity.worktreePath))
+    )
+      throw Error("review worktree registration changed");
+    return finishCleanup(identity, current);
+  });
+}
+
+async function finishCleanup(
+  identity: CleanupIdentity,
+  decision: CleanupDecision,
+): Promise<string> {
   if (!decision.canRemove) {
     const outcome =
       decision.metadataOutcome === "skipped" ? "skipped" : "retained";
@@ -4147,6 +4171,14 @@ async function cleanupWorktree(): Promise<string> {
   args.push(identity.worktreePath);
   try {
     await execFileAsync("git", args);
+    if (
+      (await observePath(identity.worktreePath)) !== "absent" ||
+      (await registeredWorktreeState(
+        identity.primaryRoot,
+        identity.worktreePath,
+      )) !== "absent"
+    )
+      throw Error("review removal not verified");
   } catch {
     if (shouldRecordCleanupMetadata(decision)) {
       await recordCleanupMetadata(

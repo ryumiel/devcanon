@@ -230,7 +230,7 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
   )
     throw new CleanupUsageError("could not resolve origin default branch");
   const remoteDefault = `refs/remotes/origin/${defaultBranch}`;
-  const records = await collectWorktrees(root, true);
+  const records = await collectWorktrees(root, true, parsed.mode === "execute");
   if (!records.length) throw new CleanupUsageError("no worktrees found");
   const primary = records[0].realPath;
   const retained = new Set(
@@ -430,7 +430,11 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
           current.realPath,
           forceDirty,
           parsed.disposableDirectories,
-          { head: fact.head, branch: fact.record.branch },
+          {
+            head: fact.head,
+            branch: fact.record.branch,
+            registration: fact.record.physicalIdentity,
+          },
           parsed.disposableFiles,
         );
         fact.status = "removed";

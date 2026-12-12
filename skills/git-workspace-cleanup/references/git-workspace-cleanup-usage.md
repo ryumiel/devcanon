@@ -10,7 +10,7 @@ Linked checkout removals share a `devcanon-cleanup.lock` directory under the
 Git common directory with primary switches and local ref deletion. Wait up
 to 15 seconds for another operation. A failed linked removal leaves a
 `devcanon-pending-<branch SHA-256>` directory there to hold that branch across
-callers. Hash the NFC-normalized lowercase branch name to cover case aliases. Reconcile the exact worktree outcome and ref under exclusive operator
+callers. Hash the exact branch name and reject aliases that resolve without an exact enumerated ref. Reconcile the exact worktree outcome and ref under exclusive operator
 custody before removing the indicated empty hold with authority. On timeout
 or interruption, check for active owners and Git children and reconcile
 directory, registration, sibling and branch state before retry. Only an

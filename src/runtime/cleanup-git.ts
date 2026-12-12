@@ -29,6 +29,7 @@ export interface WorktreeRecord {
   locked: boolean;
   lockedReason: string;
   prunable: boolean;
+  head?: string;
   physicalIdentity?: string;
 }
 
@@ -141,7 +142,7 @@ export async function currentBranch(cwd: string): Promise<string> {
 export async function collectWorktrees(
   cwd: string,
   includeUnavailable = false,
-  snapshot = false,
+  snapshot: boolean | string = false,
 ): Promise<WorktreeRecord[]> {
   const result = await git(["worktree", "list", "--porcelain", "-z"], cwd);
   const records: WorktreeRecord[] = [];
@@ -159,7 +160,7 @@ export async function collectWorktrees(
         records.push({
           ...current,
           realPath: real,
-          ...(snapshot
+          ...(snapshot === true || snapshot === real
             ? { physicalIdentity: await checkoutRegistration(real) }
             : {}),
         });
@@ -185,6 +186,8 @@ export async function collectWorktrees(
         lockedReason: "",
         prunable: false,
       };
+    } else if (current !== null && field.startsWith("HEAD ")) {
+      current.head = field.slice(5);
     } else if (current !== null && field.startsWith("branch refs/heads/")) {
       current.branch = field.slice("branch refs/heads/".length);
     } else if (current !== null && field.startsWith("locked")) {
@@ -770,9 +773,9 @@ async function streamedPatchId(
 }
 
 export async function checkoutRegistration(target: string): Promise<string> {
-  const admin = (
-    await git(["rev-parse", "--absolute-git-dir"], target)
-  ).stdout.trim();
+  const admin = stripGitLineEnding(
+    (await git(["rev-parse", "--absolute-git-dir"], target)).stdout,
+  );
   const [tree, registration] = await Promise.all([
     lstat(target, { bigint: true }),
     lstat(admin, { bigint: true }),
@@ -870,7 +873,7 @@ async function commonDirectory(repo: string) {
 async function branchHold(repo: string, branch: string) {
   return path.join(
     await commonDirectory(repo),
-    `devcanon-pending-${createHash("sha256").update(branch.normalize("NFC").toLowerCase()).digest("hex")}`,
+    `devcanon-pending-${createHash("sha256").update(branch).digest("hex")}`,
   );
 }
 /** All linked checkouts share this directory. Never steal a lock by age. */
@@ -898,6 +901,12 @@ export async function withCleanupLock<T>(
   const result = await Promise.resolve()
     .then(async () => {
       if (options.branch) {
+        const ref = `refs/heads/${options.branch}`;
+        if (
+          (await showRefExists(repo, ref)) &&
+          !(await localBranches(repo)).includes(ref)
+        )
+          throw Error(`noncanonical branch spelling: ${ref}`);
         const hold = await branchHold(repo, options.branch);
         if ((await observePath(hold)) !== "absent")
           throw Error(`Reconcile branch hold ${hold} before retry`);
@@ -959,6 +968,9 @@ export async function verifyRemoval(
       if (
         !remaining.some(
           (entry) =>
+            entry.path === unrelated.path &&
+            entry.head === unrelated.head &&
+            entry.lockedReason === unrelated.lockedReason &&
             entry.realPath === unrelated.realPath &&
             entry.branch === unrelated.branch &&
             entry.locked === unrelated.locked &&

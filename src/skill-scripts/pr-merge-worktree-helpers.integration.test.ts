@@ -421,9 +421,20 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
       });
       const output = parseKeyValueOutput(result.stdout);
       expect(result.code).toBe(0);
-      expect(result.stderr).toBe(
-        `git worktree remove failed for ${JSON.stringify(await realpath(featureDir))} (exit code 128)\nfatal: simulated removal failure\n`,
+      expect(result.stderr).toContain(
+        `git worktree remove failed for ${JSON.stringify(await realpath(featureDir))}`,
       );
+      expect(result.stderr).toContain("directory=present registration=present");
+      expect(result.stderr).toContain(
+        "(exit code 128) fatal: simulated removal failure",
+      );
+      expect(result.stderr).toContain("Reconcile effects before retry");
+      const hold =
+        /Reconcile branch hold (.+\/devcanon-pending-[a-f0-9]{64}) before retry/u.exec(
+          result.stderr,
+        );
+      expect(hold).not.toBeNull();
+      await access(hold?.[1] ?? "");
       expect(output).toEqual({
         WORKTREE_CLEANUP: "failed",
         WORKTREE_CLEANUP_REASON: "git-worktree-remove-failed",

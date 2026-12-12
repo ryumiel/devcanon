@@ -539,9 +539,9 @@ async function cleanup(
       : null;
   const primaryWorktreeDirty =
     (await worktreeStatus(primaryWorktreeReal)).length > 0;
-  const registeredHead = (await collectWorktrees(primaryWorktreeReal)).find(
-    (entry) => entry.realPath === headWorktreeReal,
-  );
+  const registeredHead = (
+    await collectWorktrees(primaryWorktreeReal, false, headWorktreeReal)
+  ).find((entry) => entry.realPath === headWorktreeReal);
   const worktreeBlocker =
     headWorktreeReal && headWorktreeReal !== primaryWorktreeReal
       ? registeredHead?.branch !== env.prHeadBranch
@@ -592,7 +592,11 @@ async function cleanup(
         headWorktreeReal,
         false,
         disposableDirectories,
-        { head: env.prHeadSha, branch: env.prHeadBranch },
+        {
+          head: env.prHeadSha,
+          branch: env.prHeadBranch,
+          registration: registeredHead?.physicalIdentity,
+        },
         disposableFiles,
       );
     } catch (err) {
@@ -609,6 +613,11 @@ async function cleanup(
   ) {
     try {
       await withCleanupLock(primaryWorktreeReal, async () => {
+        if (
+          headWorktreeReal === primaryWorktreeReal &&
+          (await worktreeStatus(primaryWorktreeReal)).length > 0
+        )
+          throw Error("primary worktree became dirty");
         const checkout = await git(
           ["checkout", env.prBaseBranch],
           primaryWorktreeReal,

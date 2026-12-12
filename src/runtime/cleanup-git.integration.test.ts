@@ -131,6 +131,36 @@ function contender(primary: string, target: string, workspace = false) {
 
 describe("repository removal coordination", () => {
   it(
+    "detects a detached sibling advancing in place",
+    withCheckout("plain", async ({ primary, linked, root }) => {
+      const sibling = path.join(root, "sibling");
+      await git(["worktree", "add", "--detach", sibling], primary);
+      const records = await collectWorktrees(primary, true, true);
+      const selected = records.find((entry) => entry.realPath === linked);
+      if (!selected) throw Error("missing fixture registration");
+      await git(
+        [...author, "commit", "--allow-empty", "-m", "advance"],
+        sibling,
+      );
+      await git(["worktree", "remove", linked], primary);
+      await expect(
+        verifyRemoval(primary, selected, records, { exitCode: 0, stderr: "" }),
+      ).rejects.toThrow("unrelated worktree changed");
+    }),
+  );
+  it.skipIf(process.platform === "win32")(
+    "preserves trailing spaces in Git admin paths",
+    withCheckout("plain", async ({ primary, root }) => {
+      const sibling = path.join(root, "trailing ");
+      await git(["worktree", "add", "--detach", sibling], primary);
+      expect(
+        (await collectWorktrees(primary, true, true)).find(
+          (entry) => entry.realPath === sibling,
+        )?.physicalIdentity,
+      ).toBeTruthy();
+    }),
+  );
+  it(
     "holds only the unresolved branch across callers",
     withCheckout("plain", async ({ primary, linked }) => {
       const { createHash } = await import("node:crypto");
@@ -154,11 +184,23 @@ describe("repository removal coordination", () => {
         (await git(["rev-parse", "HEAD"], primary)).stdout.trim(),
       ]);
       expect(result.stdout).toContain("Reconcile branch hold");
-      await expect(
-        withCleanupLock(primary, async () => true, {
-          branch: branch.toUpperCase(),
-        }),
-      ).rejects.toThrow("Reconcile branch hold");
+      const variant = branch.toUpperCase();
+      const resolves =
+        (
+          await git(
+            ["show-ref", "--verify", "--quiet", `refs/heads/${variant}`],
+            primary,
+            [0, 1],
+          )
+        ).exitCode === 0;
+      const check = () =>
+        withCleanupLock(primary, async () => true, { branch: variant });
+      if (resolves)
+        await expect(check()).rejects.toThrow("noncanonical branch spelling");
+      else {
+        await git(["branch", variant], primary);
+        await expect(check()).resolves.toBe(true);
+      }
       expect(result.exitCode).toBe(1);
       expect(
         (await git(["show-ref", "--verify", `refs/heads/${branch}`], primary))
