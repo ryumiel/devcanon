@@ -870,7 +870,7 @@ async function commonDirectory(repo: string) {
 async function branchHold(repo: string, branch: string) {
   return path.join(
     await commonDirectory(repo),
-    `devcanon-pending-${createHash("sha256").update(branch).digest("hex")}`,
+    `devcanon-pending-${createHash("sha256").update(branch.normalize("NFC").toLowerCase()).digest("hex")}`,
   );
 }
 /** All linked checkouts share this directory. Never steal a lock by age. */

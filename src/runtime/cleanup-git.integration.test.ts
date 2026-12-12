@@ -154,6 +154,11 @@ describe("repository removal coordination", () => {
         (await git(["rev-parse", "HEAD"], primary)).stdout.trim(),
       ]);
       expect(result.stdout).toContain("Reconcile branch hold");
+      await expect(
+        withCleanupLock(primary, async () => true, {
+          branch: branch.toUpperCase(),
+        }),
+      ).rejects.toThrow("Reconcile branch hold");
       expect(result.exitCode).toBe(1);
       expect(
         (await git(["show-ref", "--verify", `refs/heads/${branch}`], primary))
