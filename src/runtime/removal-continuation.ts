@@ -34,6 +34,7 @@ import {
   readOwner,
   retireRemoval,
   saveOwner,
+  withRetirement,
 } from "./removal-owner.js";
 import { checkStorage } from "./residual-storage.js";
 import { runTargetedCleanup } from "./targeted-workspace-cleanup.js";
@@ -390,6 +391,7 @@ async function resume(
   binding?: string,
   finalize?: () => Promise<void>,
   reservation?: string,
+  acquire?: () => Promise<void>,
 ) {
   const common = await commonDirectory(repo);
   const file = proofFile(common, id);
@@ -434,7 +436,10 @@ async function resume(
     const current = execute
       ? { ...owner, pid: process.pid, lockId, reservation }
       : owner;
-    if (execute) await saveOwner(anchor, current);
+    if (execute) {
+      await saveOwner(anchor, current);
+      await acquire?.();
+    }
     const branchGone =
       !!owner.deletingBranch &&
       !(await showRefExists(repo, `refs/heads/${p.record.branch}`));
@@ -619,24 +624,26 @@ async function resume(
   } finally {
     await unlink(candidate);
   }
-  let claimed = false;
-  try {
-    if (
-      (await directoryId(lock)) !== prior.lockId ||
-      (await readOwner(anchor, id)).pid !== prior.pid
-    )
-      throw Error("lock replaced");
-    if (!execute) return await run();
-    await saveOwner(anchor, { ...prior, pid: process.pid });
-    claimed = true;
-    return await run();
-  } finally {
-    if (claimed && (await directoryId(lock)) === prior.lockId) {
-      await rmdir(lock);
-      for (const old of previous) await unlink(old);
+  return withRetirement(async () => {
+    let claimed = false;
+    try {
+      if (
+        (await directoryId(lock)) !== prior.lockId ||
+        (await readOwner(anchor, id)).pid !== prior.pid
+      )
+        throw Error("lock replaced");
+      if (!execute) return await run();
+      await saveOwner(anchor, { ...prior, pid: process.pid });
+      claimed = true;
+      return await run();
+    } finally {
+      if (claimed && (await directoryId(lock)) === prior.lockId) {
+        await rmdir(lock);
+        for (const old of previous) await unlink(old);
+      }
+      if ((await readOwner(claim, id)).pid === process.pid) await unlink(claim);
     }
-    if ((await readOwner(claim, id)).pid === process.pid) await unlink(claim);
-  }
+  });
 }
 
 export async function continueRemoval(
@@ -645,6 +652,7 @@ export async function continueRemoval(
   binding?: string,
   finalize?: () => Promise<void>,
   reservation?: string,
+  acquire?: () => Promise<void>,
 ) {
   const [
     repoFlag,
@@ -685,6 +693,7 @@ export async function continueRemoval(
       binding,
       finalize,
       reservation,
+      acquire,
     ),
   );
   return { stdout, stderr: "", exitCode: 0 as const };

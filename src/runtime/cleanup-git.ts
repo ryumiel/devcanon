@@ -9,7 +9,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { TextDecoder, promisify } from "node:util";
 import { planJunctions, prepareJunctions } from "./checkout-junctions.js";
 import { type RemovalSource, captureRemoval } from "./removal-continuation.js";
-import { readOwner, retireRemoval, saveOwner } from "./removal-owner.js";
+import {
+  readOwner,
+  retireRemoval,
+  saveOwner,
+  withRetirement,
+} from "./removal-owner.js";
 
 const execFileAsync = promisify(execFile);
 const localInspection = new AsyncLocalStorage<boolean>();
@@ -1092,45 +1097,50 @@ export async function withCleanupLock<T>(
   run: () => Promise<T>,
   options: { waitMs?: number; branch?: string } = {},
 ): Promise<T> {
-  const lock = path.join(await commonDirectory(repo), "devcanon-cleanup.lock");
-  const waitMs = options.waitMs ?? 15000;
-  const deadline = performance.now() + waitMs;
-  for (;;) {
-    try {
-      await mkdir(lock);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (performance.now() >= deadline)
-        throw Error(
-          `cleanup busy: ${lock}. Reconcile outstanding effects and verify inactivity before retry`,
-        );
-      await delay(50);
-    }
-  }
-  const result = await Promise.resolve()
-    .then(async () => {
-      if (options.branch) {
-        const hold = await branchHold(repo, options.branch);
-        await protectBranchAliases(repo, options.branch);
-        if ((await observePath(hold)) !== "absent")
-          throw Error(`Reconcile branch hold ${hold} before retry`);
+  return withRetirement(async () => {
+    const lock = path.join(
+      await commonDirectory(repo),
+      "devcanon-cleanup.lock",
+    );
+    const waitMs = options.waitMs ?? 15000;
+    const deadline = performance.now() + waitMs;
+    for (;;) {
+      try {
+        await mkdir(lock);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (performance.now() >= deadline)
+          throw Error(
+            `cleanup busy: ${lock}. Reconcile outstanding effects and verify inactivity before retry`,
+          );
+        await delay(50);
       }
-      return run();
-    })
-    .then(
-      (value) => ({ ok: true as const, value }),
-      (error) => ({ ok: false as const, error }),
-    );
-  try {
-    await rmdir(lock);
-  } catch (error) {
-    throw Error(
-      `${result.ok ? "" : String(result.error)} cannot release ${lock}: ${error}. Reconcile before retry`,
-    );
-  }
-  if (!result.ok) throw result.error;
-  return result.value;
+    }
+    const result = await Promise.resolve()
+      .then(async () => {
+        if (options.branch) {
+          const hold = await branchHold(repo, options.branch);
+          await protectBranchAliases(repo, options.branch);
+          if ((await observePath(hold)) !== "absent")
+            throw Error(`Reconcile branch hold ${hold} before retry`);
+        }
+        return run();
+      })
+      .then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      );
+    try {
+      await rmdir(lock);
+    } catch (error) {
+      throw Error(
+        `${result.ok ? "" : String(result.error)} cannot release ${lock}: ${error}. Reconcile before retry`,
+      );
+    }
+    if (!result.ok) throw result.error;
+    return result.value;
+  });
 }
 
 export async function observePath(target: string): Promise<string> {

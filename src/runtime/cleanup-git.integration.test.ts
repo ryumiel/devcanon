@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { link, lstat, rename, symlink, unlink } from "node:fs/promises";
+import { link, lstat, rename, rmdir, symlink, unlink } from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -31,7 +31,12 @@ import { anchorPath, readOwner, saveOwner } from "./removal-owner.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, rm: vi.fn(actual.rm), unlink: vi.fn(actual.unlink) };
+  return {
+    ...actual,
+    rmdir: vi.fn(actual.rmdir),
+    rm: vi.fn(actual.rm),
+    unlink: vi.fn(actual.unlink),
+  };
 });
 const author = [
   "-c",
@@ -1162,5 +1167,31 @@ it(
       vi.unstubAllEnvs();
       process.chdir(cwd);
     }
+  }),
+);
+it(
+  "approved removal continuation retains authority until the common lock is released",
+  withCheckout("plain", async ({ primary, linked }) => {
+    const { resume, anchor, id, file } = await interrupted(primary, linked);
+    const actual =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    const lock = path.join(primary, ".git", "devcanon-cleanup.lock");
+    vi.mocked(rmdir).mockImplementation(async (name) => {
+      if (name === lock) throw Error("busy lock");
+      await actual.rmdir(name);
+    });
+    try {
+      const failure = await resume();
+      expect(failure.stderr).toContain(`--resume-removal ${id}`);
+      expect((await readOwner(anchor, id)).verified).toBe(true);
+      await readFile(file);
+    } finally {
+      vi.mocked(rmdir).mockReset();
+    }
+    await actual.rmdir(lock);
+    expect((await resume()).stderr).toBe("");
+    expect(await canonicalPath(anchor)).toBeNull();
   }),
 );

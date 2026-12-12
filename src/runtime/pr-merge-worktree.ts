@@ -259,6 +259,7 @@ export function reduceCleanup(input: {
   worktreeRemoveFailed?: boolean;
   worktreeBlocker?: string;
   baseUpdateFailed?: boolean;
+  baseDeferred?: boolean;
   localDeleteFailed?: boolean;
   remoteDeleteFailed?: boolean;
 }): CleanupReport {
@@ -327,7 +328,11 @@ export function reduceCleanup(input: {
     report.worktreeCleanupReason = "git-worktree-remove-failed";
     headBranchProtected = true;
     headBranchProtectedReason = "worktree-cleanup-failed";
-    manual(`remove worktree manually: ${input.headWorktreeReal}`);
+    manual(
+      input.baseDeferred
+        ? `resume approved removal before updating ${input.prBaseBranch}`
+        : `remove worktree manually: ${input.headWorktreeReal}`,
+    );
   } else {
     report.worktreeCleanup = "removed";
     report.worktreeCleanupReason = input.headWorktreeReal;
@@ -337,7 +342,9 @@ export function reduceCleanup(input: {
     report.baseUpdate === "skipped" &&
     report.baseUpdateReason === "not-attempted"
   ) {
-    if (input.baseUpdateFailed) {
+    if (input.baseDeferred) {
+      report.baseUpdateReason = "pending-removal";
+    } else if (input.baseUpdateFailed) {
       report.baseUpdate = "failed";
       report.baseUpdateReason = "checkout-or-pull-failed";
       manual(`update base branch manually: ${input.prBaseBranch}`);
@@ -763,6 +770,7 @@ async function cleanup(
     worktreeRemoveFailed,
     worktreeBlocker,
     baseUpdateFailed,
+    baseDeferred: worktreeRemoveFailed && stderr.includes("--resume-removal"),
     localDeleteFailed,
     remoteDeleteFailed,
   });

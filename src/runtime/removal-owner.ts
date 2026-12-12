@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import {
   lstat,
@@ -75,14 +76,35 @@ export async function saveOwner(file: string, owner: Owner, create = false) {
   }
   if (!create) await rename(destination, file);
 }
-export async function retireRemoval(
-  proof: { id: string; file: string; anchor: string },
-  hold: string,
-) {
+type Receipt = { id: string; file: string; anchor: string };
+const pending = new AsyncLocalStorage<{ proof?: Receipt }>();
+// Keep the trusted binding available until even the common lock is gone.
+export async function withRetirement<T>(run: () => Promise<T>): Promise<T> {
+  const state: { proof?: Receipt } = {};
+  try {
+    const result = await pending.run(state, run);
+    if (state.proof) {
+      const proof = state.proof;
+      const owner = await readOwner(proof.anchor, proof.id);
+      if (!owner.verified || owner.pid !== process.pid)
+        throw Error("retirement ownership changed");
+      await unlink(proof.anchor);
+      await unlink(proof.file);
+    }
+    return result;
+  } catch (err) {
+    if (state.proof)
+      throw Error(
+        `${String(err)}; verify release and check --resume-removal ${state.proof.id}`,
+      );
+    throw err;
+  }
+}
+export async function retireRemoval(proof: Receipt, hold: string) {
   const owner = await readOwner(proof.anchor, proof.id);
   await saveOwner(proof.anchor, { ...owner, verified: true });
   if (hold) await rmdir(hold);
-  // Drop the exclusive path binding first. A leftover manifest alone has no authority.
-  await unlink(proof.anchor);
-  await unlink(proof.file);
+  const state = pending.getStore();
+  if (!state) throw Error("missing lock scope");
+  state.proof = proof;
 }

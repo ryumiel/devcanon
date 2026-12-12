@@ -358,12 +358,14 @@ export async function runPrReviewLeasesCommand(
 }
 
 interface ReviewGuard {
+  acquire?: () => Promise<void>;
   digest: string;
   release: () => Promise<void>;
 }
 async function withReviewMutationReservation(
   command: string,
   mutate: (guard: ReviewGuard) => Promise<RuntimeCommandOutcome>,
+  defer = false,
 ): Promise<RuntimeCommandOutcome> {
   const identity =
     command === "record-audit-failure"
@@ -401,18 +403,29 @@ async function withReviewMutationReservation(
     expected_lease_sha256: sha256Text(bytes),
   };
   const reservationBytes = `${JSON.stringify(reservation)}\n`;
-  if (
-    (await acquireSessionCreateReservation(
-      identity.primaryRoot,
-      reservationFile,
-      reservation,
-      reservationBytes,
-    )) !== "acquired"
-  )
-    throw new PrReviewLeaseError(
-      "review mutation reservation contended or unverifiable",
-    );
-  let released = false;
+  let released = true;
+  const acquire = async () => {
+    if (
+      (await acquireSessionCreateReservation(
+        identity.primaryRoot,
+        reservationFile,
+        reservation,
+        reservationBytes,
+      )) !== "acquired"
+    )
+      throw new PrReviewLeaseError(
+        "review mutation reservation contended or unverifiable",
+      );
+    released = false;
+    if (defer) {
+      const current = await readFile(leasePath, "utf8").catch((err) => {
+        if (err.code === "ENOENT") return "";
+        throw err;
+      });
+      if (current !== bytes) throw Error("lease changed before reservation");
+    }
+  };
+  if (!defer) await acquire();
   const release = async () => {
     if (released) return;
     if (
@@ -432,7 +445,11 @@ async function withReviewMutationReservation(
   let mutationError: unknown;
   let failed = false;
   try {
-    outcome = await mutate({ digest: sha256Text(reservationBytes), release });
+    outcome = await mutate({
+      digest: sha256Text(reservationBytes),
+      release,
+      acquire: defer ? acquire : undefined,
+    });
   } catch (err) {
     failed = true;
     mutationError = err;
@@ -4231,6 +4248,7 @@ async function resumeReviewRemoval(args: readonly string[]) {
         await guard.release();
       },
       guard.digest,
+      guard.acquire,
     );
   };
   const existing = await readFile(target, "utf8").catch((e) => {
@@ -4238,8 +4256,10 @@ async function resumeReviewRemoval(args: readonly string[]) {
     throw e;
   });
   if (existing === null)
-    return withReviewMutationReservation("cleanup-worktree", (guard) =>
-      perform(guard),
+    return withReviewMutationReservation(
+      "cleanup-worktree",
+      (guard) => perform(guard),
+      true,
     );
   if (!args.includes("--confirm-quiescent"))
     throw Error("review reservation still held");
