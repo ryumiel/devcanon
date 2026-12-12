@@ -612,6 +612,8 @@ describe("junction preparation", () => {
     for (const target of [
       "D:/else",
       "C:/tree-other",
+      "C:/Tree/other",
+      "C:/tree/../tree/a",
       "C:/tree/.Git/admin",
       "C:/tree/../other",
       "relative",

@@ -36,6 +36,10 @@ export function validateDestination(root: string, target: string) {
   const relative = path.win32.relative(root, target);
   if (
     !/^[a-z]:[\\/]/iu.test(target) ||
+    !target
+      .replaceAll("/", "\\")
+      .startsWith(`${root.replaceAll("/", "\\")}\\`) ||
+    target.split(/[\\/]/u).some((p) => p === "." || p === "..") ||
     !relative ||
     relative.startsWith("..\\") ||
     relative === ".." ||

@@ -335,7 +335,7 @@ function execFileSyncStatus(command: string, args: readonly string[]): number {
 /** Nested repositories need their own custody checks; superproject status can ignore them. */
 export interface NestedRepositoryFact {
   path: string;
-  kind: "submodule" | "embedded";
+  kind: "submodule" | "embedded" | "junction";
   gitDir: string;
   commonDir: string;
   reason: string;
@@ -346,12 +346,24 @@ export async function inspectNestedRepositories(
   disposable?: readonly string[],
 ): Promise<NestedRepositoryFact[]> {
   if (disposable) {
-    const links = await planJunctions(
-      worktree,
-      validateDisposableDirectories(disposable),
-    );
-    if (links.length)
-      requireJunctionCustody(await checkoutRegistration(worktree));
+    try {
+      const links = await planJunctions(
+        worktree,
+        validateDisposableDirectories(disposable),
+      );
+      if (links.length)
+        requireJunctionCustody(await checkoutRegistration(worktree));
+    } catch (error) {
+      return [
+        {
+          path: worktree,
+          kind: "junction",
+          gitDir: "",
+          commonDir: "",
+          reason: String(error).replace(/[\r\n]+/gu, " "),
+        },
+      ];
+    }
   }
   const facts: NestedRepositoryFact[] = [];
   const worktreeGitDir = await realpath(
@@ -899,7 +911,7 @@ export async function removeVerifiedCheckout(
   if (hold) await mkdir(hold);
   if ((await checkoutRegistration(canonicalTarget)) !== record.physicalIdentity)
     throw Error("worktree registration changed");
-  if (links.length) {
+  if (process.platform === "win32") {
     let prepared = false;
     try {
       await prepareJunctions(canonicalTarget, links);
