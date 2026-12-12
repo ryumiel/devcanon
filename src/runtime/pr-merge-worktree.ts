@@ -23,6 +23,7 @@ import {
   worktreeStatus,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
+import { continueRemoval } from "./removal-continuation.js";
 
 interface PreflightResult {
   mode: "safe-direct" | "remote-only" | "cd-primary" | "stop";
@@ -82,6 +83,8 @@ export async function runPrMergeWorktreeCommand(
           stderr: "",
         };
       case "cleanup": {
+        if (rest.includes("--resume-removal"))
+          return await continueRemoval(rest, "pr-merge");
         const directories: string[] = [];
         const files: string[] = [];
         for (let i = 0; i < rest.length; i += 2) {
@@ -256,6 +259,7 @@ export function reduceCleanup(input: {
   worktreeRemoveFailed?: boolean;
   worktreeBlocker?: string;
   baseUpdateFailed?: boolean;
+  baseDeferred?: boolean;
   localDeleteFailed?: boolean;
   remoteDeleteFailed?: boolean;
 }): CleanupReport {
@@ -324,7 +328,11 @@ export function reduceCleanup(input: {
     report.worktreeCleanupReason = "git-worktree-remove-failed";
     headBranchProtected = true;
     headBranchProtectedReason = "worktree-cleanup-failed";
-    manual(`remove worktree manually: ${input.headWorktreeReal}`);
+    manual(
+      input.baseDeferred
+        ? `resume approved removal before updating ${input.prBaseBranch}`
+        : `remove worktree manually: ${input.headWorktreeReal}`,
+    );
   } else {
     report.worktreeCleanup = "removed";
     report.worktreeCleanupReason = input.headWorktreeReal;
@@ -334,7 +342,9 @@ export function reduceCleanup(input: {
     report.baseUpdate === "skipped" &&
     report.baseUpdateReason === "not-attempted"
   ) {
-    if (input.baseUpdateFailed) {
+    if (input.baseDeferred) {
+      report.baseUpdateReason = "pending-removal";
+    } else if (input.baseUpdateFailed) {
       report.baseUpdate = "failed";
       report.baseUpdateReason = "checkout-or-pull-failed";
       manual(`update base branch manually: ${input.prBaseBranch}`);
@@ -601,6 +611,7 @@ async function cleanup(
           registration: registeredHead?.physicalIdentity,
         },
         disposableFiles,
+        "pr-merge",
       );
     } catch (err) {
       worktreeRemoveFailed = true;
@@ -610,28 +621,35 @@ async function cleanup(
     }
   }
 
-  if (
+  if (worktreeRemoveFailed && stderr.includes("--resume-removal")) {
+    baseUpdateFailed = true;
+    stderr += "Base update deferred until removal completes.\n";
+  } else if (
     env.prState === "MERGED" &&
     !(headWorktreeReal === primaryWorktreeReal && primaryWorktreeDirty)
   ) {
     try {
-      await withCleanupLock(primaryWorktreeReal, async () => {
-        if (
-          headWorktreeReal === primaryWorktreeReal &&
-          (await worktreeStatus(primaryWorktreeReal)).length > 0
-        )
-          throw Error("primary worktree became dirty");
-        const checkout = await git(
-          ["checkout", env.prBaseBranch],
-          primaryWorktreeReal,
-          [0, 1],
-        );
-        const pull =
-          checkout.exitCode === 0
-            ? await git(["pull", "--ff-only"], primaryWorktreeReal, [0, 1])
-            : { exitCode: 1 };
-        baseUpdateFailed = checkout.exitCode !== 0 || pull.exitCode !== 0;
-      });
+      await withCleanupLock(
+        primaryWorktreeReal,
+        async () => {
+          if (
+            headWorktreeReal === primaryWorktreeReal &&
+            (await worktreeStatus(primaryWorktreeReal)).length > 0
+          )
+            throw Error("primary worktree became dirty");
+          const checkout = await git(
+            ["checkout", env.prBaseBranch],
+            primaryWorktreeReal,
+            [0, 1],
+          );
+          const pull =
+            checkout.exitCode === 0
+              ? await git(["pull", "--ff-only"], primaryWorktreeReal, [0, 1])
+              : { exitCode: 1 };
+          baseUpdateFailed = checkout.exitCode !== 0 || pull.exitCode !== 0;
+        },
+        { preservePending: true },
+      );
     } catch (error) {
       baseUpdateFailed = true;
       stderr += `${error}\n`;
@@ -756,6 +774,7 @@ async function cleanup(
     worktreeRemoveFailed,
     worktreeBlocker,
     baseUpdateFailed,
+    baseDeferred: stderr.includes("--resume-removal"),
     localDeleteFailed,
     remoteDeleteFailed,
   });

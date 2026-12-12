@@ -91,7 +91,11 @@ async function inspect(root: string, file: string): Promise<Junction> {
   };
 }
 
-export async function planJunctions(root: string, dirs: readonly string[]) {
+export async function planJunctions(
+  root: string,
+  dirs: readonly string[],
+  continuation = false,
+) {
   if (process.platform !== "win32") return [];
   const { stdout } = await run(
     path.join(
@@ -108,11 +112,14 @@ export async function planJunctions(root: string, dirs: readonly string[]) {
   const rows = stdout.trimEnd().split(/\r?\n/u);
   if (rows.pop() !== "done") throw Error("incomplete junction scan");
   if (!rows.length) return [];
-  const { stdout: tracked } = await run(
-    "git",
-    ["--no-lazy-fetch", "-C", root, "ls-files", "--cached", "-z"],
-    { maxBuffer: 32 * 1024 * 1024, windowsHide: true },
-  );
+  // Continuations compare each remaining link against the pre-removal snapshot.
+  const { stdout: tracked } = continuation
+    ? { stdout: "" }
+    : await run(
+        "git",
+        ["--no-lazy-fetch", "-C", root, "ls-files", "--cached", "-z"],
+        { maxBuffer: 32 * 1024 * 1024, windowsHide: true },
+      );
   const paths = tracked.toLowerCase().split("\0");
   const plan: Junction[] = [];
   for (const row of rows) {

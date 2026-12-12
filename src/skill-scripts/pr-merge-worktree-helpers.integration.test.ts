@@ -438,13 +438,13 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
       expect(output).toEqual({
         WORKTREE_CLEANUP: "failed",
         WORKTREE_CLEANUP_REASON: "git-worktree-remove-failed",
-        BASE_UPDATE: "updated",
-        BASE_UPDATE_REASON: "main",
+        BASE_UPDATE: "skipped",
+        BASE_UPDATE_REASON: "pending-removal",
         LOCAL_BRANCH_CLEANUP: "retained",
         LOCAL_BRANCH_CLEANUP_REASON: "worktree-cleanup-failed",
         REMOTE_BRANCH_CLEANUP: "deleted",
         REMOTE_BRANCH_CLEANUP_REASON: "feature/pr-merge-helper",
-        MANUAL_ACTION: expect.stringMatching(/remove worktree manually/i),
+        MANUAL_ACTION: expect.stringMatching(/resume approved removal/i),
       });
       expect(await pathExists(featureDir)).toBe(true);
       expect(

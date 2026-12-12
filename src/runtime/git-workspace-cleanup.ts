@@ -27,6 +27,7 @@ import {
   worktreeStatus,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
+import { continueRemoval } from "./removal-continuation.js";
 import { runResidualCleanup } from "./residual-cleanup.js";
 import {
   type CleanupTarget,
@@ -73,6 +74,7 @@ export async function runGitWorkspaceCleanupCommand(
   args: readonly string[],
 ): Promise<RuntimeCommandOutcome> {
   try {
+    if (args.includes("--resume-removal")) return await continueRemoval(args);
     if (
       args.some((flag) =>
         [
@@ -433,8 +435,14 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
     (entry) => entry.status === "eligible",
   ).length;
   if (parsed.mode === "execute") {
+    let pendingRemoval = false;
     for (const fact of worktrees) {
       if (fact.status !== "eligible") continue;
+      if (pendingRemoval) {
+        fact.status = "retained";
+        fact.reason = "pending-removal";
+        continue;
+      }
       try {
         const current = (await collectWorktrees(primary, true)).find(
           (entry) => entry.realPath === fact.record.realPath,
@@ -457,28 +465,36 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
             registration: fact.record.physicalIdentity,
           },
           parsed.disposableFiles,
+          "workspace",
         );
         fact.status = "removed";
         fact.reason = "directory-and-registration-removal-verified";
       } catch (err) {
         fact.status = "failed";
         fact.reason = message(err);
+        pendingRemoval = fact.reason.includes("--resume-removal");
       }
     }
+    if (pendingRemoval && base.status === "eligible")
+      base = { status: "retained", reason: "pending-removal" };
     if (base.status === "eligible") {
       try {
-        await withCleanupLock(primary, async () => {
-          if (await worktreeStatus(primary))
-            throw new Error("primary became dirty");
-          if (await showRefExists(primary, `refs/heads/${defaultBranch}`))
-            await git(["checkout", defaultBranch], primary);
-          else
-            await git(
-              ["checkout", "-b", defaultBranch, remoteDefault],
-              primary,
-            );
-          await git(["merge", "--ff-only", remoteDefault], primary);
-        });
+        await withCleanupLock(
+          primary,
+          async () => {
+            if (await worktreeStatus(primary))
+              throw new Error("primary became dirty");
+            if (await showRefExists(primary, `refs/heads/${defaultBranch}`))
+              await git(["checkout", defaultBranch], primary);
+            else
+              await git(
+                ["checkout", "-b", defaultBranch, remoteDefault],
+                primary,
+              );
+            await git(["merge", "--ff-only", remoteDefault], primary);
+          },
+          { preservePending: true },
+        );
         base = { status: "updated", reason: "default-checkout-fast-forwarded" };
       } catch (err) {
         base = { status: "failed", reason: message(err) };

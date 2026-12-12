@@ -467,6 +467,7 @@ describe("PR merge cleanup reducer", () => {
           [".ephemeral"],
           { head: commandEnv.PR_HEAD_SHA, branch: base.prHeadBranch },
           ["ignored/fixture.json"],
+          "pr-merge",
         ],
       ]);
       expect(git.mock.calls.map(([args, cwd]) => [args, cwd])).toEqual([

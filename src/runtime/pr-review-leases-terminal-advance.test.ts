@@ -17,6 +17,7 @@ import { createPrReviewLeaseFixtures } from "../__test-helpers__/pr-review-lease
 import { runPlayReviewSharedContextCommand } from "./play-review-shared-context.js";
 import type { PrReviewLease } from "./pr-review-leases.js";
 import * as resultAuthority from "./pr-review-result-validation.js";
+import { anchorPath } from "./removal-owner.js";
 import { encodeReviewFileIdentity } from "./review-artifacts.js";
 
 type GitResponse = (args: readonly string[]) => Promise<string>;
@@ -184,7 +185,10 @@ async function setSessionCreateFixture(
       if (request === "worktree list --porcelain -z") {
         if (state.unavailable) throw Error("registration unavailable");
         return [root, ...state.registrations]
-          .map((directory) => `worktree ${directory}\0\0`)
+          .map(
+            (directory) =>
+              `worktree ${directory}\0HEAD ${directory === root ? "4".repeat(40) : state.head}\0\0`,
+          )
           .join("");
       }
       if (state.partialRollback && request === `worktree remove ${canonical}`) {
@@ -240,7 +244,9 @@ async function setSessionCreateFixture(
         throw Object.assign(new Error("detached HEAD"), { code: 1 });
       if (
         request === "status --porcelain" ||
-        request === "status --porcelain --ignored"
+        request === "status --porcelain --ignored" ||
+        request ===
+          "--no-optional-locks status --porcelain=v1 --untracked-files=normal --ignore-submodules=none"
       ) {
         const entries = await readdir(cwd ?? canonical);
         if (entries.includes("dirty.txt")) return "?? dirty.txt\n";
@@ -1799,7 +1805,7 @@ describe("pr-review lease command validation", () => {
   it.each([true, false])(
     "reports surviving checkout on rollback with unavailable registration %s",
     async (unavailable) => {
-      const { state } = await setSessionCreateFixture();
+      const { state, root, canonical } = await setSessionCreateFixture();
       state.partialRollback = true;
       const fs =
         await vi.importActual<typeof import("node:fs/promises")>(
@@ -1828,6 +1834,9 @@ describe("pr-review lease command validation", () => {
         });
       } finally {
         mock.mockImplementation(fs.open);
+        await fs.rm(await anchorPath(path.join(root, ".git"), canonical), {
+          force: true,
+        });
       }
     },
   );

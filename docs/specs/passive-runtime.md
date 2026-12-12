@@ -196,7 +196,29 @@ worktree. An already-absent branch needs no deletion. A changed branch tip,
 replacement checkout with a different binding, or unresolved removal or
 identity/protection effect must
 remain retained for reconciliation rather than broadening or forcing cleanup.
-No persistent retry ledger or new host adapter is required.
+Before the first unlink or Git removal, bind the operation to a private owner
+record outside the checkout and a content-addressed manifest in the Git common
+directory. Record the checkout and admin identities, clean or explicitly
+disposable entries, branch continuity, siblings, caller, lock and hold.
+Do not retain file contents. An operator maintains exclusive custody and
+confirms that no host or child operation remains outstanding.
+
+Continue before ordinary missing-target checks. With both resources present,
+including a checkout missing its marker, finish verified checkout entries
+first. With only one present, finish only that original tree or registration.
+Restrict administrative deletion to known, unchanged metadata. Unlink approved
+names without following links or modifying shared bytes. Recheck guards during
+removal. When both resources are absent, verify sibling and branch protection
+and retire the operation. Preserve original errors separately from observed
+absence. Only paired targeted continuation may finish an explicitly selected
+local branch under its existing checks. Other callers retain their own branch,
+review, remote and host responsibilities.
+
+Require independent verification of owner and child shutdown, uninterrupted
+custody and the specific abandoned lock before claiming it. Stop on unknown
+or changed effects and keep the affected hold. A replay without live proof
+cannot remove anything. No historical retry ledger or new host adapter is
+required.
 
 ### Cleanup verification and implementation boundary
 
@@ -711,6 +733,8 @@ remain protected. Optional bounded logical sizes have no bearing on ownership,
 disposal authority or order. Ordinary cleanup and targeted retries never
 implicitly discover additional targets.
 
+The CLEANUP-03 continuation applies only to a previously authorized registered
+removal with its original evidence. It grants no authority over other remnants.
 Residual execution is a distinct, exact-target operation. A completed owner
 must independently establish former checkout identity, release of consumers,
 absence of unique work or unresolved host effects, exclusive custody and exact
