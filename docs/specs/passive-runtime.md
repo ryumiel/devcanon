@@ -686,6 +686,15 @@ a controlled Git-for-Windows Bash candidate as the behavior under proof.
 
 ### CLEANUP-04: Independent workspace cleanup
 
+Cooperating cleanup processes serialize linked checkout removal per Git common
+directory from fresh identity and preservation checks through verification.
+Bind the checkout and its registration before waiting. Never transfer an
+approval to a replacement. Different repositories proceed independently.
+Timeout or interruption requires reconciliation before retry. Never steal
+a lock by age. Check the directory and registration separately even after
+Git failure. Preserve errors and unexpected sibling drift, distinguish unknown
+or inaccessible state from absence and hold dependent branch deletion.
+
 Repository-wide cleanup accepts retained worktree and branch selections, and
 explicit additional disposable directories and exact regular files. `.ephemeral` is disposable by default
 under EVID-004-CLEANUP. Other ignored content retains the affected checkout.

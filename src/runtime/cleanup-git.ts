@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import type { Dirent } from "node:fs";
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { TextDecoder, promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -779,82 +780,146 @@ export async function removeLinkedWorktree(
   expected?: { head: string; branch: string; registration?: string },
   disposableFiles: readonly string[] = [],
 ): Promise<void> {
-  const records = await collectWorktrees(primary);
-  const canonicalTarget = await requireCanonicalDirectory(
-    target,
-    "cleanup target",
-  );
-  const record = records.find((entry) => entry.realPath === canonicalTarget);
-  if (!record || record === records[0] || record.locked) {
-    throw new Error(`protected or unregistered worktree: ${target}`);
-  }
-  if (
-    expected &&
-    (record.branch !== expected.branch ||
-      (await revParse(canonicalTarget, "HEAD")) !== expected.head)
-  ) {
-    throw new Error("worktree identity changed before removal");
-  }
-  const nested = await inspectNestedRepositories(canonicalTarget);
-  const blocker = nestedRepositoryBlocker(nested);
-  if (blocker) throw new Error(blocker);
-  const ignoredBlocker = await ignoredContentBlocker(
-    canonicalTarget,
-    disposableDirectories,
-    disposableFiles,
-  );
-  if (ignoredBlocker) throw new Error(ignoredBlocker);
-  // Force is needed by Git for initialized submodules even when all nested work is clean.
-  // It must not bypass the ordinary dirty-worktree authorization.
-  if ((await worktreeStatus(canonicalTarget)) && !allowDirty) {
-    throw new Error(`linked worktree became dirty before removal: ${target}`);
-  }
-  if (
-    expected?.registration &&
-    (await checkoutRegistration(canonicalTarget)) !== expected.registration
-  )
-    throw Error("worktree registration changed before removal");
-  const removal = await git(
-    [
-      "worktree",
-      "remove",
-      ...(allowDirty || nested.length ? ["--force"] : []),
-      canonicalTarget,
-    ],
-    primary,
-    [0, 1, 2, 128, 255],
-  );
-  if (removal.exitCode !== 0) {
-    throw new Error(
-      `(exit code ${removal.exitCode})\n${removal.stderr.trimEnd()}`,
+  const registration =
+    expected?.registration ?? (await checkoutRegistration(target));
+  return withCleanupLock(primary, async () => {
+    const records = await collectWorktrees(primary, true);
+    const canonicalTarget = await requireCanonicalDirectory(
+      target,
+      "cleanup target",
     );
+    const record = records.find((entry) => entry.realPath === canonicalTarget);
+    if (!record || record === records[0] || record.locked) {
+      throw new Error(`protected or unregistered worktree: ${target}`);
+    }
+    if (
+      expected &&
+      (record.branch !== expected.branch ||
+        (await revParse(canonicalTarget, "HEAD")) !== expected.head)
+    ) {
+      throw new Error("worktree identity changed before removal");
+    }
+    const nested = await inspectNestedRepositories(canonicalTarget);
+    const blocker = nestedRepositoryBlocker(nested);
+    if (blocker) throw new Error(blocker);
+    const ignoredBlocker = await ignoredContentBlocker(
+      canonicalTarget,
+      disposableDirectories,
+      disposableFiles,
+    );
+    if (ignoredBlocker) throw new Error(ignoredBlocker);
+    // Force is needed by Git for initialized submodules even when all nested work is clean.
+    // It must not bypass the ordinary dirty-worktree authorization.
+    if ((await worktreeStatus(canonicalTarget)) && !allowDirty) {
+      throw new Error(`linked worktree became dirty before removal: ${target}`);
+    }
+    if ((await checkoutRegistration(canonicalTarget)) !== registration)
+      throw Error("worktree registration changed before removal");
+    const removal = await git(
+      [
+        "worktree",
+        "remove",
+        ...(allowDirty || nested.length ? ["--force"] : []),
+        canonicalTarget,
+      ],
+      primary,
+      [0, 1, 2, 128, 255],
+    ).catch((error: Error) => ({ exitCode: -1, stderr: error.message }));
+    await verifyRemoval(primary, record, records, removal);
+  });
+}
+
+/** All linked checkouts share this directory. Never steal a lock by age. */
+export async function withCleanupLock<T>(
+  repo: string,
+  run: () => Promise<T>,
+  waitMs = 15000,
+): Promise<T> {
+  const common = stripGitLineEnding(
+    (
+      await git(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        repo,
+      )
+    ).stdout,
+  );
+  if (!path.isAbsolute(common))
+    throw Error("missing absolute Git common directory");
+  const lock = path.join(await realpath(common), "devcanon-cleanup.lock");
+  const deadline = performance.now() + waitMs;
+  for (;;) {
+    try {
+      await mkdir(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (performance.now() >= deadline)
+        throw Error(
+          `cleanup busy: ${lock}. Reconcile outstanding effects and verify inactivity before retry`,
+        );
+      await delay(50);
+    }
   }
-  let targetExists = false;
+  try {
+    return await run();
+  } finally {
+    await rmdir(lock);
+  }
+}
+
+export async function observePath(target: string): Promise<string> {
   try {
     await lstat(target);
-    targetExists = true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return "present";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? "absent" : `unknown(${code ?? "unreadable"})`;
   }
-  const remaining = await collectWorktrees(primary);
-  if (targetExists || remaining.some((entry) => entry.path === record.path)) {
-    throw new Error(`worktree removal not verified: ${target}`);
-  }
-  for (const unrelated of records.filter(
-    (entry) => entry !== record && !entry.prunable,
-  )) {
-    if (
-      !remaining.some(
-        (entry) =>
-          entry.realPath === unrelated.realPath &&
-          entry.branch === unrelated.branch &&
-          entry.locked === unrelated.locked,
-      ) ||
-      !(await canonicalPath(unrelated.realPath))
-    ) {
-      throw new Error(
-        `unrelated worktree changed during removal: ${unrelated.path}`,
-      );
+}
+
+export async function verifyRemoval(
+  primary: string,
+  record: WorktreeRecord,
+  records: WorktreeRecord[],
+  removal: Pick<ExecResult, "exitCode" | "stderr">,
+): Promise<void> {
+  const directory = await observePath(record.path);
+  const errors: string[] = [];
+  if (removal.exitCode !== 0)
+    errors.push(`(exit code ${removal.exitCode}) ${removal.stderr.trimEnd()}`);
+  let registration = "unknown";
+  try {
+    const remaining = await collectWorktrees(primary, true);
+    registration = remaining.some(
+      (entry) =>
+        entry.path === record.path || entry.realPath === record.realPath,
+    )
+      ? "present"
+      : "absent";
+    for (const unrelated of records.filter(
+      (entry) => entry !== record && !entry.prunable,
+    )) {
+      if (
+        !remaining.some(
+          (entry) =>
+            entry.realPath === unrelated.realPath &&
+            entry.branch === unrelated.branch &&
+            entry.locked === unrelated.locked &&
+            !entry.prunable,
+        ) ||
+        !(await canonicalPath(unrelated.realPath))
+      ) {
+        errors.push(
+          `unrelated worktree changed during removal: ${unrelated.path}`,
+        );
+      }
     }
+  } catch (error) {
+    errors.push(String(error));
+  }
+  if (errors.length || directory !== "absent" || registration !== "absent") {
+    throw Error(
+      `worktree removal not verified: ${record.path} directory=${directory} registration=${registration} ${errors.join(" ")} Reconcile effects before retry`,
+    );
   }
 }

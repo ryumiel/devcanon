@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +11,8 @@ import {
   git,
   inspectNestedRepositories,
   removeLinkedWorktree,
+  verifyRemoval,
+  withCleanupLock,
 } from "./cleanup-git.js";
 import { runGitWorkspaceCleanupCommand } from "./git-workspace-cleanup.js";
 import { runPrMergeWorktreeCommand } from "./pr-merge-worktree.js";
@@ -75,6 +79,154 @@ function withCheckout(
     }
   };
 }
+
+// Each child signals its first unsuccessful lock acquisition. The parent
+// releases the barrier only after both processes have bound their targets.
+function contender(primary: string, target: string) {
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `
+ import fs from "node:fs/promises";
+ import {syncBuiltinESMExports} from "node:module";
+ const mkdir=fs.mkdir;
+ let notified=false;
+ fs.mkdir=async (...args)=>{
+ try{return await mkdir(...args)}catch(error){
+ if(error.code==="EEXIST"&&!notified){notified=true;process.stdout.write("waiting");}
+ throw error;
+ }
+ };
+ syncBuiltinESMExports();
+ const {removeLinkedWorktree}=await import("./src/runtime/cleanup-git.ts");
+ await removeLinkedWorktree(process.argv[1],process.argv[2]);
+ `,
+      primary,
+      target,
+    ],
+    { windowsHide: true, timeout: 25000 },
+  );
+  let errors = "";
+  child.stderr.on("data", (chunk) => {
+    errors += chunk;
+  });
+  const finished = once(child, "close").then(([code]) => ({ code, errors }));
+  const waiting = Promise.race([
+    once(child.stdout, "data"),
+    finished.then((result) => {
+      throw Error(JSON.stringify(result));
+    }),
+  ]);
+  return { waiting, finished };
+}
+
+describe("repository removal coordination", () => {
+  it(
+    "refuses a same-branch replacement while waiting",
+    withCheckout("plain", async ({ root, primary, linked }) => {
+      const processResult = await withCleanupLock(primary, async () => {
+        const child = contender(primary, linked);
+        await child.waiting;
+        await git(
+          ["worktree", "move", linked, path.join(root, "original")],
+          primary,
+        );
+        await git(
+          ["worktree", "add", "--force", linked, "feature/delivered"],
+          primary,
+        );
+        return child;
+      });
+      expect((await processResult.finished).errors).toContain(
+        "registration changed",
+      );
+      expect(await canonicalPath(linked)).toBe(linked);
+    }),
+  );
+  it.each([false, true])(
+    "serializes separate processes, same target %s",
+    async (same) => {
+      await withCheckout("plain", async ({ root, primary, linked }) => {
+        const sibling = path.join(root, "sibling");
+        await git(["worktree", "add", "--detach", sibling], primary);
+        const processes = await withCleanupLock(sibling, async () => {
+          const pair = [
+            contender(primary, linked),
+            contender(primary, same ? linked : sibling),
+          ];
+          await Promise.all(pair.map((p) => p.waiting));
+          return pair;
+        });
+        const results = await Promise.all(processes.map((p) => p.finished));
+        expect(
+          results.filter((r) => r.code === 0),
+          JSON.stringify(results),
+        ).toHaveLength(same ? 1 : 2);
+        expect(await canonicalPath(linked)).toBeNull();
+        expect(Boolean(await canonicalPath(sibling))).toBe(same);
+        expect(
+          results.some((r) => r.errors.includes("unrelated worktree changed")),
+        ).toBe(false);
+      })();
+    },
+  );
+
+  it(
+    "keeps abandoned locks and lets other repositories proceed",
+    withCheckout("plain", async ({ root, primary, linked }) => {
+      const second = path.join(root, "second");
+      await git(["init", second], root);
+      await mkdir(path.join(primary, ".git", "devcanon-cleanup.lock"));
+      await expect(
+        withCleanupLock(linked, async () => true, 0),
+      ).rejects.toThrow("Reconcile");
+      await expect(withCleanupLock(second, async () => true, 0)).resolves.toBe(
+        true,
+      );
+      expect(
+        await canonicalPath(
+          path.join(primary, ".git", "devcanon-cleanup.lock"),
+        ),
+      ).not.toBeNull();
+    }),
+  );
+
+  it(
+    "reports independent postconditions on Git failure and external drift",
+    withCheckout("plain", async ({ primary, linked, root }) => {
+      const sibling = path.join(root, "active");
+      await git(["worktree", "add", "--detach", sibling], primary);
+      const records = await collectWorktrees(primary);
+      const record = records.find((entry) => entry.realPath === linked);
+      if (!record) throw Error("missing fixture registration");
+      const verify = () =>
+        verifyRemoval(primary, record, records, {
+          exitCode: 1,
+          stderr: "locked by another process",
+        });
+      await git(["worktree", "remove", sibling], primary);
+      await expect(verify()).rejects.toThrow(
+        /directory=present registration=present.*locked by another process.*unrelated worktree changed/,
+      );
+      await rm(linked, { recursive: true });
+      await expect(verify()).rejects.toThrow(
+        /directory=absent registration=present/,
+      );
+      await git(["worktree", "prune"], primary);
+      await expect(verify()).rejects.toThrow(
+        /directory=absent registration=absent.*locked by another process/,
+      );
+      await mkdir(linked);
+      await expect(verify()).rejects.toThrow(
+        /directory=present registration=absent/,
+      );
+    }),
+  );
+});
 
 describe("nested Git cleanup custody and removal", () => {
   it(
