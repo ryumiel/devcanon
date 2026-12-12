@@ -20,6 +20,16 @@ contract() {
   printf '{"command_group":"devcanon-runtime","major_version":1}\n'
 }
 
+physical_directory() {
+  # Git Bash pwd -P may resolve a linked root but leave its children logical.
+  [ -d "$1" ] || return 1
+  if command -v realpath >/dev/null 2>&1; then
+    realpath "$1"
+  else
+    (CDPATH= cd -- "$1" && pwd -P)
+  fi
+}
+
 is_executable_file() {
   local runtime_dir=$1
   local candidate_entrypoint=$2
@@ -27,9 +37,9 @@ is_executable_file() {
   [ -f "$candidate_entrypoint" ] && [ -x "$candidate_entrypoint" ] && [ ! -L "$candidate_entrypoint" ] || return 1
 
   local physical_runtime_dir
-  physical_runtime_dir="$(cd "$runtime_dir" && pwd -P)" || return 1
+  physical_runtime_dir="$(physical_directory "$runtime_dir")" || return 1
   local physical_entrypoint_dir
-  physical_entrypoint_dir="$(cd "$(dirname "$candidate_entrypoint")" && pwd -P)" || return 1
+  physical_entrypoint_dir="$(physical_directory "$(dirname "$candidate_entrypoint")")" || return 1
   local physical_entrypoint="$physical_entrypoint_dir/$(basename "$candidate_entrypoint")"
 
   case "$physical_entrypoint" in
@@ -107,7 +117,7 @@ resolve_entrypoint() {
   fi
 
   local physical_adapter_dir
-  physical_adapter_dir="$(cd "$(dirname "$from_path")" && pwd -P)"
+  physical_adapter_dir="$(physical_directory "$(dirname "$from_path")")"
   local physical_skills_root
   physical_skills_root="$(cd "$physical_adapter_dir/../.." && pwd -P)"
   if [ "$physical_skills_root" != "$logical_skills_root" ]; then
@@ -116,7 +126,7 @@ resolve_entrypoint() {
     fi
   fi
 
-  runtime_error "devcanon-runtime entrypoint missing: $logical_skills_root/devcanon-runtime/$entrypoint. Ensure generated previews or installed skill homes include the sibling devcanon-runtime passive runtime bundle, rerun devcanon render/sync, or set DEVCANON_RUNTIME_DIR for tests."
+  runtime_error "devcanon-runtime entrypoint missing or failed physical path or executable checks: $logical_skills_root/devcanon-runtime/$entrypoint. Ensure generated previews or installed skill homes include the sibling devcanon-runtime passive runtime bundle, rerun devcanon render/sync, or set DEVCANON_RUNTIME_DIR for tests."
 }
 
 run_typed_runtime() {

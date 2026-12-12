@@ -146,6 +146,44 @@ describe("devcanon-runtime resolver", () => {
     await cleanupTempDir(tempDir);
   });
 
+  it.skipIf(!symlinkAvailable)(
+    "resolves linked homes even when pwd -P leaves descendants logical",
+    async () => {
+      const generated = path.join(tempDir, "physical skills");
+      await copyRuntimeFixture(generated);
+      for (const name of ["claude", "codex"]) {
+        const home = path.join(tempDir, `${name} home`);
+        const linked = path.join(home, "devcanon-runtime");
+        await mkdir(path.join(home, "consumer", "scripts"), {
+          recursive: true,
+        });
+        await symlink(path.join(generated, "devcanon-runtime"), linked, "dir");
+        const resolver = await toBashPath(
+          path.join(linked, "scripts", "devcanon-runtime.sh"),
+        );
+        const from = await toBashPath(
+          path.join(home, "consumer", "scripts", "adapter.sh"),
+        );
+        const { stdout } = await execFileAsync("bash", [
+          "-c",
+          [
+            "unset DEVCANON_RUNTIME_DIR",
+            // Model Git Bash only when the host also supplies its realpath utility.
+            "if command -v realpath >/dev/null 2>&1; then",
+            'pwd() { if [[ "${1:-}" == -P && "$PWD" == */devcanon-runtime/scripts ]]; then builtin pwd -L; else builtin pwd "$@"; fi; }',
+            "fi",
+            'resolver=$1; shift; source "$resolver" "$@"',
+          ].join("\n"),
+          "bash",
+          resolver,
+          "resolve-entrypoint",
+          "--from",
+          from,
+        ]);
+        await expectSameBashPath(stdout.trim(), resolver);
+      }
+    },
+  );
   it("reports the runtime command contract", async () => {
     const { stdout } = await execFileAsync("bash", [
       await toBashPath(

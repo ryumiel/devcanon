@@ -247,7 +247,11 @@ Host lifecycle scenarios remain workflow checks, not a claim of new host capabil
   fixed sibling location.
 - **Selected runtime:** the structurally validated runtime directory containing
   the entrypoint that trusted bootstrap may dispatch. It may be the logical or
-  physical sibling runtime, or a valid explicit override.
+  physical sibling runtime, or a valid explicit override. Resolve the runtime
+  root and entrypoint parent with the same physical path operation before
+  checking containment. Git Bash can report mixed logical and physical paths
+  for a symlink and its descendants. Preserve the selected logical entrypoint
+  for callers after successful validation.
 
 ## Artifact custody
 
