@@ -4,6 +4,22 @@
 
 Performs the deterministic cleanup operation for a selected Git repository.
 
+## Contention and recovery
+
+Linked checkout removals share a `devcanon-cleanup.lock` directory under the
+Git common directory with primary switches and local ref deletion. Wait up
+to 15 seconds for another operation. A failed linked removal leaves a
+`devcanon-pending-<branch SHA-256>` directory there to hold that branch across
+callers. Hash the exact branch name and reject aliases that resolve without an exact enumerated ref. Reconcile the exact worktree outcome and ref under exclusive operator
+custody before removing the indicated empty hold with authority. On timeout
+or interruption, check for active owners and Git children and reconcile
+directory, registration, sibling and branch state before retry. Only an
+authorized operator who has confirmed inactivity and reconciled pending
+effects may remove the exact empty abandoned lock directory. Never break it
+by age. Recheck the original target and authority. A nonzero exit, unexpected
+sibling change, inaccessible path or partial removal holds dependent branch
+deletion. Inspect both observations even when Git failed.
+
 ## Invocation
 
 Run `bash "$SKILL_DIR/scripts/git-workspace-cleanup.sh" [--repo <path>] [--dry-run|--execute] [--retain-worktree <path>] [--retain-branch <name>] [--disposable-dir <relative-directory>] [--disposable-file <relative-file>] [--force-branches] [--force-dirty-worktrees]`.

@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { TextDecoder, promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -27,6 +29,8 @@ export interface WorktreeRecord {
   locked: boolean;
   lockedReason: string;
   prunable: boolean;
+  head?: string;
+  physicalIdentity?: string;
 }
 
 export async function git(
@@ -138,6 +142,7 @@ export async function currentBranch(cwd: string): Promise<string> {
 export async function collectWorktrees(
   cwd: string,
   includeUnavailable = false,
+  snapshot: boolean | string = false,
 ): Promise<WorktreeRecord[]> {
   const result = await git(["worktree", "list", "--porcelain", "-z"], cwd);
   const records: WorktreeRecord[] = [];
@@ -152,7 +157,13 @@ export async function collectWorktrees(
     } else {
       const real = await canonicalPath(current.path);
       if (real !== null) {
-        records.push({ ...current, realPath: real });
+        records.push({
+          ...current,
+          realPath: real,
+          ...(snapshot === true || snapshot === real
+            ? { physicalIdentity: await checkoutRegistration(real) }
+            : {}),
+        });
       } else if (includeUnavailable) {
         records.push(current);
       }
@@ -175,6 +186,8 @@ export async function collectWorktrees(
         lockedReason: "",
         prunable: false,
       };
+    } else if (current !== null && field.startsWith("HEAD ")) {
+      current.head = field.slice(5);
     } else if (current !== null && field.startsWith("branch refs/heads/")) {
       current.branch = field.slice("branch refs/heads/".length);
     } else if (current !== null && field.startsWith("locked")) {
@@ -760,9 +773,16 @@ async function streamedPatchId(
 }
 
 export async function checkoutRegistration(target: string): Promise<string> {
-  const admin = (
-    await git(["rev-parse", "--absolute-git-dir"], target)
-  ).stdout.trim();
+  const admin = stripGitLineEnding(
+    (await git(["rev-parse", "--absolute-git-dir"], target)).stdout,
+  );
+  return physicalRegistration(target, admin);
+}
+
+export async function physicalRegistration(
+  target: string,
+  admin: string,
+): Promise<string> {
   const [tree, registration] = await Promise.all([
     lstat(target, { bigint: true }),
     lstat(admin, { bigint: true }),
@@ -779,82 +799,240 @@ export async function removeLinkedWorktree(
   expected?: { head: string; branch: string; registration?: string },
   disposableFiles: readonly string[] = [],
 ): Promise<void> {
-  const records = await collectWorktrees(primary);
-  const canonicalTarget = await requireCanonicalDirectory(
-    target,
-    "cleanup target",
-  );
-  const record = records.find((entry) => entry.realPath === canonicalTarget);
-  if (!record || record === records[0] || record.locked) {
-    throw new Error(`protected or unregistered worktree: ${target}`);
-  }
-  if (
-    expected &&
-    (record.branch !== expected.branch ||
-      (await revParse(canonicalTarget, "HEAD")) !== expected.head)
-  ) {
-    throw new Error("worktree identity changed before removal");
-  }
-  const nested = await inspectNestedRepositories(canonicalTarget);
-  const blocker = nestedRepositoryBlocker(nested);
-  if (blocker) throw new Error(blocker);
-  const ignoredBlocker = await ignoredContentBlocker(
-    canonicalTarget,
-    disposableDirectories,
-    disposableFiles,
-  );
-  if (ignoredBlocker) throw new Error(ignoredBlocker);
-  // Force is needed by Git for initialized submodules even when all nested work is clean.
-  // It must not bypass the ordinary dirty-worktree authorization.
-  if ((await worktreeStatus(canonicalTarget)) && !allowDirty) {
-    throw new Error(`linked worktree became dirty before removal: ${target}`);
-  }
-  if (
-    expected?.registration &&
-    (await checkoutRegistration(canonicalTarget)) !== expected.registration
-  )
-    throw Error("worktree registration changed before removal");
-  const removal = await git(
-    [
-      "worktree",
-      "remove",
-      ...(allowDirty || nested.length ? ["--force"] : []),
+  const registration =
+    expected?.registration ?? (await checkoutRegistration(target));
+  return withCleanupLock(primary, async () => {
+    const records = await collectWorktrees(primary, true, true);
+    const canonicalTarget = await requireCanonicalDirectory(
+      target,
+      "cleanup target",
+    );
+    const record = records.find((entry) => entry.realPath === canonicalTarget);
+    if (
+      !record ||
+      record === records[0] ||
+      record.locked ||
+      record.prunable ||
+      !record.physicalIdentity
+    ) {
+      throw new Error(`protected or unregistered worktree: ${target}`);
+    }
+    if (
+      expected &&
+      (record.branch !== expected.branch ||
+        (await revParse(canonicalTarget, "HEAD")) !== expected.head)
+    ) {
+      throw new Error("worktree identity changed before removal");
+    }
+    const nested = await inspectNestedRepositories(canonicalTarget);
+    const blocker = nestedRepositoryBlocker(nested);
+    if (blocker) throw new Error(blocker);
+    const ignoredBlocker = await ignoredContentBlocker(
       canonicalTarget,
-    ],
+      disposableDirectories,
+      disposableFiles,
+    );
+    if (ignoredBlocker) throw new Error(ignoredBlocker);
+    // Force is needed by Git for initialized submodules even when all nested work is clean.
+    // It must not bypass the ordinary dirty-worktree authorization.
+    if ((await worktreeStatus(canonicalTarget)) && !allowDirty) {
+      throw new Error(`linked worktree became dirty before removal: ${target}`);
+    }
+    if ((await checkoutRegistration(canonicalTarget)) !== registration)
+      throw Error("worktree registration changed before removal");
+    await removeVerifiedCheckout(
+      primary,
+      record,
+      records,
+      allowDirty || nested.length > 0,
+    );
+  });
+}
+
+/** Caller holds the common cleanup lock and has verified authority and content. */
+export async function removeVerifiedCheckout(
+  primary: string,
+  record: WorktreeRecord,
+  records: WorktreeRecord[],
+  force: boolean,
+) {
+  const canonicalTarget = record.realPath;
+  if (
+    record === records[0] ||
+    !records.includes(record) ||
+    record.locked ||
+    record.prunable ||
+    !record.physicalIdentity ||
+    (await checkoutRegistration(canonicalTarget)) !== record.physicalIdentity
+  )
+    throw Error("protected or changed worktree");
+  // A second process can observe a detached ref before verification finishes.
+  // Keep a branch-local hold across failed verification and process death.
+  const hold = record.branch
+    ? await branchHold(primary, record.branch, true)
+    : "";
+  if (hold) await mkdir(hold);
+  const removal = await git(
+    ["worktree", "remove", ...(force ? ["--force"] : []), canonicalTarget],
     primary,
     [0, 1, 2, 128, 255],
+  ).catch((error: Error) => ({ exitCode: -1, stderr: error.message }));
+  try {
+    await verifyRemoval(primary, record, records, removal);
+    if (hold) await rmdir(hold);
+  } catch (error) {
+    if (!hold) throw error;
+    throw Error(`${error} Reconcile branch hold ${hold} before retry`);
+  }
+}
+
+async function commonDirectory(repo: string) {
+  const common = stripGitLineEnding(
+    (
+      await git(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        repo,
+      )
+    ).stdout,
   );
-  if (removal.exitCode !== 0) {
-    throw new Error(
-      `(exit code ${removal.exitCode})\n${removal.stderr.trimEnd()}`,
+  if (!path.isAbsolute(common))
+    throw Error("missing absolute Git common directory");
+  return realpath(common);
+}
+async function branchHold(repo: string, branch: string, requireExact = false) {
+  const ref = `refs/heads/${branch}`;
+  if (
+    (requireExact || (await showRefExists(repo, ref))) &&
+    !(await localBranches(repo)).includes(ref)
+  )
+    throw Error(`noncanonical branch spelling: ${ref}`);
+
+  return path.join(
+    await commonDirectory(repo),
+    `devcanon-pending-${createHash("sha256").update(branch).digest("hex")}`,
+  );
+}
+/** All linked checkouts share this directory. Never steal a lock by age. */
+export async function withCleanupLock<T>(
+  repo: string,
+  run: () => Promise<T>,
+  options: { waitMs?: number; branch?: string } = {},
+): Promise<T> {
+  const lock = path.join(await commonDirectory(repo), "devcanon-cleanup.lock");
+  const waitMs = options.waitMs ?? 15000;
+  const deadline = performance.now() + waitMs;
+  for (;;) {
+    try {
+      await mkdir(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (performance.now() >= deadline)
+        throw Error(
+          `cleanup busy: ${lock}. Reconcile outstanding effects and verify inactivity before retry`,
+        );
+      await delay(50);
+    }
+  }
+  const result = await Promise.resolve()
+    .then(async () => {
+      if (options.branch) {
+        const hold = await branchHold(repo, options.branch);
+        const refs = await localBranches(repo);
+        for (const entry of await collectWorktrees(repo, true)) {
+          if (!entry.branch || entry.branch === options.branch) continue;
+          const candidate = `refs/heads/${entry.branch}`;
+          if (
+            !refs.includes(candidate) &&
+            entry.branch.normalize("NFC").toUpperCase() ===
+              options.branch.normalize("NFC").toUpperCase() &&
+            (await showRefExists(repo, candidate))
+          )
+            throw Error("branch in use through noncanonical spelling");
+        }
+        if ((await observePath(hold)) !== "absent")
+          throw Error(`Reconcile branch hold ${hold} before retry`);
+      }
+      return run();
+    })
+    .then(
+      (value) => ({ ok: true as const, value }),
+      (error) => ({ ok: false as const, error }),
+    );
+  try {
+    await rmdir(lock);
+  } catch (error) {
+    throw Error(
+      `${result.ok ? "" : String(result.error)} cannot release ${lock}: ${error}. Reconcile before retry`,
     );
   }
-  let targetExists = false;
+  if (!result.ok) throw result.error;
+  return result.value;
+}
+
+export async function observePath(target: string): Promise<string> {
   try {
     await lstat(target);
-    targetExists = true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return "present";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? "absent" : `unknown(${code ?? "unreadable"})`;
   }
-  const remaining = await collectWorktrees(primary);
-  if (targetExists || remaining.some((entry) => entry.path === record.path)) {
-    throw new Error(`worktree removal not verified: ${target}`);
-  }
-  for (const unrelated of records.filter(
-    (entry) => entry !== record && !entry.prunable,
-  )) {
-    if (
-      !remaining.some(
-        (entry) =>
-          entry.realPath === unrelated.realPath &&
-          entry.branch === unrelated.branch &&
-          entry.locked === unrelated.locked,
-      ) ||
-      !(await canonicalPath(unrelated.realPath))
-    ) {
-      throw new Error(
-        `unrelated worktree changed during removal: ${unrelated.path}`,
-      );
+}
+
+export async function verifyRemoval(
+  primary: string,
+  record: WorktreeRecord,
+  records: WorktreeRecord[],
+  removal: Pick<ExecResult, "exitCode" | "stderr">,
+): Promise<void> {
+  const directory = await observePath(record.path);
+  const errors: string[] = [];
+  if (removal.exitCode !== 0)
+    errors.push(`(exit code ${removal.exitCode}) ${removal.stderr.trimEnd()}`);
+  let registration = "unknown";
+  try {
+    const remaining = await collectWorktrees(primary, true);
+    registration = remaining.some(
+      (entry) =>
+        entry.path === record.path || entry.realPath === record.realPath,
+    )
+      ? "present"
+      : "absent";
+    for (const addition of remaining.filter(
+      (entry) => !records.some((old) => old.path === entry.path),
+    )) {
+      errors.push(`unexpected registration during removal: ${addition.path}`);
     }
+    for (const unrelated of records.filter(
+      (entry) => entry !== record && !entry.prunable,
+    )) {
+      if (
+        !remaining.some(
+          (entry) =>
+            entry.path === unrelated.path &&
+            entry.head === unrelated.head &&
+            entry.lockedReason === unrelated.lockedReason &&
+            entry.realPath === unrelated.realPath &&
+            entry.branch === unrelated.branch &&
+            entry.locked === unrelated.locked &&
+            !entry.prunable,
+        ) ||
+        (unrelated.physicalIdentity &&
+          (await checkoutRegistration(unrelated.realPath)) !==
+            unrelated.physicalIdentity)
+      ) {
+        errors.push(
+          `unrelated worktree changed during removal: ${unrelated.path}`,
+        );
+      }
+    }
+  } catch (error) {
+    errors.push(String(error));
+  }
+  if (errors.length || directory !== "absent" || registration !== "absent") {
+    throw Error(
+      `worktree removal not verified: ${record.path} directory=${directory} registration=${registration} ${errors.join(" ")} Reconcile effects before retry`,
+    );
   }
 }

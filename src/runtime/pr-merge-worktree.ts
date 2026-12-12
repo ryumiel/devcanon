@@ -19,6 +19,7 @@ import {
   validateDisposableDirectories,
   validateDisposableFiles,
   validateSha,
+  withCleanupLock,
   worktreeStatus,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
@@ -538,9 +539,9 @@ async function cleanup(
       : null;
   const primaryWorktreeDirty =
     (await worktreeStatus(primaryWorktreeReal)).length > 0;
-  const registeredHead = (await collectWorktrees(primaryWorktreeReal)).find(
-    (entry) => entry.realPath === headWorktreeReal,
-  );
+  const registeredHead = (
+    await collectWorktrees(primaryWorktreeReal, false, headWorktreeReal)
+  ).find((entry) => entry.realPath === headWorktreeReal);
   const worktreeBlocker =
     headWorktreeReal && headWorktreeReal !== primaryWorktreeReal
       ? registeredHead?.branch !== env.prHeadBranch
@@ -591,7 +592,11 @@ async function cleanup(
         headWorktreeReal,
         false,
         disposableDirectories,
-        { head: env.prHeadSha, branch: env.prHeadBranch },
+        {
+          head: env.prHeadSha,
+          branch: env.prHeadBranch,
+          registration: registeredHead?.physicalIdentity,
+        },
         disposableFiles,
       );
     } catch (err) {
@@ -606,16 +611,28 @@ async function cleanup(
     env.prState === "MERGED" &&
     !(headWorktreeReal === primaryWorktreeReal && primaryWorktreeDirty)
   ) {
-    const checkout = await git(
-      ["checkout", env.prBaseBranch],
-      primaryWorktreeReal,
-      [0, 1],
-    );
-    const pull =
-      checkout.exitCode === 0
-        ? await git(["pull", "--ff-only"], primaryWorktreeReal, [0, 1])
-        : { exitCode: 1 };
-    baseUpdateFailed = checkout.exitCode !== 0 || pull.exitCode !== 0;
+    try {
+      await withCleanupLock(primaryWorktreeReal, async () => {
+        if (
+          headWorktreeReal === primaryWorktreeReal &&
+          (await worktreeStatus(primaryWorktreeReal)).length > 0
+        )
+          throw Error("primary worktree became dirty");
+        const checkout = await git(
+          ["checkout", env.prBaseBranch],
+          primaryWorktreeReal,
+          [0, 1],
+        );
+        const pull =
+          checkout.exitCode === 0
+            ? await git(["pull", "--ff-only"], primaryWorktreeReal, [0, 1])
+            : { exitCode: 1 };
+        baseUpdateFailed = checkout.exitCode !== 0 || pull.exitCode !== 0;
+      });
+    } catch (error) {
+      baseUpdateFailed = true;
+      stderr += `${error}\n`;
+    }
   }
 
   const localBranchExists = await showRefExists(
@@ -638,14 +655,34 @@ async function cleanup(
     !headBranchProtected &&
     !branchStillCheckedOut;
   if (canDeleteLocal) {
-    localDeleteFailed =
-      (
-        await git(
-          ["branch", "-D", env.prHeadBranch],
-          primaryWorktreeReal,
-          [0, 1],
-        )
-      ).exitCode !== 0;
+    try {
+      localDeleteFailed = await withCleanupLock(
+        primaryWorktreeReal,
+        async () => {
+          if (
+            (await branchCheckedOut(primaryWorktreeReal, env.prHeadBranch)) ||
+            (await revParse(
+              primaryWorktreeReal,
+              `refs/heads/${env.prHeadBranch}`,
+            )) !== env.prHeadSha
+          )
+            return true;
+          return (
+            (
+              await git(
+                ["branch", "-D", env.prHeadBranch],
+                primaryWorktreeReal,
+                [0, 1],
+              )
+            ).exitCode !== 0
+          );
+        },
+        { branch: env.prHeadBranch },
+      );
+    } catch (error) {
+      localDeleteFailed = true;
+      stderr += `${error}\n`;
+    }
   }
 
   let originMatchesBase = true;

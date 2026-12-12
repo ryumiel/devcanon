@@ -107,6 +107,13 @@ async function nestedPolicyFixture(recursive = false) {
     const [flag, selected, ...operands] = args;
     if (flag === "-C" && selected === cwd) {
       const request = operands.join(" ");
+      if (
+        cwd === primary &&
+        request === "rev-parse --path-format=absolute --git-common-dir"
+      )
+        return path.join(primary, ".git");
+      if (cwd === primary && request === "rev-parse --absolute-git-dir")
+        return path.join(primary, ".git");
       if (cwd === primary && request === "worktree list --porcelain -z") {
         const lock = state.locked ? "locked fixture lock\0" : "";
         return `${record(primary)}worktree ${linked}\0branch refs/heads/topic\0${lock}\0`;

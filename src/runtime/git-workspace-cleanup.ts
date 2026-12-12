@@ -22,6 +22,7 @@ import {
   showTopLevel,
   validateDisposableDirectories,
   validateDisposableFiles,
+  withCleanupLock,
   worktreeStatus,
 } from "./cleanup-git.js";
 import type { RuntimeCommandOutcome } from "./command.js";
@@ -229,7 +230,7 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
   )
     throw new CleanupUsageError("could not resolve origin default branch");
   const remoteDefault = `refs/remotes/origin/${defaultBranch}`;
-  const records = await collectWorktrees(root, true);
+  const records = await collectWorktrees(root, true, parsed.mode === "execute");
   if (!records.length) throw new CleanupUsageError("no worktrees found");
   const primary = records[0].realPath;
   const retained = new Set(
@@ -429,7 +430,11 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
           current.realPath,
           forceDirty,
           parsed.disposableDirectories,
-          { head: fact.head, branch: fact.record.branch },
+          {
+            head: fact.head,
+            branch: fact.record.branch,
+            registration: fact.record.physicalIdentity,
+          },
           parsed.disposableFiles,
         );
         fact.status = "removed";
@@ -441,13 +446,18 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
     }
     if (base.status === "eligible") {
       try {
-        if (await worktreeStatus(primary))
-          throw new Error("primary became dirty");
-        if (await showRefExists(primary, `refs/heads/${defaultBranch}`))
-          await git(["checkout", defaultBranch], primary);
-        else
-          await git(["checkout", "-b", defaultBranch, remoteDefault], primary);
-        await git(["merge", "--ff-only", remoteDefault], primary);
+        await withCleanupLock(primary, async () => {
+          if (await worktreeStatus(primary))
+            throw new Error("primary became dirty");
+          if (await showRefExists(primary, `refs/heads/${defaultBranch}`))
+            await git(["checkout", defaultBranch], primary);
+          else
+            await git(
+              ["checkout", "-b", defaultBranch, remoteDefault],
+              primary,
+            );
+          await git(["merge", "--ff-only", remoteDefault], primary);
+        });
         base = { status: "updated", reason: "default-checkout-fast-forwarded" };
       } catch (err) {
         base = { status: "failed", reason: message(err) };
@@ -465,35 +475,44 @@ async function workspaceCleanup(parsed: Args): Promise<RuntimeCommandOutcome> {
         continue;
       }
       try {
-        const ref = `refs/heads/${fact.branch}`;
-        if (
-          (await collectWorktrees(primary, true)).some(
-            (entry) => entry.branch === fact.branch,
-          )
-        ) {
-          fact.status = "retained";
-          fact.reason = "branch-in-use";
-          continue;
-        }
-        if (!(await showRefExists(primary, ref))) {
-          fact.status = "already-absent";
-          fact.reason = "local-ref-absent";
-          continue;
-        }
-        if (
-          (await git(["symbolic-ref", "--quiet", ref], primary, [0, 1]))
-            .exitCode === 0 ||
-          (await revParse(primary, ref)) !== fact.head
-        ) {
-          fact.status = "retained";
-          fact.reason = "branch-tip-mismatch";
-          continue;
-        }
-        await git(["update-ref", "--no-deref", "-d", ref, fact.head], primary);
-        if (await showRefExists(primary, ref))
-          throw new Error("branch removal not verified");
-        fact.status = "removed";
-        fact.reason = "expected-local-ref-deleted";
+        await withCleanupLock(
+          primary,
+          async () => {
+            const ref = `refs/heads/${fact.branch}`;
+            if (
+              (await collectWorktrees(primary, true)).some(
+                (entry) => entry.branch === fact.branch,
+              )
+            ) {
+              fact.status = "retained";
+              fact.reason = "branch-in-use";
+              return;
+            }
+            if (!(await showRefExists(primary, ref))) {
+              fact.status = "already-absent";
+              fact.reason = "local-ref-absent";
+              return;
+            }
+            if (
+              (await git(["symbolic-ref", "--quiet", ref], primary, [0, 1]))
+                .exitCode === 0 ||
+              (await revParse(primary, ref)) !== fact.head
+            ) {
+              fact.status = "retained";
+              fact.reason = "branch-tip-mismatch";
+              return;
+            }
+            await git(
+              ["update-ref", "--no-deref", "-d", ref, fact.head],
+              primary,
+            );
+            if (await showRefExists(primary, ref))
+              throw new Error("branch removal not verified");
+            fact.status = "removed";
+            fact.reason = "expected-local-ref-deleted";
+          },
+          { branch: fact.branch },
+        );
       } catch (err) {
         fact.status = "failed";
         fact.reason = message(err);

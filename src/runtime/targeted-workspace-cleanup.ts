@@ -17,6 +17,7 @@ import {
   revParse,
   showRefExists,
   showTopLevel,
+  withCleanupLock,
   withoutLazyFetch,
   worktreeStatus,
 } from "./cleanup-git.js";
@@ -166,8 +167,13 @@ async function inspectAndCleanTarget(
     return (await showRefExists(root, ref)) ? commitBlocker() : "";
   }
 
+  let boundRegistration = target.registration;
   async function inspect(): Promise<ResourceOutcome> {
-    const records = await collectWorktrees(root, true);
+    const records = await collectWorktrees(
+      root,
+      true,
+      mode === "execute" ? selected : false,
+    );
     const present = await exists(selected);
     const record = records.find(
       (entry) =>
@@ -176,8 +182,8 @@ async function inspectAndCleanTarget(
     if (
       !present &&
       !record &&
-      target.registration &&
-      target.registration !== "absent"
+      boundRegistration &&
+      boundRegistration !== "absent"
     )
       return {
         status: "retained",
@@ -194,12 +200,13 @@ async function inspectAndCleanTarget(
       return { status: "retained", reason: "primary-worktree" };
     if (root === selected)
       return { status: "retained", reason: "repository-checkout-is-target" };
+    boundRegistration ??= record.physicalIdentity;
     if (record.locked) return { status: "retained", reason: "locked-worktree" };
     if (
       (await requireCanonicalDirectory(selected, "target worktree")) !==
         selected ||
-      (target.registration &&
-        (await checkoutRegistration(selected)) !== target.registration) ||
+      (boundRegistration &&
+        (await checkoutRegistration(selected)) !== boundRegistration) ||
       record.branch !== target.branch ||
       (await revParse(selected, "HEAD")) !== target.expectedHead
     ) {
@@ -240,7 +247,7 @@ async function inspectAndCleanTarget(
             {
               head: target.expectedHead,
               branch: target.branch,
-              registration: target.registration,
+              registration: boundRegistration,
             },
             target.disposableFiles,
           );
@@ -262,40 +269,45 @@ async function inspectAndCleanTarget(
         worktree.status,
       )
     ) {
-      const blocker = await branchBlocker();
-      if (blocker) branch = { status: "retained", reason: blocker };
-      else if (!(await showRefExists(root, ref)))
-        branch = { status: "already-absent", reason: "local-ref-absent" };
-      else if (mode === "dry-run")
-        branch = { status: "eligible", reason: "expected-tip-verified" };
-      else if (
-        (selectedWorktree && (await exists(selected))) ||
-        (await collectWorktrees(root, true)).some(
-          (entry) =>
-            entry.realPath === selected || entry.branch === target.branch,
-        )
-      ) {
-        branch = {
-          status: "retained",
-          reason: "worktree-absence-not-verified",
-        };
-      } else {
-        try {
-          // Compare-and-delete prevents a changed branch tip from being removed.
-          await git(
-            ["update-ref", "--no-deref", "-d", ref, target.expectedHead],
-            root,
-          );
-          branch = (await showRefExists(root, ref))
-            ? { status: "failed", reason: "branch-removal-not-verified" }
-            : { status: "removed", reason: "expected-local-ref-deleted" };
-        } catch (error) {
+      const checkBranch = async () => {
+        const blocker = await branchBlocker();
+        if (blocker) branch = { status: "retained", reason: blocker };
+        else if (!(await showRefExists(root, ref)))
+          branch = { status: "already-absent", reason: "local-ref-absent" };
+        else if (mode === "dry-run")
+          branch = { status: "eligible", reason: "expected-tip-verified" };
+        else if (
+          (selectedWorktree && (await exists(selected))) ||
+          (await collectWorktrees(root, true)).some(
+            (entry) =>
+              entry.realPath === selected || entry.branch === target.branch,
+          )
+        ) {
           branch = {
-            status: "failed",
-            reason: error instanceof Error ? error.message : String(error),
+            status: "retained",
+            reason: "worktree-absence-not-verified",
           };
+        } else {
+          try {
+            // Compare-and-delete prevents a changed branch tip from being removed.
+            await git(
+              ["update-ref", "--no-deref", "-d", ref, target.expectedHead],
+              root,
+            );
+            branch = (await showRefExists(root, ref))
+              ? { status: "failed", reason: "branch-removal-not-verified" }
+              : { status: "removed", reason: "expected-local-ref-deleted" };
+          } catch (error) {
+            branch = {
+              status: "failed",
+              reason: error instanceof Error ? error.message : String(error),
+            };
+          }
         }
-      }
+      };
+      if (mode === "execute")
+        await withCleanupLock(root, checkBranch, { branch: target.branch });
+      else await checkBranch();
     }
   } catch (error) {
     const failure: ResourceOutcome = {

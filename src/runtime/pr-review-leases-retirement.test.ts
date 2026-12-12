@@ -25,6 +25,7 @@ import {
 const repositories = new Map<string, GitCheckout>();
 const removedWorktrees = new Set<string>();
 const unexpectedGit: string[][] = [];
+let partialRemoval: string | undefined;
 const worktreeRemovals: Array<{ primary: string; args: string[] }> = [];
 const originalHead = "1".repeat(40);
 const correctiveHead = "2".repeat(40);
@@ -121,6 +122,13 @@ async function executeGit(
       ? commonDir
       : path.join(commonDir, "worktrees", path.basename(checkout.worktree));
   switch (command) {
+    case "show-ref":
+      if (request === "--verify --quiet refs/heads/review-topic") return "";
+      break;
+    case "for-each-ref":
+      if (request === "--format=%(refname) refs/heads")
+        return "refs/heads/main\nrefs/heads/review-topic\n";
+      break;
     case "rev-parse":
       switch (request) {
         case "--show-toplevel":
@@ -128,6 +136,7 @@ async function executeGit(
           return `${checkout.worktree}\n`;
         case "--path-format=absolute --git-common-dir":
           return `${commonDir}\n`;
+        case "--absolute-git-dir":
         case "--path-format=absolute --git-dir":
           return `${gitDir}\n`;
         case "--abbrev-ref HEAD":
@@ -237,7 +246,7 @@ async function executeGit(
       }
       if (
         operands[0] === "remove" &&
-        operands[1] === "-f" &&
+        operands[1] === "--force" &&
         operands.length === 3
       ) {
         const target = repositories.get(operands[2] ?? "");
@@ -249,6 +258,12 @@ async function executeGit(
             primary: checkout.primary,
             args: [...operands],
           });
+          if (target.worktree === partialRemoval) {
+            target.registered = false;
+            throw Object.assign(Error("simulated sharing violation"), {
+              code: 128,
+            });
+          }
           await removeFixtureWorktree(target.worktree);
           return "";
         }
@@ -1863,6 +1878,28 @@ describe("pr-review lease terminal archival", () => {
     }
   });
 
+  it("reports both effects when lease cleanup loses registration but Git fails", async () => {
+    const workspace = await makeGatedStatusWorkspace(
+      "pr-review-partial-removal-",
+      true,
+    );
+    try {
+      process.chdir(workspace.physicalPrimary);
+      setReadStatusEnv(workspace);
+      vi.stubEnv("ALLOW_POLICY_OVERRIDE", "yes");
+      partialRemoval = workspace.physicalWorktree;
+      const result = await runPrReviewLeasesCommand(["cleanup-worktree"]);
+      expect(result.stdout, result.stderr).toContain("OUTCOME=failed");
+      expect(result.stdout).toContain("directory=present registration=absent");
+      expect(result.stdout).toContain("simulated sharing violation");
+      expect(result.stdout).toContain("Reconcile branch hold");
+    } finally {
+      partialRemoval = undefined;
+      vi.unstubAllEnvs();
+      process.chdir(originalCwd);
+      await rm(workspace.tempRoot, { recursive: true, force: true });
+    }
+  });
   it("retries helper-recorded terminal archival after fresh creation is interrupted", async () => {
     for (const state of ["posted", "aborted"] as const) {
       const workspace = await makeGatedStatusWorkspace(
@@ -1927,7 +1964,7 @@ describe("pr-review lease terminal archival", () => {
         expect(worktreeRemovals.slice(removalCount)).toEqual([
           {
             primary: workspace.physicalPrimary,
-            args: ["remove", "-f", workspace.physicalWorktree],
+            args: ["remove", "--force", workspace.physicalWorktree],
           },
         ]);
         await expect(readFile(diagnosticsFile, "utf8")).resolves.toBe(

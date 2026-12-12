@@ -133,6 +133,8 @@ async function setSessionCreateFixture(
   const nextHead = "2".repeat(40);
   const tag = "3".repeat(40);
   const state = {
+    partialRollback: false,
+    unavailable: false,
     registrations: new Set(retained ? [canonical] : []),
     head,
     afterCheckout: async () => {},
@@ -166,7 +168,10 @@ async function setSessionCreateFixture(
         return `${root}\n`;
       if (request === "rev-parse --path-format=absolute --git-common-dir")
         return `${commonDir}\n`;
-      if (request === "rev-parse --path-format=absolute --git-dir")
+      if (
+        request === "rev-parse --absolute-git-dir" ||
+        request === "rev-parse --path-format=absolute --git-dir"
+      )
         return `${commonDir}\n`;
       if (
         request === `cat-file -t ${head}` ||
@@ -177,9 +182,14 @@ async function setSessionCreateFixture(
       if (request === `cat-file -t ${"b".repeat(40)}`)
         throw Object.assign(new Error("missing object"), { code: 128 });
       if (request === "worktree list --porcelain -z") {
+        if (state.unavailable) throw Error("registration unavailable");
         return [root, ...state.registrations]
           .map((directory) => `worktree ${directory}\0\0`)
           .join("");
+      }
+      if (state.partialRollback && request === `worktree remove ${canonical}`) {
+        state.registrations.delete(canonical);
+        throw Object.assign(Error("simulated partial rollback"), { code: 128 });
       }
       if (request === `worktree add --detach ${canonical} ${head}`) {
         await mkdir(canonical, { recursive: true });
@@ -193,7 +203,10 @@ async function setSessionCreateFixture(
       if (request === "rev-parse --show-toplevel") return `${cwd}\n`;
       if (request === "rev-parse --path-format=absolute --git-common-dir")
         return `${commonDir}\n`;
-      if (request === "rev-parse --path-format=absolute --git-dir")
+      if (
+        request === "rev-parse --absolute-git-dir" ||
+        request === "rev-parse --path-format=absolute --git-dir"
+      )
         return `${gitDir}\n`;
       if (request === "rev-parse HEAD") return `${state.head}\n`;
       if (
@@ -1783,6 +1796,41 @@ describe("pr-review lease command validation", () => {
     );
   });
 
+  it.each([true, false])(
+    "reports surviving checkout on rollback with unavailable registration %s",
+    async (unavailable) => {
+      const { state } = await setSessionCreateFixture();
+      state.partialRollback = true;
+      const fs =
+        await vi.importActual<typeof import("node:fs/promises")>(
+          "node:fs/promises",
+        );
+      const mock = vi.mocked(fsPromises.open);
+      mock.mockImplementation(async (...args) => {
+        if (String(args[0]).endsWith(".session-create.tmp")) {
+          state.unavailable = unavailable;
+          throw Error("lease staging failed");
+        }
+        return fs.open(...args);
+      });
+      try {
+        const result = await runPrReviewLeasesCommand(["session-create"]);
+        if (!unavailable)
+          expect(result.stderr).toContain("simulated partial rollback");
+        expect(result.stderr).toContain(
+          unavailable
+            ? "directory=present registration=unverifiable"
+            : "directory=present registration=absent",
+        );
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          outcome: "manual-cleanup",
+          observed_artifacts: ["reservation", "worktree"],
+        });
+      } finally {
+        mock.mockImplementation(fs.open);
+      }
+    },
+  );
   it("[SC-F3] preserves post-checkout per-worktree Git output", async () => {
     const { canonical, head, reservationPath, expectGitCustody, outputPath } =
       await setSessionCreateFixture("git-admin");

@@ -105,7 +105,7 @@ It emits the command's structured lease result on stdout and diagnostics on stde
 
 ## Refusal and failures
 
-Command-validation failures—unknown commands, missing runtime, unsafe or missing paths, and invalid lifecycle state for validation or write operations—exit nonzero with diagnostics on stderr. `session-create` conflicts and manual-cleanup outcomes instead exit 1 with a structured `pr-review/session-create/v1` JSON result on stdout and empty stderr. `inspect-worktree` and `cleanup-worktree` classify invalid lease state and other non-removable worktree conditions as exit-zero structured results, including `REFUSAL_REASON=invalid-lease`; cleanup reports its `retained`, `skipped`, or `failed` outcome on stdout.
+Command-validation failures—unknown commands, missing runtime, unsafe or missing paths, and invalid lifecycle state for validation or write operations—exit nonzero with diagnostics on stderr. `session-create` conflicts and manual-cleanup outcomes instead exit 1 with a structured `pr-review/session-create/v1` JSON result on stdout. Stderr is empty unless a failed or unverifiable worktree rollback needs diagnostics. In that case, stderr reports directory and registration observations independently. An unverifiable registration does not establish absence. `inspect-worktree` and `cleanup-worktree` classify invalid lease state and other non-removable worktree conditions as exit-zero structured results, including `REFUSAL_REASON=invalid-lease`; cleanup reports its `retained`, `skipped`, or `failed` outcome on stdout.
 
 ## Side effects
 
