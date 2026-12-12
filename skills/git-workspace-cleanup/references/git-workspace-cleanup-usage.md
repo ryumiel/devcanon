@@ -4,6 +4,23 @@
 
 Performs the deterministic cleanup operation for a selected Git repository.
 
+## Approved-root discovery
+
+Run `bash "$SKILL_DIR/scripts/git-workspace-cleanup.sh" --repo <checkout> --discover-root <absolute-parent> --dry-run [--estimate-size]`.
+Select one canonical physical parent whose immediate children are in scope.
+For a nested layout, select the specific approved parent separately. Discovery
+rejects execution, links in the root, and combinations with other modes.
+It does not fetch, prune or inspect the contents of a referenced Git directory.
+
+Each `ENTRY` is JSON with the path, registration flag, classification reason,
+uncertainty and retain disposition. A stale pointer names the repository's
+worktree namespace without a matching path registration. An unmarked directory
+is only a possible residual. Missing, unreadable, redirected or ambiguous
+paths require investigation. Optional `estimatedBytes` counts logical regular
+file bytes only for unmarked candidates, with a 10,000-entry budget per
+candidate. Null means unavailable or skipped, including for nested Git markers
+or links. All results require independent ownership and consumer checks.
+
 ## Contention and recovery
 
 Linked checkout removals share a `devcanon-cleanup.lock` directory under the

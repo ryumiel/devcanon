@@ -686,6 +686,15 @@ a controlled Git-for-Windows Bash candidate as the behavior under proof.
 
 ### CLEANUP-04: Independent workspace cleanup
 
+Opt-in discovery compares immediate children of one explicitly approved
+physical checkout root with local Git registrations, including missing
+registered paths. It performs no fetch, prune, repair, deletion or process
+control. Report registered, stale, unrelated and uncertain entries separately.
+Do not follow links, junctions or candidate-supplied Git pointers. All entries
+remain protected. Optional bounded logical sizes have no bearing on ownership,
+disposal authority or order. Ordinary cleanup and targeted retries never
+implicitly discover additional targets.
+
 Cooperating cleanup processes serialize linked checkout removal per Git common
 directory from fresh identity and preservation checks through verification.
 Bind the checkout and its registration before waiting. Never transfer an
