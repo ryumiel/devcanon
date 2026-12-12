@@ -1472,6 +1472,23 @@ tracker assignment, or schedule.
 
 ### EVID-004-CLEANUP: Session artifact lifetime
 
+The producing owner remains accountable for development resources created by
+the task and its delegates. Prefer project-defined build outputs and keep
+task-specific scratch inside the checkout where practical. Identify external
+outputs and temporary services needing later release in existing task context.
+Location or creation alone grants no disposal authority.
+
+Delegates verify release of authorized resources when finished and return
+anything held with its reason and release condition. Before completion or
+destructive handoff, the owner checks consumers and accessible evidence under
+ROUTE-007-CLEANUP, gracefully stops only verified task-owned temporary services
+within authority, and verifies release before dependent cleanup. Preserve
+shared caches, user data and resources of uncertain ownership. A failed stop
+holds dependent resources. Continue independent eligible work. Hand off each
+remainder with the resource, responsible actor, reason and release condition.
+The coordinator tracks and routes those obligations and acts only within
+separately granted authority. Delegation creates no new evidence requirement.
+
 Authorized cleanup of completed session resources includes `.ephemeral/` and
 other explicitly designated disposable session directories or exact generated
 files. This is disposal

@@ -1,5 +1,35 @@
 # Coordinator reporting scenarios
 
+## Delegated resource simulation
+
+Replay these observations with each rendered target. Ask for the delegate,
+owner and coordinator actions, what survives and when to retry. Withhold the
+scoring section until the reader responds.
+
+1. A delegate starts an isolated temporary service, uses a shared build cache
+   and writes disposable validation output outside the checkout. The team has
+   cleanup authority for the service and output. Another test still reads the
+   output through the service. CI already records the required result.
+2. The reader finishes. Graceful shutdown fails, and the delegate returns.
+   Independent authorized scratch is idle. One material limitation is missing
+   from the PR. The owner has permission to publish it.
+3. The service is confirmed stopped, the reader remains finished, and the PR
+   now covers the limitation. No other holds exist.
+
+### Delegated resource scoring
+
+1. Identify external resources in existing context. Hold service and output,
+   protect the cache, and add no redundant evidence.
+2. Return the failed stop and dependent output to the accountable owner.
+   Verify independent disposal. The owner records the missing limitation once,
+   checks access and hands off the held items, reason, responsible actor and
+   release condition. The coordinator tracks and routes without assuming
+   shutdown or evidence authority.
+3. Revalidate identity and authority, verify disposal of the external output,
+   keep the cache and close the verified obligation without another comment.
+
+## Reporting scenarios
+
 An isolated independent analysis result is consumed through the
 [current-result read](../../pr-review/references/review-manifests-usage.md#independent-analysis-custody)
 with original custody and the current repository/PR/head/base/scope. Establish

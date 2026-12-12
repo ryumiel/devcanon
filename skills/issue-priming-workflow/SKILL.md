@@ -25,6 +25,8 @@ codex_sidecar:
 Continue a normalized handoff from `linear-issue-priming` or
 `github-issue-priming`.
 
+Apply [development resource ownership](#development-resource-ownership) on every route.
+
 1. Apply [Inputs](#inputs) and [adopt the verified checkout and artifacts](#phase-1-adopt-the-handoff-artifacts).
 2. Apply [Preparation Selection](#preparation-selection). Settled work uses
    one [Execution Note](#execution-note-guarded-local-context). Apply
@@ -383,6 +385,23 @@ Bounded implementation choices remain with the owner. Finish through the
 Every later source fix invalidates downstream evidence as on the planned route.
 For a batch-routed `--auto` note, apply [Issue Batch Routing Reports](#issue-batch-routing-reports)
 after route validation, including the initial owner handoff before any receipt.
+
+## Development resource ownership
+
+As producing owner, account for your own and delegated resources throughout
+every route. Prefer project build paths and checkout-local scratch. Identify
+external outputs and services in existing context. Ask delegates to verify
+authorized release or return outstanding obligations. Before completion or a
+destructive handoff, check consumers and accessible evidence. Existing
+sufficient PR, issue, review or CI records need no comment. Under existing
+publication gates preserve only missing material outcomes and limitations.
+
+Once consumers finish, gracefully stop verified task-owned temporary services
+within authority and verify release before dependent cleanup. Preserve shared
+caches, user data, unclear ownership, retained resources and unresolved effects.
+Verify authorized cleanup, continue independent work and hand off each remainder
+with its reason, responsible actor and release condition. Recheck on release.
+Apply EVID-004-CLEANUP without a separate ledger or routine transcript.
 
 ## Delivery Endpoint
 

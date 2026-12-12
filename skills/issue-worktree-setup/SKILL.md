@@ -81,6 +81,13 @@ documented success contract.
 
 ## Delivery and lifecycle handoff
 
+Prefer project-defined build outputs and keep task scratch inside the checkout
+when practical. Identify external outputs and temporary services needing later
+release in existing task context. Tell delegates to verify authorized release
+or return held resources with reasons and release conditions. The producing
+owner remains accountable across delegation. Placement grants no deletion
+authority. Protect shared caches and user data.
+
 Retain the actual native attachment/ownership identity or ordinary Git checkout
 binding for the cleanup owner, together with known archive limitations and the
 surviving controller checkout. Setup itself does not authorize disposal. Once
