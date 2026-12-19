@@ -93,6 +93,7 @@ export async function uninstall(
 
   // Filter records by target
   const records = manifest.records.filter((r) => active.has(r.target));
+  assertBackingPathsReserved(records, manifest.records, config);
   const retire =
     active.has("opencode") && !!manifest.boundary?.opencodeSkillsHome;
 
@@ -233,3 +234,4 @@ function recordName(record: { name?: string }): string {
   }
   return record.name;
 }
+import { assertBackingPathsReserved } from "./generated-reservations.js";

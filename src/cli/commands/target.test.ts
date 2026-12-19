@@ -17,7 +17,10 @@ import { createCliProgram } from "../run.js";
 vi.mock("../../diff/diff.js", () => ({ diffAll: vi.fn() }));
 vi.mock("../../install/sync.js", () => ({ sync: vi.fn() }));
 vi.mock("../../install/uninstall.js", () => ({ uninstall: vi.fn() }));
-vi.mock("../../render/pipeline.js", () => ({ renderAll: vi.fn() }));
+vi.mock("../../render/pipeline.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../render/pipeline.js")>()),
+  renderAll: vi.fn(),
+}));
 
 const originalLogger = getLogger();
 const originalExitCode = process.exitCode;

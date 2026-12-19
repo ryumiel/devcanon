@@ -1,0 +1,83 @@
+import path from "node:path";
+import type { ManagedRecord, ResolvedConfig } from "../config/schema.js";
+import type { RenderMutation } from "../render/pipeline.js";
+import { UserError } from "../utils/errors.js";
+
+type Destination = Pick<
+  ManagedRecord,
+  "installedPath" | "target" | "type" | "name"
+>;
+
+function contains(ancestor: string, descendant: string): boolean {
+  const relative = path.relative(ancestor, descendant);
+  return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== "..";
+}
+
+export function pathsOverlapByComponent(
+  first: string,
+  second: string,
+): boolean {
+  return contains(first, second) || contains(second, first);
+}
+
+export function assertGeneratedMutationReservations(
+  records: readonly Destination[],
+  mutationInventory: readonly RenderMutation[],
+  config: ResolvedConfig,
+  kind: "Reconciled foreign" | "Managed installation",
+): void {
+  if (kind === "Managed installation") {
+    const manifest = path.resolve(config.manifest.path);
+    for (const mutation of mutationInventory) {
+      for (const control of [manifest, `${manifest}.lock`]) {
+        if (pathsOverlapByComponent(control, mutation.path)) {
+          throw new UserError(
+            `Manifest control path ${control} overlaps ${mutation.kind} ${mutation.path}`,
+            manifest,
+            "Keep the manifest outside generated output and cleanup roots.",
+          );
+        }
+      }
+    }
+  }
+  for (const record of records) {
+    const installed = path.resolve(record.installedPath);
+    for (const mutation of mutationInventory) {
+      if (!pathsOverlapByComponent(installed, mutation.path)) continue;
+      const mutationIdentity =
+        mutation.kind === "selected-output"
+          ? `${mutation.target}/${mutation.type}/${mutation.name}`
+          : `${mutation.target}/${mutation.type} stale-cleanup`;
+      throw new UserError(
+        `${kind} path overlaps renderer mutation inventory: ${installed} (${record.target}/${record.type}/${record.name ?? path.basename(installed)}) and ${mutation.kind} ${mutation.path} (${mutationIdentity})`,
+        config.manifest.path,
+        kind === "Reconciled foreign"
+          ? "Move the foreign manifest record away from selected generated outputs and cleanup roots before retrying reconciliation."
+          : "Keep generated outputs and cleanup roots separate from installed paths.",
+      );
+    }
+  }
+}
+
+/** An install or removal can change a peer's output through its backing file. */
+export function assertBackingPathsReserved(
+  destinations: readonly Destination[],
+  records: readonly ManagedRecord[],
+  config: ResolvedConfig,
+): void {
+  for (const record of records) {
+    if (!record.generatedPath) continue;
+    for (const destination of destinations) {
+      if (destination.target === record.target) continue;
+      if (
+        pathsOverlapByComponent(destination.installedPath, record.generatedPath)
+      ) {
+        throw new UserError(
+          `${destination.target} installation path ${destination.installedPath} overlaps ${record.target} generated output ${record.generatedPath}`,
+          config.manifest.path,
+          "Keep installation paths separate from other targets' generated outputs.",
+        );
+      }
+    }
+  }
+}

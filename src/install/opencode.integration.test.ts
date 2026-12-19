@@ -12,11 +12,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canCreateSymlinks,
   createAgentFixture,
+  createConfigFile,
+  createDevcanonRuntimeProviderFixture,
   createSkillFixture,
   makeAgentYaml,
+  makeConfigYaml,
   makeResolvedConfig,
 } from "../__test-helpers__/fixtures.js";
 import { useSyncFixture } from "../__test-helpers__/sync-fixture.js";
+import { renderAction } from "../cli/commands/render.js";
 import type { ResolvedConfig, Target } from "../config/schema.js";
 import type { RenderedAgent, RenderedOutput } from "../models/types.js";
 import * as pipeline from "../render/pipeline.js";
@@ -38,12 +42,7 @@ describe("OpenCode manifest lifecycle", () => {
   const suite = useSyncFixture();
   afterEach(() => vi.restoreAllMocks());
 
-  it("reserves a retained Codex install against OpenCode stale cleanup before binding", async () => {
-    const home = path.join(suite.tempDir, "generated", "opencode", "agents");
-    const config = makeResolvedConfig(suite.tempDir, {
-      opencode: { enabled: true },
-      codex: { agentsHome: home },
-    });
+  async function addHelper(config: ResolvedConfig) {
     await createAgentFixture(
       config.library.agentsDir,
       "helper",
@@ -54,11 +53,35 @@ describe("OpenCode manifest lifecycle", () => {
         },
       }),
     );
+  }
+
+  it("reserves a retained Codex install against OpenCode stale cleanup before binding", async () => {
+    const home = path.join(suite.tempDir, "generated", "opencode", "agents");
+    const config = makeResolvedConfig(suite.tempDir, {
+      opencode: { enabled: true },
+      codex: { agentsHome: home },
+    });
+    await addHelper(config);
     await suite.sync(config, { ...run, target: "codex" });
     const installed = path.join(home, "helper.toml");
     const before = await readFile(installed);
     const manifest = await readFile(config.manifest.path);
+    const file = await createConfigFile(
+      suite.tempDir,
+      makeConfigYaml({
+        targets: { opencode: { enabled: true } },
+        manifest: { path: config.manifest.path },
+      }),
+    );
+    const provider = await createDevcanonRuntimeProviderFixture(suite.tempDir);
     const entries = await readdir(suite.tempDir);
+    await expect(
+      renderAction(
+        { target: "opencode" },
+        { parent: { opts: () => ({ config: file }) } },
+        provider,
+      ),
+    ).rejects.toThrow(/overlaps renderer mutation inventory/);
     for (const dryRun of [false, true]) {
       await expect(
         suite.sync(config, { ...selected, dryRun, force: true }),
@@ -69,6 +92,31 @@ describe("OpenCode manifest lifecycle", () => {
       expect(await readdir(home)).toEqual(["helper.toml"]);
     }
   });
+
+  it.runIf(symlinks)(
+    "protects the generated backing file of a retained Claude link from forced installation",
+    async () => {
+      const home = path.join(suite.tempDir, "generated", "claude", "agents");
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true, agentsHome: home },
+      });
+      await addHelper(config);
+      await suite.sync(config, { ...run, target: "claude", mode: "symlink" });
+      const installed = path.join(
+        config.targets.claude.agentsHome,
+        "helper.md",
+      );
+      const backing = path.join(home, "helper.md");
+      const before = await readFile(backing);
+      const manifest = await readFile(config.manifest.path);
+      await expect(
+        suite.sync(config, { ...selected, mode: "copy", force: true }),
+      ).rejects.toThrow(/overlaps claude generated output/);
+      expect(path.resolve(await readlink(installed))).toBe(backing);
+      expect(await readFile(installed)).toEqual(before);
+      expect(await readFile(config.manifest.path)).toEqual(manifest);
+    },
+  );
 
   it("protects disabled peers from cleanup on an empty projection", async () => {
     const { config, agent, outputs, load } = setup();

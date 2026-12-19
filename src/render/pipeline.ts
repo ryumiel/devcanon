@@ -282,7 +282,6 @@ async function renderLoadedInternal<
   const mutationInventory = buildMutationInventory(
     config,
     outputs,
-    targets,
     targetFilter,
     cleanStaleGenerated,
   );
@@ -483,7 +482,6 @@ async function assertSelectedOutputLeafType(
 function buildMutationInventory(
   config: ResolvedConfig,
   outputs: readonly RenderedOutput[],
-  targets: readonly Target[],
   targetFilter: Target | undefined,
   includeStaleCleanupRoots: boolean,
 ): readonly RenderMutation[] {
@@ -502,12 +500,19 @@ function buildMutationInventory(
     return Object.freeze(outputMutations);
   }
 
-  const selectedTargets = targets.filter(
-    (target) =>
-      config.targets[target].enabled &&
-      (targetFilter === undefined || targetFilter === target),
-  );
-  const cleanupRoots = (["agent", "skill"] as const).flatMap((type) =>
+  return Object.freeze([
+    ...outputMutations,
+    ...selectedCleanupRoots(config, targetFilter),
+  ]);
+}
+
+/** Each root contains every generated output of the selected target and type. */
+export function selectedCleanupRoots(
+  config: ResolvedConfig,
+  targetFilter?: Target,
+) {
+  const selectedTargets = selectedSkillTargets(config, targetFilter);
+  return (["agent", "skill"] as const).flatMap((type) =>
     selectedTargets.map((target) =>
       Object.freeze({
         kind: "stale-cleanup-root" as const,
@@ -521,8 +526,6 @@ function buildMutationInventory(
       }),
     ),
   );
-
-  return Object.freeze([...outputMutations, ...cleanupRoots]);
 }
 
 function compareSelectedOutputMutations(

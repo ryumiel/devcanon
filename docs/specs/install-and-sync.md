@@ -189,7 +189,13 @@ invocation. After record-only reconciliation and read-only output projection,
 sync rejects any retained installation path, prospective installation path
 or reconciled-away foreign path that equals, contains, or is contained by
 any inventory entry. This protects even a passive peer installed under a
-selected target's cleanup root. The error identifies the authoritative
+selected target's cleanup root. Standalone `render` checks recorded
+installations against the same selected cleanup roots. Both commands
+reserve the manifest and its lock against generated mutations. In the reverse
+direction, `sync` and `uninstall` reject active installation paths that
+overlap another target's recorded generated output. Force and overwrite
+policies cannot override this protection. For installation paths conflicting
+with renderer mutations, the error identifies the authoritative
 `selected-output` or `stale-cleanup-root` entry and both resolved paths. This
 gate applies to dry and real sync before legacy binding or save, writable
 rendering, plan construction or preview, execution, result emission, or final

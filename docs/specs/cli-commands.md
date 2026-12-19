@@ -265,6 +265,10 @@ devcanon render --target <claude|codex|opencode>
 `--target` limits generated outputs and stale-output cleanup to the selected
 enabled target. OpenCode previews go under `generated/opencode/`.
 
+Before writing previews, `render` reads the configured manifest without
+recovering or changing it. An invalid manifest or a managed installation
+overlapping a selected cleanup root stops the command before writes.
+
 `render` accepts and validates the explicit provider artifact before it writes a composed
 passive-runtime tree. Under
 [PR-LIFE-06](passive-runtime.md#lifecycle-and-repair-transitions), `render` is

@@ -13,7 +13,6 @@ import {
   reconcileDevcanonRuntimeSubtree,
 } from "../render/devcanon-runtime.js";
 import {
-  type RenderMutation,
   preflightGeneratedRender,
   renderAllWithValidatedRuntime,
 } from "../render/pipeline.js";
@@ -27,6 +26,11 @@ import {
 } from "../validate/devcanon-runtime.js";
 import { DEVCANON_RUNTIME_SKILL_NAME } from "../validate/skills.js";
 import { cloneDirectory, copyDirectory, copyFile } from "./copy.js";
+import {
+  assertBackingPathsReserved,
+  assertGeneratedMutationReservations,
+  pathsOverlapByComponent,
+} from "./generated-reservations.js";
 import {
   assertInstalledPathContained,
   verifyManagedOutputIdentity,
@@ -231,6 +235,14 @@ export async function sync(
     mutationInventory,
     config,
     "Managed installation",
+  );
+  assertBackingPathsReserved(
+    [
+      ...manifest.records.filter((record) => active.has(record.target)),
+      ...prospectiveOutputs,
+    ],
+    manifest.records,
+    config,
   );
   assertManagedPathConflicts(
     [
@@ -447,25 +459,6 @@ function protectReconciledForeignPaths(
   });
 }
 
-function pathsOverlapByComponent(
-  firstPath: string,
-  secondPath: string,
-): boolean {
-  const first = path.resolve(firstPath);
-  const second = path.resolve(secondPath);
-  return (
-    isComponentAncestor(first, second) || isComponentAncestor(second, first)
-  );
-}
-
-function isComponentAncestor(ancestor: string, descendant: string): boolean {
-  const relative = path.relative(ancestor, descendant);
-  return (
-    relative === "" ||
-    (!path.isAbsolute(relative) && !relative.split(path.sep).includes(".."))
-  );
-}
-
 function assertManagedPathConflicts(
   entries: readonly ManagedPathIdentity[],
   config: ResolvedConfig,
@@ -517,34 +510,6 @@ function assertReconciledForeignControlReservations(
       config.manifest.path,
       "Move the foreign manifest record away from the manifest control paths before retrying reconciliation.",
     );
-  }
-}
-
-function assertGeneratedMutationReservations(
-  records: readonly Pick<
-    ManagedRecord,
-    "installedPath" | "target" | "type" | "name"
-  >[],
-  mutationInventory: readonly RenderMutation[],
-  config: ResolvedConfig,
-  kind: "Reconciled foreign" | "Managed installation",
-): void {
-  for (const record of records) {
-    const installed = path.resolve(record.installedPath);
-    for (const mutation of mutationInventory) {
-      if (!pathsOverlapByComponent(installed, mutation.path)) continue;
-      const mutationIdentity =
-        mutation.kind === "selected-output"
-          ? `${mutation.target}/${mutation.type}/${mutation.name}`
-          : `${mutation.target}/${mutation.type} stale-cleanup`;
-      throw new UserError(
-        `${kind} path overlaps renderer mutation inventory: ${installed} (${record.target}/${record.type}/${recordName(record)}) and ${mutation.kind} ${mutation.path} (${mutationIdentity})`,
-        config.manifest.path,
-        kind === "Reconciled foreign"
-          ? "Move the foreign manifest record away from selected generated outputs and cleanup roots before retrying reconciliation."
-          : "Keep generated outputs and cleanup roots separate from installed paths.",
-      );
-    }
   }
 }
 
