@@ -91,6 +91,7 @@ const CodexReasoningEffortSchema = z.enum([
 const TargetEntrySchema = z.object({
   claude: renderSafeString(1, TARGET_ENTRY_VALUE_MAX),
   codex: renderSafeString(1, TARGET_ENTRY_VALUE_MAX),
+  opencode: renderSafeString(1, TARGET_ENTRY_VALUE_MAX).optional(),
 });
 
 export const PLACEHOLDER_KEY = /^[a-z0-9][a-z0-9-]*$/;
@@ -99,10 +100,20 @@ const ModelIdentifierSchema = z.string().refine(isModelId, {
   message: "model identifier must be a render-safe ID of 1–256 characters",
 });
 
+const OpenCodeModelSchema = z
+  .string()
+  .max(TARGET_ENTRY_VALUE_MAX)
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9._:@+-]+(?:\/[A-Za-z0-9._:@+-]+)*(?:#[A-Za-z0-9._+-]+)?$/u,
+    "OpenCode model must use provider/model or provider/model#variant",
+  )
+  .optional();
+
 const ModelProfileEntrySchema = z
   .object({
     claude: ModelIdentifierSchema,
     codex: ModelIdentifierSchema,
+    opencode: OpenCodeModelSchema,
   })
   .strict();
 
@@ -111,7 +122,7 @@ export const ModelProfilesSchema = z
     efficient: ModelProfileEntrySchema,
     balanced: ModelProfileEntrySchema,
     frontier: ModelProfileEntrySchema,
-    implementation: z.object({ codex: ModelIdentifierSchema }).strict(),
+    implementation: ModelProfileEntrySchema.omit({ claude: true }),
   })
   .strict();
 
@@ -165,6 +176,22 @@ export const FileArtifactsSchema = makePlaceholderGlossarySchema(
 export type ToolNames = z.infer<typeof ToolNamesSchema>;
 export type FileArtifacts = z.infer<typeof FileArtifactsSchema>;
 
+const TargetBlocks = z.object({
+  claude: TargetConfigSchema.optional(),
+  codex: CodexTargetConfigSchema.optional(),
+  opencode: z
+    .object({
+      enabled: z.boolean().default(false),
+      skillsHome: z.string().min(1).optional(),
+      agentsHome: z.string().min(1).optional(),
+      installMode: InstallModeSchema.optional(),
+    })
+    .optional(),
+});
+
+export const TARGETS = TargetBlocks.keyof().options;
+export type Target = (typeof TARGETS)[number];
+
 // --- Main config ---
 export const ConfigSchema = z.object({
   version: z.literal(3),
@@ -175,20 +202,26 @@ export const ConfigSchema = z.object({
       generatedDir: z.string().default("./generated"),
     })
     .default({}),
-  targets: z
-    .object({
-      claude: TargetConfigSchema.default({
-        enabled: true,
-        skillsHome: "~/.claude/skills",
-        agentsHome: "~/.claude/agents",
-      }),
-      codex: CodexTargetConfigSchema.default({
-        enabled: true,
-        skillsHome: "~/.agents/skills",
-        agentsHome: "~/.codex/agents",
-      }),
-    })
-    .default({}),
+  targets: TargetBlocks.default({}).transform((targets) => {
+    const legacyDefault = !targets.opencode?.enabled;
+    return {
+      claude:
+        targets.claude ??
+        TargetConfigSchema.parse({
+          enabled: legacyDefault,
+          skillsHome: "~/.claude/skills",
+          agentsHome: "~/.claude/agents",
+        }),
+      codex:
+        targets.codex ??
+        CodexTargetConfigSchema.parse({
+          enabled: legacyDefault,
+          skillsHome: "~/.agents/skills",
+          agentsHome: "~/.codex/agents",
+        }),
+      opencode: targets.opencode,
+    };
+  }),
   defaults: z
     .object({
       installMode: InstallModeSchema.default("symlink"),
@@ -228,6 +261,7 @@ export interface ResolvedConfig {
   targets: {
     claude: ResolvedTargetConfig;
     codex: ResolvedCodexTargetConfig;
+    opencode: ResolvedTargetConfig;
   };
   defaults: {
     installMode: InstallMode;

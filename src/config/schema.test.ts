@@ -32,6 +32,41 @@ const VALID_CONFIG = {
 };
 
 describe("ConfigSchema", () => {
+  it.each([
+    "model",
+    "/model",
+    "p/",
+    "p/m#",
+    "p//m",
+    "p/m#a#b",
+    "p/m\n",
+    "p/ model",
+  ])("rejects malformed OpenCode binding %j", (opencode) => {
+    expect(
+      ConfigSchema.safeParse({
+        ...VALID_CONFIG,
+        modelProfiles: {
+          ...CAPABILITY_PROFILES,
+          balanced: { ...CAPABILITY_PROFILES.balanced, opencode },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("preserves optional OpenCode bindings", () => {
+    const opencode = "provider/team/model#variant";
+    const config = ConfigSchema.parse({
+      ...VALID_CONFIG,
+      modelProfiles: {
+        ...CAPABILITY_PROFILES,
+        implementation: { ...CAPABILITY_PROFILES.implementation, opencode },
+      },
+      toolNames: { cli: { claude: "a", codex: "b", opencode: "c" } },
+    });
+    expect(config.modelProfiles.implementation.opencode).toBe(opencode);
+    expect(config.toolNames?.cli.opencode).toBe("c");
+  });
+
   it("parses the minimal version 3 config with the fixed catalog", () => {
     const result = ConfigSchema.safeParse(VALID_CONFIG);
     expect(result.success).toBe(true);

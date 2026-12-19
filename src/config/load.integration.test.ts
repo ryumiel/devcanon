@@ -106,7 +106,55 @@ describe("loadConfig", () => {
 
   afterEach(async () => {
     logCtx.restore();
+    vi.unstubAllEnvs();
     await cleanupTempDir(tempDir);
+  });
+
+  it.each([true, false])(
+    "resolves OpenCode opt-in %s with XDG defaults",
+    async (enabled) => {
+      const root = path.join(tempDir, "user config");
+      vi.stubEnv("XDG_CONFIG_HOME", root);
+      const config = await loadConfig(
+        await createConfigFile(
+          tempDir,
+          makeConfigYaml({
+            targets: { opencode: { enabled, agentsHome: "./roles" } },
+          }),
+        ),
+        true,
+      );
+      expect(config.targets.opencode).toEqual({
+        enabled,
+        skillsHome: path.join(root, "opencode", "skills"),
+        agentsHome: path.join(tempDir, "roles"),
+        installMode: "symlink",
+      });
+      expect(config.targets.claude.enabled).toBe(!enabled);
+      expect(config.targets.codex.enabled).toBe(!enabled);
+    },
+  );
+
+  it("retains explicit peers and ignores relative XDG roots", async () => {
+    vi.stubEnv("XDG_CONFIG_HOME", "relative");
+    const config = await loadConfig(
+      await createConfigFile(
+        tempDir,
+        makeConfigYaml({
+          targets: {
+            opencode: { enabled: true, installMode: "copy" },
+            codex: { skillsHome: "./skills", agentsHome: "./agents" },
+          },
+        }),
+      ),
+      true,
+    );
+    expect(config.targets.opencode.agentsHome).toBe(
+      path.join(os.homedir(), ".config", "opencode", "agents"),
+    );
+    expect(config.targets.opencode.installMode).toBe("copy");
+    expect(config.targets.codex.enabled).toBe(true);
+    expect(config.targets.claude.enabled).toBe(false);
   });
 
   it("returns ResolvedConfig with defaults and the required catalog", async () => {
@@ -118,6 +166,7 @@ describe("loadConfig", () => {
     expect(result.library.agentsDir).toBeTruthy();
     expect(result.library.generatedDir).toBeTruthy();
     expect(result.defaults.installMode).toBe("symlink");
+    expect(result.targets.opencode.enabled).toBe(false);
     expect(result.modelProfiles.balanced).toEqual({
       claude: "test-claude-balanced",
       codex: "test-codex-balanced",

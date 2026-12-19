@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { UserError } from "../utils/errors.js";
@@ -13,10 +14,11 @@ import {
   ConfigSchema,
   type InstallMode,
   type ResolvedConfig,
+  TARGETS,
 } from "./schema.js";
 
 const KNOWN_CONFIG_KEYS = new Set<string>(CONFIG_TOP_LEVEL_KEYS);
-const TARGETS = ConfigSchema.shape.targets.removeDefault().shape;
+const KNOWN_TARGETS = new Set<string>(TARGETS);
 const KNOWN_TARGET_KEYS = new Set<string>(CONFIG_TARGET_FIELDS);
 const KNOWN_CODEX_TARGET_KEYS = new Set<string>(CODEX_CONFIG_TARGET_FIELDS);
 
@@ -173,7 +175,7 @@ function collectUnknownTargetFields(
 
   const targetRecord = targets as Record<string, unknown>;
   for (const [targetName, targetValue] of Object.entries(targetRecord)) {
-    if (!Object.hasOwn(TARGETS, targetName)) {
+    if (!KNOWN_TARGETS.has(targetName)) {
       unknownFields.push(`targets.${targetName}`);
       continue;
     }
@@ -198,6 +200,12 @@ function collectUnknownTargetFields(
 function resolveConfig(config: Config, configPath: string): ResolvedConfig {
   const configDir = path.dirname(path.resolve(configPath));
   const defaultMode = config.defaults.installMode;
+  const opencode = config.targets.opencode;
+  const xdg = process.env.XDG_CONFIG_HOME;
+  const openCodeHome = path.join(
+    xdg && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), ".config"),
+    "opencode",
+  );
 
   function resolveTargetInstallMode(
     targetMode: InstallMode | undefined,
@@ -213,6 +221,18 @@ function resolveConfig(config: Config, configPath: string): ResolvedConfig {
       generatedDir: resolveFromBase(config.library.generatedDir, configDir),
     },
     targets: {
+      opencode: {
+        enabled: opencode?.enabled ?? false,
+        skillsHome: resolveFromBase(
+          opencode?.skillsHome ?? path.join(openCodeHome, "skills"),
+          configDir,
+        ),
+        agentsHome: resolveFromBase(
+          opencode?.agentsHome ?? path.join(openCodeHome, "agents"),
+          configDir,
+        ),
+        installMode: resolveTargetInstallMode(opencode?.installMode),
+      },
       claude: {
         enabled: config.targets.claude.enabled,
         skillsHome: resolveFromBase(
