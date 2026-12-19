@@ -2,7 +2,7 @@
 
 Scope: DevCanon behavior specs\
 Runtime: Node.js CLI\
-Targets: Claude Code, Codex\
+Targets: Claude Code, Codex, OpenCode V2 (opt-in)\
 Install scope: User-wide only\
 Product requirements:\
 [Portable AFDS Toolkit](../product-requirements/portable-afds-toolkit.md),
@@ -25,7 +25,7 @@ See also the proposed [Paseo workspace navigation and attention](paseo-workspace
 ## Behavior Scope
 
 DevCanon is a user-wide Node.js CLI and source library for portable AFDS skills,
-thin agent roles, and generated Claude Code and Codex files.
+thin agent roles, and generated Claude Code, Codex and OpenCode files.
 
 Behavior specs under this directory own exact intended behavior for:
 
@@ -34,7 +34,7 @@ Behavior specs under this directory own exact intended behavior for:
 - skill and agent source formats;
 - Portable AFDS Toolkit lifecycle routing, semantic child routing,
   mutation-authority routing effects, guard behavior, and evidence behavior;
-- target rendering for Claude Code and Codex;
+- target rendering for Claude Code, Codex and OpenCode;
 - install, sync, uninstall, and diff behavior;
 - platform, security, error handling, and testing requirements.
 
@@ -127,6 +127,12 @@ Notes:
 
 The agent filenames below are likewise the post-migration target. Installed
 managed outputs do not prove source convergence and remain derived.
+
+### OpenCode Target
+
+OpenCode V2 has an [independent opt-in](configuration.md#opencode-selection)
+and [native output](target-mapping.md). A skill found through a compatibility
+directory does not establish that DevCanon installed its OpenCode target.
 
 ### Claude Target
 
