@@ -515,8 +515,10 @@ Behavior:
 - Per-record I/O failures are accumulated in the result's `errors[]`
   array; the loop continues. The manifest is still updated with the
   records that were successfully removed.
-- An empty manifest (or empty target-filtered set) is a no-op that
-  prints `Nothing to remove.` and exits 0.
+- An empty manifest (or empty target-filtered set) prints `Nothing to remove.`
+  and exits 0 unless a selected OpenCode binding remains. For that empty
+  binding, a dry run prints only the plan header; a non-dry run performs
+  the verified backup and manifest save to release both homes.
 - After a full uninstall the manifest file remains in place with
   `records: []`. It is not deleted.
 

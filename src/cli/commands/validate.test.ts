@@ -2,6 +2,7 @@ import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  CANONICAL_CAPABILITY_PROFILES,
   cleanupTempDir,
   copyDevcanonRuntimeFixture,
   createAgentFixture,
@@ -12,6 +13,8 @@ import {
   makeAgentYaml,
   makeConfigYaml,
 } from "../../__test-helpers__/fixtures.js";
+import { loadConfig } from "../../config/load.js";
+import { renderAll } from "../../render/pipeline.js";
 import type { AcceptedProvider } from "../../runtime-build/provider.js";
 import { UserError } from "../../utils/errors.js";
 import { type Logger, getLogger, setLogger } from "../../utils/output.js";
@@ -79,6 +82,43 @@ describe("validateAction", () => {
       ]);
     });
     expect(await readdir(tempDir)).toEqual(before);
+  });
+
+  it("checks generic implementation placeholders against the selected hosts", async () => {
+    await writeFile(
+      configPath,
+      makeConfigYaml({
+        targets: { opencode: { enabled: true } },
+        modelProfiles: {
+          ...CANONICAL_CAPABILITY_PROFILES,
+          implementation: {
+            codex: "test-codex",
+            opencode: "fixture/implementer#fast",
+          },
+        },
+      }),
+    );
+    await createSkillFixture(
+      skillsDir,
+      "example",
+      "---\nname: example\ndescription: Test execution.\n---\nUse {{model:implementation}}.\n",
+    );
+    await validateAction({}, makeCommand());
+    const config = await loadConfig(configPath);
+    config.targets.claude.enabled = true;
+    const { outputs } = await renderAll(
+      config,
+      provider,
+      false,
+      false,
+      "opencode",
+    );
+    expect(outputs.find((item) => item.name === "example")?.content).toContain(
+      "fixture/implementer#fast",
+    );
+    await expect(renderAll(config, provider, false)).rejects.toThrow(
+      "{{model:implementation}}",
+    );
   });
 
   it("fails validation when the fixed runtime is missing", async () => {

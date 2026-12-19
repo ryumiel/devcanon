@@ -30,6 +30,7 @@ import {
   collectActiveModelPlaceholderErrors,
   collectMissingRequiredSkillErrors,
   loadAndValidateSkills,
+  selectedSkillTargets,
 } from "../validate/skills.js";
 import { renderClaudeAgent } from "./claude.js";
 import { renderCodexAgent } from "./codex.js";
@@ -153,7 +154,9 @@ export async function renderAllWithValidatedRuntime(
       "Validated devcanon-runtime evidence does not match config.",
     );
   }
-  const skills = await loadAndValidateSkills(config.library.skillsDir);
+  const skills = await loadAndValidateSkills(config.library.skillsDir, {
+    targets: selectedSkillTargets(config, targetFilter),
+  });
   const agents = await loadAndValidateAgents(config.library.agentsDir, skills, {
     strict,
     codexEnabled: config.targets.codex.enabled && targetFilter !== "opencode",
@@ -560,11 +563,7 @@ function validateLoadedInputs(
     }
   }
 
-  const selectedTargets = TARGETS.filter(
-    (target) =>
-      config.targets[target].enabled &&
-      (targetFilter === undefined || targetFilter === target),
-  );
+  const selectedTargets = selectedSkillTargets(config, targetFilter);
   if (selectedTargets.length > 0) {
     const requiredSkillErrors = collectMissingRequiredSkillErrors(skills);
     if (requiredSkillErrors.length > 0) {
@@ -608,11 +607,7 @@ function validateLoadedSkill(
   targetFilter: Target | undefined,
 ): void {
   validateLoadedSkillReference(skill, names);
-  const selectedTargets = TARGETS.filter(
-    (target) =>
-      config.targets[target].enabled &&
-      (targetFilter === undefined || targetFilter === target),
-  );
+  const selectedTargets = selectedSkillTargets(config, targetFilter);
   const placeholderErrors = collectActiveModelPlaceholderErrors(
     skill.name,
     skill.source,

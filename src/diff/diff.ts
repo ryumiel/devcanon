@@ -22,7 +22,7 @@ import type { DiffResult, RenderedOutput } from "../models/types.js";
 import { renderAllWithValidatedRuntime } from "../render/pipeline.js";
 import type { AcceptedProvider } from "../runtime-build/provider.js";
 import { UserError } from "../utils/errors.js";
-import { pathExists, readTextFile } from "../utils/fs.js";
+import { pathExists, pathOrSymlinkExists, readTextFile } from "../utils/fs.js";
 import {
   bundledDevcanonRuntimeDir,
   devcanonRuntimeDir,
@@ -89,12 +89,29 @@ export async function diffAll(
   const results: DiffResult[] = [];
 
   for (const output of outputs) {
+    const record = manifest.records.find((candidate) =>
+      managedPathTupleMatches(candidate, output),
+    );
+    if (!record) {
+      // A dangling unmanaged link occupies the destination, just as in sync.
+      results.push({
+        status: (await pathOrSymlinkExists(output.installedPath))
+          ? "unmanaged-conflict"
+          : "added",
+        target: output.target,
+        type: output.type,
+        name: output.name,
+        installedPath: output.installedPath,
+        diff: null,
+      });
+      continue;
+    }
     if (output.type === "agent") {
       results.push(
         await diffAgentFile(
           output.content,
           output,
-          manifest.records,
+          record,
           config.targets[output.target].installMode,
         ),
       );
@@ -111,10 +128,7 @@ export async function diffAll(
           diff: null,
         });
       } else {
-        const record = manifest.records.find((candidate) =>
-          managedPathTupleMatches(candidate, output),
-        );
-        if (record && record.contentHash === output.contentHash) {
+        if (record.contentHash === output.contentHash) {
           if (
             output.name === "devcanon-runtime" &&
             !(await hasMatchingRuntimeIdentity(
@@ -142,7 +156,7 @@ export async function diffAll(
             installedPath: output.installedPath,
             diff: null,
           });
-        } else if (record) {
+        } else {
           results.push({
             status: "changed",
             target: output.target,
@@ -150,15 +164,6 @@ export async function diffAll(
             name: output.name,
             installedPath: output.installedPath,
             diff: "Skill directory content has changed.",
-          });
-        } else {
-          results.push({
-            status: "unmanaged-conflict",
-            target: output.target,
-            type: output.type,
-            name: output.name,
-            installedPath: output.installedPath,
-            diff: null,
           });
         }
       }
@@ -217,27 +222,13 @@ function recordName(record: { name?: string }): string {
 async function diffAgentFile(
   generatedContent: string,
   output: RenderedOutput,
-  records: ManagedRecord[],
+  record: ManagedRecord,
   requestedMode: "symlink" | "copy",
 ): Promise<DiffResult> {
   const exists = await pathExists(output.installedPath);
   if (!exists) {
     return {
       status: "added",
-      target: output.target,
-      type: output.type,
-      name: output.name,
-      installedPath: output.installedPath,
-      diff: null,
-    };
-  }
-
-  const record = records.find((candidate) =>
-    managedPathTupleMatches(candidate, output),
-  );
-  if (!record) {
-    return {
-      status: "unmanaged-conflict",
       target: output.target,
       type: output.type,
       name: output.name,

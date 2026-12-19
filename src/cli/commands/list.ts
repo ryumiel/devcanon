@@ -1,6 +1,9 @@
 import { getLogger } from "../../utils/output.js";
 import { loadAndValidateAgents } from "../../validate/agents.js";
-import { loadAndValidateSkills } from "../../validate/skills.js";
+import {
+  loadAndValidateSkills,
+  selectedSkillTargets,
+} from "../../validate/skills.js";
 import { loadTargetConfig } from "./target.js";
 
 interface ListOptions {
@@ -14,9 +17,13 @@ export async function listAction(
 ): Promise<void> {
   const logger = getLogger();
   const globalOpts = command.parent?.opts() ?? {};
-  const { config, strict } = await loadTargetConfig(globalOpts, options.target);
+  const { config, strict, target } = await loadTargetConfig(
+    globalOpts,
+    options.target,
+  );
 
   const skills = await loadAndValidateSkills(config.library.skillsDir, {
+    targets: selectedSkillTargets(config, target),
     diagnostics: {
       enabled: false,
       modelProfiles: config.modelProfiles,

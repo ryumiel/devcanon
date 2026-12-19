@@ -8,6 +8,7 @@ import {
   type Target,
   type ToolNames,
 } from "../config/schema.js";
+import { UserError } from "../utils/errors.js";
 import { parseMarkdownStructure } from "../utils/markdown-structure.js";
 import { resolveProfileModel } from "./capability-profiles.js";
 
@@ -24,6 +25,7 @@ const ACTIVE_PLACEHOLDER =
   /(?:(\\)?\{\{([\w-]+):([\w-]+)\}\}|(?<!\\)\{\{(model|model-codex|model-opencode):([^{}\r\n]*)\}\})/g;
 
 export interface PlaceholderGlossary {
+  sourcePath?: string;
   model: ModelProfiles;
   tool?: ToolNames;
   file?: FileArtifacts;
@@ -131,7 +133,7 @@ function substituteActiveSource(
             : namespace === "model-opencode"
               ? "opencode"
               : target,
-          glossary.model,
+          glossary,
           context,
           namespace,
         );
@@ -144,29 +146,28 @@ function substituteActiveSource(
       }
       const configKey = NAMESPACE_CONFIG_KEY[namespace];
       const dict = glossary[namespace];
+      // Never resolve prototype-chain keys such as "constructor".
+      const entry =
+        dict && Object.hasOwn(dict, value) ? dict[value] : undefined;
+      const binding = entry?.[target];
+      if (binding) return binding;
+      const missing = `Missing ${configKey}.${value}.${target} binding`;
+      if (target === "opencode") {
+        throw new UserError(missing, glossary.sourcePath);
+      }
       if (!dict) {
         throw renderError(
           `${configKey} not configured — define ${configKey} in ${CONFIG_FILE_NAME}`,
           context,
         );
       }
-      // Object.hasOwn guards against prototype-chain keys such as
-      // "constructor" resolving to Object.prototype and bypassing the
-      // unknown-key check.
-      if (!Object.hasOwn(dict, value)) {
+      if (!entry) {
         throw renderError(
           `unknown ${namespace} key "${value}" — define it under ${configKey} in config`,
           context,
         );
       }
-      const binding = dict[value][target];
-      if (!binding) {
-        throw renderError(
-          `Missing ${configKey}.${value}.${target} binding`,
-          context,
-        );
-      }
-      return binding;
+      throw renderError(missing, context);
     },
   );
 }
@@ -174,16 +175,21 @@ function substituteActiveSource(
 function resolveModelPlaceholder(
   value: string,
   target: Target,
-  profiles: ModelProfiles,
+  glossary: PlaceholderGlossary,
   context: PlaceholderRenderContext | undefined,
   namespace = "model",
 ): string {
   const profile = ModelProfileSchema.safeParse(value);
-  if (!profile.success || !Object.hasOwn(profiles, profile.data)) {
+  if (!profile.success || !Object.hasOwn(glossary.model, profile.data)) {
     throw unsupportedModelPlaceholderError(value, context, namespace);
   }
 
-  return resolveProfileModel(profile.data, target, profiles);
+  return resolveProfileModel(
+    profile.data,
+    target,
+    glossary.model,
+    glossary.sourcePath,
+  );
 }
 
 function unsupportedModelPlaceholderError(

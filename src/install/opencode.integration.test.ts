@@ -11,11 +11,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canCreateSymlinks,
+  createSkillFixture,
   makeResolvedConfig,
 } from "../__test-helpers__/fixtures.js";
 import { useSyncFixture } from "../__test-helpers__/sync-fixture.js";
 import type { ResolvedConfig, Target } from "../config/schema.js";
-import type { RenderedAgent } from "../models/types.js";
+import type { RenderedAgent, RenderedOutput } from "../models/types.js";
 import * as pipeline from "../render/pipeline.js";
 import { sha256 } from "../utils/hash.js";
 import { normalizeManifestBoundary } from "./manifest-identity.js";
@@ -59,11 +60,12 @@ describe("OpenCode manifest lifecycle", () => {
       opencode: { enabled: true },
     });
     // Supply the renderer's projected files independently of agent validation.
-    const outputs: RenderedAgent[] = [];
+    const outputs: RenderedOutput[] = [];
     vi.spyOn(pipeline, "renderAllWithValidatedRuntime").mockImplementation(
       async (_config, _runtime, write) => {
         if (write) {
           for (const output of outputs) {
+            if (output.type === "skill") continue;
             await mkdir(path.dirname(output.generatedPath), {
               recursive: true,
             });
@@ -335,9 +337,27 @@ describe("OpenCode manifest lifecycle", () => {
   it.runIf(symlinks)(
     "preserves unmanaged files and dangling links during first install",
     async () => {
-      const { config, agent, load } = setup();
+      const { config, agent, outputs, load } = setup();
       const file = agent("opencode");
       const link = agent("opencode", "linked");
+      const sourcePath = await createSkillFixture(
+        config.library.skillsDir,
+        "linked",
+      );
+      const skillPath = path.join(config.targets.opencode.skillsHome, "linked");
+      const content = await readFile(path.join(sourcePath, "SKILL.md"), "utf8");
+      outputs.push({
+        type: "skill",
+        target: "opencode",
+        name: "linked",
+        sourcePath,
+        generatedPath: sourcePath,
+        installedPath: skillPath,
+        content,
+        contentHash: sha256(content),
+      });
+      await mkdir(config.targets.opencode.skillsHome, { recursive: true });
+      await symlink(path.join(suite.tempDir, "missing-dir"), skillPath, "dir");
       await mkdir(config.targets.opencode.agentsHome, { recursive: true });
       await writeFile(file.installedPath, "mine");
       await symlink(
@@ -345,12 +365,19 @@ describe("OpenCode manifest lifecycle", () => {
         link.installedPath,
         "file",
       );
+      expect(await suite.diffAll(config)).toMatchObject(
+        outputs.map(({ installedPath }) => ({
+          installedPath,
+          status: "unmanaged-conflict",
+        })),
+      );
       expect(await suite.sync(config, selected)).toMatchObject({
-        conflicts: 2,
+        conflicts: 3,
         errors: [],
       });
       expect(await readFile(file.installedPath, "utf8")).toBe("mine");
       expect((await lstat(link.installedPath)).isSymbolicLink()).toBe(true);
+      expect((await lstat(skillPath)).isSymbolicLink()).toBe(true);
       expect((await load()).records).toEqual([]);
     },
   );

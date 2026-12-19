@@ -33,6 +33,8 @@ export function renderSkillForTarget(
   const extraFiles = new Map<string, string>();
 
   const glossary = buildGlossary(config);
+  // Explicit model-opencode tokens can occur in any target's output.
+  glossary.sourcePath = path.join(skill.dirPath, "SKILL.md");
   let content: string;
   if (target === "claude") {
     content = renderClaudeSkill(input, glossary);

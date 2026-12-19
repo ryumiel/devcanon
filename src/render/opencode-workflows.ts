@@ -222,6 +222,10 @@ function executionBody(body: string): string {
       "Validate the complete route tuple independently. No child has external mutation authority.\n\n### Fresh OpenCode dispatch",
     )
     .replace("actual Codex fields", "OpenCode fields")
+    .replace(
+      "send it only in the incremental task-local `followup_task` message",
+      "send it only in the incremental task-local prompt via `subagent` with the same agent and sessionID",
+    )
     .replace("`model=<model> effort=<effort>`", "model and variant")
     .replace("role, model and effort", "role, model and variant")
     .replace("role, model or effort", "role, model or variant")
@@ -240,11 +244,16 @@ function specialistBody(body: string): string {
   return body
     .replace("generic fresh-Codex dispatch ritual", "generic dispatch order")
     .replace(
-      /`capability`, target-native `effort`,[^#]+?profiles\. Focused specialist dispatch uses [^\n]+\r?\n\r?\nFor the selected focused specialist dispatch role,[^#]+?(?=Classify each independent problem domain)/,
-      `\`capability\`, source and external authority, network, ordered OpenCode
-permissions and the exact model and variant from the selected role. Validate
-these independently against the catalog and route before capture. Reviewer,
-assessor and investigator require balanced \`{{model-opencode:balanced}}\`.
+      / For that exact selected role and\s+target, declare its\s+`capability`, target-native `effort`,[^#]+?profiles\. Focused specialist dispatch uses [^\n]+\r?\n\r?\nFor the selected focused specialist dispatch role,[^#]+?(?=Classify each independent problem domain)/,
+      `
+
+For \`target_id\` = \`opencode\`, the additional required fields are exactly
+\`capability\`, \`source_authority\`, \`external_authority\`, \`default_network\`,
+\`permissions\` and \`model\`. Validate the first four against the role catalog.
+Require the rendered role's ordered permissions and complete provider/model
+including any configured #variant. Reject missing or extra fields before
+capture. Never add effort, peer tools or sandbox, or a separate variant.
+Reviewer, assessor and investigator require balanced \`{{model-opencode:balanced}}\`.
 Architect and deep-reviewer require frontier \`{{model-opencode:frontier}}\`.
 Executor requires efficient \`{{model-opencode:efficient}}\` and implementer
 requires implementation \`{{model-opencode:implementation}}\`.

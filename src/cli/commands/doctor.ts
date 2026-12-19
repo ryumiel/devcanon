@@ -9,7 +9,10 @@ import { loadManifest } from "../../install/manifest.js";
 import { isWritable, pathExists } from "../../utils/fs.js";
 import { getLogger } from "../../utils/output.js";
 import { loadAndValidateAgents } from "../../validate/agents.js";
-import { loadAndValidateSkills } from "../../validate/skills.js";
+import {
+  loadAndValidateSkills,
+  selectedSkillTargets,
+} from "../../validate/skills.js";
 import { diagnoseInstalledRuntime } from "./runtime-diagnostics.js";
 import { diagnoseManagedWorktrees } from "./worktree-diagnostics.js";
 
@@ -176,6 +179,7 @@ export async function doctorAction(
     // 10. Skills valid
     try {
       const skills = await loadAndValidateSkills(config.library.skillsDir, {
+        targets: selectedSkillTargets(config),
         diagnostics: {
           enabled: false,
           modelProfiles: config.modelProfiles,

@@ -6,8 +6,10 @@ import {
   type FileArtifacts,
   ModelProfileSchema,
   type ModelProfiles,
+  type ResolvedConfig,
   type SkillSource,
   SkillSourceSchema,
+  TARGETS,
   type Target,
   type ToolNames,
 } from "../config/schema.js";
@@ -80,6 +82,15 @@ export function collectMissingRequiredSkillErrors(
 
 interface LoadAndValidateSkillsOptions {
   diagnostics?: SkillValidationDiagnosticsOptions;
+  targets?: readonly Target[];
+}
+
+export function selectedSkillTargets(config: ResolvedConfig, filter?: Target) {
+  return TARGETS.filter(
+    (target) =>
+      config.targets[target].enabled &&
+      (filter === undefined || target === filter),
+  );
 }
 
 interface DriftDiagnostic {
@@ -181,7 +192,7 @@ export async function loadAndValidateSkills(
       name,
       result.data,
       parsed.body,
-      ["claude", "codex"],
+      options.targets ?? ["claude", "codex"],
       skillMdPath,
     );
     if (placeholderErrors.length > 0) {

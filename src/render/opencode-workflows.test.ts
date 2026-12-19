@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { loadConfig } from "../config/load.js";
 import { specializeOpenCodeWorkflow } from "./opencode-workflows.js";
+import { buildGlossary, resolvePlaceholders } from "./placeholders.js";
 
 function source(name: string) {
   return readFileSync(`skills/${name}/SKILL.md`, "utf8")
@@ -65,6 +69,75 @@ describe("OpenCode workflow instructions", () => {
     );
     expect(body).toContain("response-only leaf with zero");
     expect(body).toContain("Never substitute general, explore");
+  });
+
+  it("matches the shared declaration for a focused OpenCode deep-reviewer", async () => {
+    const config = await loadConfig(path.resolve("devcanon.config.yaml"), true);
+    for (const [profile, entry] of Object.entries(config.modelProfiles)) {
+      entry.opencode = `fixture/${profile}#test`;
+    }
+    const policy = readFileSync(
+      "docs/guidelines/agent-routing-and-mutation-policy.md",
+      "utf8",
+    ).split("### Focused Specialist Dispatch Declaration Obligation")[1];
+    const procedure = resolvePlaceholders(
+      render("play-agent-dispatch"),
+      "opencode",
+      buildGlossary(config),
+      { skillName: "play-agent-dispatch", target: "opencode" },
+    );
+    const role = parse(readFileSync("agents/deep-reviewer.yaml", "utf8"));
+    const declaration = {
+      route_id: "focused-specialist-dispatch",
+      target_id: "opencode",
+      selected_role_id: "deep-reviewer",
+      scope: "Review cancellation ordering in the worker shutdown diff",
+      termination: "Return findings response-only with zero handoffs",
+      context_ref: "worker-shutdown@7ac291e",
+      approval_ref: "review-request-17",
+      capability: "frontier",
+      source_authority: "source-immutable",
+      external_authority: "none",
+      default_network: "none",
+      permissions: role.opencode.permissions,
+      model: "fixture/frontier#test",
+    };
+    expect(role.name).toBe(declaration.selected_role_id);
+    expect(role.capability).toBe(declaration.capability);
+    expect(declaration.permissions[0]).toEqual({
+      action: "*",
+      resource: "*",
+      effect: "deny",
+    });
+    expect(procedure).toContain(
+      `Architect and deep-reviewer require ${role.opencode.modelProfile} \`${declaration.model}\``,
+    );
+    for (const contract of [policy, procedure]) {
+      const controller = contract.match(/`route_id`[^.]+?`approval_ref`/)?.[0];
+      const derived = contract.match(
+        /For `target_id` = `opencode`, the additional required fields are exactly\s+([^.]+)\./,
+      )?.[1];
+      const fields = [...`${controller} ${derived}`.matchAll(/`([^`]+)`/g)]
+        .map((match) => match[1])
+        .filter((field) => field !== declaration.route_id);
+      expect(controller).toContain(`\`${declaration.route_id}\``);
+      expect(fields.sort()).toEqual(Object.keys(declaration).sort());
+    }
+    expect(policy).toMatch(
+      /Reject\s+extra fields, including `effort`, `claude_tools`, `codex_sandbox`/,
+    );
+    expect(procedure).toContain("Reject missing or extra fields");
+  });
+
+  it("sends revalidated verified-auto context only to the same implementation session", () => {
+    const body = render("play-subagent-execution").replace(/\s+/g, " ");
+    expect(body).not.toContain("followup_task");
+    expect(body).toContain(
+      "route-authorized stable default implementation continuation, freshly revalidate the attestation and send it only in the incremental task-local prompt via `subagent` with the same agent and sessionID; do not substitute or resend the full implementer prompt or full task context.",
+    );
+    expect(body).toContain(
+      "retain `unverified` and use the manual default implementation behavior",
+    );
   });
 
   it("preserves unrelated explicit execution and unrelated skills", () => {

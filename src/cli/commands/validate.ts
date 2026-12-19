@@ -13,7 +13,10 @@ import {
   formatValidationDiagnosticReport,
   formatValidationDiagnosticWarnings,
 } from "../../validate/diagnostics.js";
-import { loadAndValidateSkills } from "../../validate/skills.js";
+import {
+  loadAndValidateSkills,
+  selectedSkillTargets,
+} from "../../validate/skills.js";
 
 interface ValidateOptions {
   strict?: boolean;
@@ -58,6 +61,7 @@ export async function validateAction(
   };
 
   const skills = await loadAndValidateSkills(config.library.skillsDir, {
+    targets: selectedSkillTargets(config),
     diagnostics: {
       enabled: true,
       strict,

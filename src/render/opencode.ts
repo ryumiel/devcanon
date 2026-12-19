@@ -26,7 +26,12 @@ export function renderOpenCodeAgent(
   const model =
     modelProfile === undefined
       ? undefined
-      : resolveProfileModel(modelProfile, "opencode", config.modelProfiles);
+      : resolveProfileModel(
+          modelProfile,
+          "opencode",
+          config.modelProfiles,
+          agent.filePath,
+        );
   const header = stringify(
     {
       description: agent.source.description,

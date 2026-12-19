@@ -172,8 +172,10 @@ Current implemented behavior:
 - versions 1 and 2 fail with a migration diagnostic; legacy model catalog keys
   fail with a `modelProfiles` replacement
   diagnostic before ordinary schema validation
-- active skill model placeholders accept only `efficient`, `balanced`, and
-  `frontier`; former or malformed model tokens fail with the source
+- active skill model placeholders accept `efficient`, `balanced`, and
+  `frontier`. `implementation` is also valid for Codex and explicitly bound
+  OpenCode models. Check generic tokens against selected targets and
+  host-qualified tokens against their named host. Invalid tokens fail with the source
   `SKILL.md` path and canonical migration guidance
 - agent target `model` fields reject model placeholders and direct authors to
   target `modelProfile` selectors
@@ -247,11 +249,9 @@ select all enabled targets. See [uninstall](#uninstall) for record selection.
 
 Verify help, text and JSON where supported, disabled selection against an
 invalid manifest, OpenCode alone and mixed targets, dry runs, drift exits and
-targeted removal. Source inspection of [render](../../src/cli/commands/render.ts),
-[sync](../../src/cli/commands/sync.ts) and [doctor](../../src/cli/commands/doctor.ts)
-confirms two-target handling. OpenCode acceptance remains unverified in the
-[CLI](../../src/cli/index.test.ts) and [doctor](../../src/cli/commands/doctor.test.ts)
-suites.
+targeted removal. The [selection tests](../../src/cli/commands/target.test.ts)
+and [doctor tests](../../src/cli/commands/doctor.test.ts) cover local command
+behavior. Verify actual discovery with the [live client check](../../scripts/check-opencode.mjs).
 
 ## `render`
 
@@ -393,7 +393,9 @@ Behavior:
   [manifest selection](install-and-sync.md#uninstall).
 - `--dry-run` previews the plan without filesystem or manifest writes.
 - An accepted or recovered-clean empty manifest (or empty filtered set) prints
-  `Nothing to remove.` and exits 0.
+  `Nothing to remove.` and exits 0 unless the selection includes a bound
+  OpenCode target. In that case a dry run prints the preview header with no
+  removal rows. A real run backs up the manifest and releases the empty binding.
 - Per-record failures are accumulated; the run continues to subsequent
   records and exits non-zero at the end if any failed. Successfully
   removed records are still cleared from the manifest.
