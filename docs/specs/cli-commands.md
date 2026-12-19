@@ -229,19 +229,39 @@ enforcement, and baseline mechanics are deferred and are not current
 
 ---
 
+## OpenCode V2 target selection
+
+OpenCode uses the existing commands. `init` leaves it disabled. In a v3
+[configuration](configuration.md#opencode-selection) with only `targets.opencode` enabled,
+omitted Claude and Codex targets stay inactive. `validate` checks OpenCode
+inputs and references locally; `list` still inventories library sources.
+
+`render`, `sync`, `diff`, and `uninstall` accept `--target` with exactly one
+of `claude`, `codex`, or `opencode`. Reject empty and unknown values. An
+explicit `--target opencode` while absent or disabled fails with an enablement
+diagnostic before any write, including recovery, backup, repair or cleanup.
+`--force` cannot enable a target. Without a filter, render, sync and diff
+select all enabled targets. See [uninstall](#uninstall) for record selection.
+
+Verify help, text and JSON where supported, disabled selection against an
+invalid manifest, OpenCode alone and mixed targets, dry runs, drift exits and
+targeted removal. Source inspection of [render](../../src/cli/commands/render.ts),
+[sync](../../src/cli/commands/sync.ts) and [doctor](../../src/cli/commands/doctor.ts)
+confirms two-target handling. OpenCode acceptance remains unverified in the
+[CLI](../../src/cli/index.test.ts) and [doctor](../../src/cli/commands/doctor.test.ts)
+suites.
+
 ## `render`
 
 Generate outputs into `generated/` without installing.
 
 ```bash
 devcanon render
-devcanon render --target <claude|codex>
+devcanon render --target <claude|codex|opencode>
 ```
 
 `--target` limits generated outputs and stale-output cleanup to the selected
-enabled target. Without it, `render` processes every enabled target. Only
-`claude` and `codex` are accepted; any other supplied value, including an empty
-string, is an error.
+enabled target. OpenCode previews go under `generated/opencode/`.
 
 `render` accepts and validates the explicit provider artifact before it writes a composed
 passive-runtime tree. Under
@@ -274,6 +294,7 @@ Supported options:
 
 - `--target claude`
 - `--target codex`
+- `--target opencode`
 - `--mode copy`
 - `--mode symlink`
 - `--dry-run`
@@ -282,7 +303,7 @@ Supported options:
 
 `--mode` supplies the requested install mode. `--mode symlink` cannot override
 the Codex agent-role constraint: those roles materialize as copies. Codex
-skills and Claude outputs retain the requested mode. See
+skills and all Claude and OpenCode outputs retain the requested mode. See
 [Install and sync](install-and-sync.md) for effective-mode and migration
 behavior.
 
@@ -357,6 +378,7 @@ Supported options:
 
 - `--target claude`
 - `--target codex`
+- `--target opencode`
 - `--dry-run`
 
 Behavior:
@@ -365,7 +387,8 @@ Behavior:
 - Source files under `skills/` and `agents/` are never touched.
 - Uninstall is source-independent and does not validate the authored runtime
   root, provider artifact, or rendered passive runtime from the source library.
-- `--target` filters by Claude or Codex; default is all targets.
+- `--target` limits removal to the selected target. The default follows
+  [manifest selection](install-and-sync.md#uninstall).
 - `--dry-run` previews the plan without filesystem or manifest writes.
 - An accepted or recovered-clean empty manifest (or empty filtered set) prints
   `Nothing to remove.` and exits 0.
@@ -416,7 +439,7 @@ Reports:
 For a CI drift check, run `devcanon diff --check`. A successful comparison
 exits with status 4 when any selected output is added, removed, changed, or in
 unmanaged conflict. It exits with status 0 when all selected outputs are up to
-date or the selection is empty. Use `--target claude` or `--target codex` to
+date or the selection is empty. Use `--target` to
 limit the comparison. With or without `--check`, text and `--json` reports
 have the same format, and errors retain exit codes 1–3. Without `--check`, a
 successful comparison exits with status 0 even when it finds drift.
@@ -429,8 +452,8 @@ patches. The text report includes the total and a count for each status:
 `added`, `removed`, `changed`, `up-to-date`, and `unmanaged-conflict`.
 Zero counts are included. With `--json`, the summary is one object with
 `total` and a `counts` object keyed by those status strings. The total is the
-sum of the counts. Use `--target claude` or `--target codex` to count only
-that target. Combine `--check --summary` to get counts and the drift exit
+sum of the counts. Use `--target opencode` to count only OpenCode outputs.
+Combine `--check --summary` to get counts and the drift exit
 status in one comparison. Without `--summary`, JSON output is the detailed
 item array.
 
@@ -466,14 +489,18 @@ Checks:
   warning through the existing manifest-accessibility catch rather than as a
   healthy result. `doctor` never recovers or mutates the manifest, and its
   overall exit behavior is unchanged unless another check independently errors.
-- installed runtime resolution for each enabled target (`claude-runtime` and
-  `codex-runtime`). Check manifest ownership, payload identity and the bundled
-  shell adapter before invoking the installed logical entrypoint. Require
+- installed runtime resolution for each enabled target (`claude-runtime`,
+  `codex-runtime`, `opencode-runtime`). Check manifest ownership, payload
+  identity and the bundled shell adapter before invoking the installed logical
+  entrypoint. Require
   sibling resolution back to that path without a runtime override and verify
   the read-only `devcanon-runtime` contract at major version 1. No workflow
   action runs. An unrecorded runtime or unverifiable manifest ownership warns
   without execution. A missing, changed or unusable managed runtime fails
   the check and sets exit code 1. Disabled targets are skipped.
+- for enabled OpenCode, identify both resolved global homes and explain
+  [skill precedence](platform.md#opencode-v2-global-discovery). A healthy
+  installation proves neither live skill selection nor agent availability.
 - managed `.worktrees/` drift diagnostics, including orphaned entries,
   cross-repo Git metadata pointers, and unsafe symlink or path-containment
   shapes; this check is read-only and reports manual cleanup guidance

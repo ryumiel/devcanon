@@ -37,7 +37,7 @@ target before generated-output writes or cleanup. `validatedSkills` remains the
 broader agent-reference universe and does not satisfy a selected skill's
 requirements. Chains, cycles, and self references are valid when every direct
 name is present. The renderer neither resolves, selects, installs, nor fetches
-required skills, and `requires` is not emitted in either target's native
+required skills, and `requires` is not emitted in any target's native
 frontmatter or Codex sidecar.
 
 ### Optional per-target override blocks
@@ -53,6 +53,23 @@ Strict.
 Placeholder substitution inside override blocks is applied to
 top-level string values only. Nested values (for example
 `codex.metadata.*`) pass through unchanged.
+
+### OpenCode V2 skills
+
+Emit shared `name` and `description` as YAML frontmatter and the rendered
+Markdown body. Omit `allowed-tools`, target overrides, `requires` and Codex
+sidecars. The directory supplies the case-sensitive skill ID. Keep support
+files beside the declaration and preserve relative sibling links such as
+`../issue-priming-workflow/SKILL.md#inputs` and `../<id>/references/...`.
+Resolve paths from the referring file. Load required siblings by exact ID and
+read required support files explicitly. Stop the affected route if a required
+skill or file is missing, inaccessible or resolves to an incompatible copy.
+
+The [V2 skill reference](https://opencode.ai/docs/skills) confirms path-based
+IDs, discovery precedence and explicit loading. Verify rendered bundles
+against [the shipped sibling links](../../skills/linear-issue-priming/SKILL.md);
+OpenCode coverage in the [render pipeline](../../src/render/pipeline.ts)
+must include a missing sibling before writes and an intact support link.
 
 ### Codex sidecar
 
@@ -81,11 +98,8 @@ Supported sidecar fields:
 
 ## Description style
 
-The `description` field is what both Claude and Codex pre-load into
-context to decide whether a skill applies to the current task. The
-shared `description` is rendered identically into both targets, so
-it must satisfy both upstream conventions — which agree on the same
-shape:
+Each target receives the same `description` for skill discovery. Follow the
+shared authoring conventions:
 
 - Anthropic's official skill-authoring guide and `anthropics/skills`
   repo prescribe **what + when**.
@@ -158,7 +172,7 @@ for the rewrite triggers.
 
 ## Placeholders
 
-Four placeholder forms resolve at render time against
+These placeholder forms resolve at render time against
 glossaries in `devcanon.config.yaml`:
 
 - `{{model:<profile>}}` against `modelProfiles` (for example,
@@ -166,19 +180,21 @@ glossaries in `devcanon.config.yaml`:
 - `{{model-codex:<profile>}}` against the Codex member of
   `modelProfiles` for prose that feeds an explicit Codex execution
   primitive, regardless of the rendered artifact target.
+- `{{model-opencode:<profile>}}` likewise selects the complete OpenCode
+  binding for explicit OpenCode execution, including any `#variant`.
 - `{{tool:<key>}}` against `toolNames` (e.g.
   `{{tool:task-tracker}}`).
 - `{{file:<key>}}` against `fileArtifacts` (e.g.
   `{{file:project-instructions}}`).
 
-The glossaries share the same shape: each entry is a
-`{claude, codex}` pair. During the Claude render pass, the entry's
-`claude` value is substituted; during the Codex pass, the `codex`
-value. `model-codex` is the bounded exception: it selects the `codex` member in
-both passes because its consumer is explicitly a Codex execution primitive.
+Generic placeholders select the artifact target's glossary member. Explicit
+model placeholders select the named host even in another target's artifact.
+Require the selected member for each active reference; fail with the source
+path, host and missing key before writes. Never substitute a different host
+or infer execution support from successful substitution.
 
 Escape with a leading backslash: `\{{model:frontier}}`,
-`\{{model-codex:frontier}}`,
+`\{{model-codex:frontier}}`, `\{{model-opencode:frontier}}`,
 `\{{tool:task-tracker}}`, `\{{file:project-instructions}}`.
 Placeholders inside Markdown block code, including fenced and indented block
 code, are not substituted. Ordinary prose and other non-block-code Markdown
@@ -189,9 +205,8 @@ continues to own placeholder forms, resolution, escaping, and diagnostics.
 Other namespaces are rejected at render time. Model and glossary-key errors
 have distinct diagnostics:
 
-- An active model token whose value is malformed or is not exactly
-  `efficient`, `balanced`, or `frontier` raises an "unsupported model
-  capability" error with the canonical token list.
+- Malformed or unknown active model profiles fail with the supported profile
+  list. A known profile without a selected host binding fails separately.
 - Captured `tool` and `file` keys are checked against
   `^[a-z0-9][a-z0-9-]*$`. A key such as `{{tool:taskTracker}}` raises an
   "invalid placeholder key" error before glossary lookup. If the relevant
@@ -209,8 +224,8 @@ these invalid forms rather than silently leaving them unresolved.
 - Use `{{model:efficient}}`, `{{model:balanced}}`, and
   `{{model:frontier}}` for model profile references in shared
   skill bodies.
-- Use `{{model-codex:<profile>}}` only when the rendered value is passed to
-  an explicit Codex execution primitive in both artifact targets.
+- Reserve `model-codex` and `model-opencode` for explicit execution on the
+  named host. Stop unsupported routes before dispatch.
 - Use `{{tool:<key>}}` and `{{file:<key>}}` for tool and
   artifact names whose spelling differs across targets. Example:
   `{{tool:task-tracker}}` instead of literal `TodoWrite`;
@@ -225,7 +240,7 @@ artifact files, and target-specific path segments in
 shared prose. The model token list is auto-derived from `modelProfiles`,
 `toolNames`, and `fileArtifacts`; configured values become drift tokens
 automatically. The path check additionally flags `.claude/`,
-`.codex/`, and `.agents/`. Diagnostics are reported as warnings
+`.codex/`, `.agents/`, `.opencode/` and `.config/opencode/`. Diagnostics are reported as warnings
 in normal mode and as validation failures in `validate --strict`.
 
 `validate` also reports an advisory prompt-size diagnostic for
@@ -311,11 +326,12 @@ passive-runtime spec owns physical custody and overwrite policy.
   the directory name.
 - Skill names must be unique.
 - Every active `{{X:Y}}` placeholder must use `X` ∈ {`model`,
-  `model-codex`, `tool`, `file`}. Model and model-codex `Y` values must be
-  `efficient`, `balanced`, `frontier`, or `implementation`. The implementation
-  profile resolves only for Codex. Tool and file keys must exist in the
+  `model-codex`, `model-opencode`, `tool`, `file`}. Model profile names are
+  `efficient`, `balanced`, `frontier`, or `implementation`. The `implementation`
+  profile supports Codex and an explicitly configured OpenCode binding; it
+  adds no capability and has no Claude binding. Tool and file keys must exist in the
   corresponding glossary.
-- Model and model-codex placeholders use the exact model profile names. `toolNames` and
+- All model placeholders use exact profile names. `toolNames` and
   `fileArtifacts` keys match `^[a-z0-9][a-z0-9-]*$` (lowercase, digits,
   hyphens; e.g. `task-tracker`, `project-instructions`).
 - Former model tokens, malformed active model tokens, and unknown model
@@ -347,11 +363,13 @@ Per-target rendered outputs live under:
 
 - `generated/claude/skills/<name>/`
 - `generated/codex/skills/<name>/`
+- `generated/opencode/skills/<name>/`
 
 At install time they are linked or copied to:
 
 - Claude: `~/.claude/skills/<name>/`
 - Codex: `~/.agents/skills/<name>/`
+- OpenCode: `~/.config/opencode/skills/<name>/` by default
 
 Each target is treated as a separate install target.
 

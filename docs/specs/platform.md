@@ -15,6 +15,27 @@
 - symlink support may depend on Developer Mode or privileges
 - copy fallback must always be supported
 
+### OpenCode V2 global discovery
+
+Explicit DevCanon homes take precedence per directory. Otherwise use
+`$XDG_CONFIG_HOME/opencode/{skills,agents}` with an absolute XDG base,
+falling back to `~/.config/opencode/{skills,agents}` when unset, empty or
+relative. Apply this user-wide policy on every supported OS. Never write
+project `.opencode/`, `opencode.json(c)` or `cli.json`.
+
+The V2 [skill discovery rules](https://opencode.ai/docs/skills#precedence)
+confirm that for the same ID, native global skills override `.claude/skills`
+and `.agents/skills`; project `.opencode/skills` and then explicit `skills`
+entries can override the global copy. [Agent definitions](https://opencode.ai/docs/agents#merging)
+merge by ID. Custom destinations need independent discovery verification.
+
+Verify default and overridden homes in temporary profiles, including spaces,
+copy, symlink and Windows fallback. In a clean V2 location, check the loaded
+skill base directory, supporting file and agent ID, then introduce duplicate
+skill IDs to check precedence. Live V2 discovery remains unverified by the
+[package integration suite](../../src/cli/packaged-runtime.integration.test.ts);
+record the client version and actual paths in acceptance evidence.
+
 ### Workflow helper execution
 
 Deterministic workflow helpers that support native Windows use a public Node
@@ -75,9 +96,10 @@ every supported platform.
 2. With package-manager and global-CLI access removed, the package-local
    `devcanon` executable from that prefix initializes, validates, renders, and
    syncs a temporary library under a dedicated empty temporary home selected
-   through both `HOME` and `USERPROFILE`. The proof must remove any inherited
+   through both `HOME` and `USERPROFILE`. Isolate `XDG_CONFIG_HOME` inside
+   the fixture or clear it. The proof must remove any inherited
    `DEVCANON_CONFIG` and explicitly select the fixture configuration. Before a
-   non-dry sync, it must resolve all four target homes and the manifest path and
+   non-dry sync, it must resolve every target home and the manifest path and
    assert that each is contained by the fixture root. The executable must not
    resolve a source checkout or an ambient dependency tree.
 3. The proof copies the resulting composed passive runtime, without manual
