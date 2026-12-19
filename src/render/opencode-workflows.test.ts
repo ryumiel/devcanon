@@ -50,6 +50,10 @@ describe("OpenCode workflow instructions", () => {
     const body = render("play-agent-dispatch");
     expect(body).toContain("agent = SELECTED_ROLE_ID");
     expect(body).toContain("{{model-opencode:frontier}}");
+    expect(body).toContain("efficient `{{model-opencode:efficient}}`");
+    expect(body).toContain(
+      "implementation `{{model-opencode:implementation}}`",
+    );
     expect(body).toContain(
       'Use model `{{model-codex:balanced}}` with `reasoning_effort = "high"`',
     );
@@ -63,10 +67,103 @@ describe("OpenCode workflow instructions", () => {
   it("preserves unrelated explicit execution and unrelated skills", () => {
     const example = "Codex.spawn_agent({ model: '{{model-codex:balanced}}' })";
     expect(specializeOpenCodeWorkflow("custom", example)).toBe(example);
-    expect(specializeOpenCodeWorkflow("play-review", example)).toContain(
-      example,
-    );
+    for (const name of [
+      "play-review",
+      "play-agent-dispatch",
+      "play-planning",
+      "issue-worktree-setup",
+      "pr-merge",
+      "issue-priming-workflow",
+    ]) {
+      const unrelated = `${source(name).trimStart().split("\n")[0]}\n\n${example}`;
+      expect(specializeOpenCodeWorkflow(name, unrelated)).toBe(unrelated);
+      const withExample = `${source(name)}\n\`EXAMPLE_MODEL = "{{model-codex:balanced}}"\`\n${example}`;
+      expect(specializeOpenCodeWorkflow(name, withExample)).toContain(
+        `\`EXAMPLE_MODEL = "{{model-codex:balanced}}"\`\n${example}`,
+      );
+    }
   });
+
+  it.each([
+    {
+      name: "play-subagent-execution",
+      agents: ["implementer", "executor", "reviewer", "reviewer", "reviewer"],
+      profiles: [
+        "implementation",
+        "efficient",
+        "balanced",
+        "balanced",
+        "balanced",
+      ],
+      guard: "only when all five exact guardrails pass",
+    },
+    {
+      name: "play-planning",
+      agents: ["reviewer"],
+      profiles: ["balanced"],
+      guard: "planning-review/combined-v1",
+    },
+    {
+      name: "play-skill-authoring",
+      agents: ["assessor"],
+      profiles: ["balanced"],
+      guard:
+        "include the expected answer, pass/fail criteria, or equivalent hints",
+    },
+    {
+      name: "pr-merge",
+      agents: ["investigator", "executor", "implementer"],
+      profiles: ["balanced", "efficient", "implementation"],
+      guard: "baseline cleanup succeeds, and its anchored head remains current",
+    },
+    {
+      name: "issue-priming-workflow",
+      agents: ["assessor", "investigator", "investigator"],
+      profiles: ["balanced", "balanced", "balanced"],
+      guard: "Do not dispatch a research child",
+    },
+  ])(
+    "keeps $name route selection, role profiles and mutation limits",
+    ({ name, agents, profiles, guard }) => {
+      const original = source(name);
+      const body = render(name);
+      expect(body).not.toMatch(
+        /Codex\.spawn_agent|model-codex:|fork_turns|reasoning_effort|`agent_type`/,
+      );
+      const calls = [
+        ...body.matchAll(
+          /subagent\(\{ agent: "(\w+)", description: "\w+", prompt: (\w+) \}\)/g,
+        ),
+      ];
+      expect(calls.map((match) => match[1])).toEqual(agents);
+      expect(
+        [...body.matchAll(/\{\{model-opencode:(\w+)\}\}/g)].map(
+          (match) => match[1],
+        ),
+      ).toEqual(profiles);
+      expect(body).toContain(guard);
+      expect(body).toContain("without fallback");
+      const authority = /`(?:source-(?:im)?mutable|external_authority: none)`/g;
+      expect(body.match(authority)).toEqual(original.match(authority));
+      const callSource =
+        name === "issue-priming-workflow"
+          ? ["phase-2-complexity-gate", "phase-3-research-controller"]
+              .map((file) =>
+                readFileSync(`skills/${name}/references/${file}.md`, "utf8"),
+              )
+              .join("\n")
+          : original;
+      expect(calls.map((match) => match[2])).toEqual(
+        [...callSource.matchAll(/message: (\w+_PROMPT),/g)].map(
+          (match) => match[1],
+        ),
+      );
+      if (name === "issue-priming-workflow") {
+        expect(body).toContain("Replace their Codex calls");
+        expect(body).toContain("network authorization");
+      }
+    },
+  );
 
   it("uses the child session for continuation and requires observed closure", () => {
     const body = render("subagent-lifecycle");
