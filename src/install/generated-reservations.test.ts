@@ -2,6 +2,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { makeResolvedConfig } from "../__test-helpers__/fixtures.js";
 import {
+  assertBackingPathsReserved,
   assertGeneratedMutationReservations,
   pathsOverlapByComponent,
 } from "./generated-reservations.js";
@@ -12,6 +13,35 @@ it("reserves both containment directions but permits component-prefix siblings",
   expect(pathsOverlapByComponent(root, child)).toBe(true);
   expect(pathsOverlapByComponent(child, root)).toBe(true);
   expect(pathsOverlapByComponent(root, `${root}-local`)).toBe(false);
+});
+
+it("releases an old preview after a copy install but preserves a live link", () => {
+  const config = makeResolvedConfig(path.resolve("fixture"));
+  const record = {
+    target: "claude",
+    type: "skill",
+    name: "guide",
+    sourcePath: "skills/guide",
+    generatedPath: "old/claude/skills/guide",
+    installedPath: "home/claude/guide",
+    timestamp: "",
+    contentHash: "",
+  } as const;
+  const destination = {
+    ...record,
+    target: "opencode" as const,
+    installedPath: record.generatedPath,
+  };
+  const check = (installMode: "copy" | "symlink") =>
+    assertBackingPathsReserved(
+      [destination],
+      [{ ...record, installMode }],
+      config,
+    );
+  expect(() => check("copy")).not.toThrow();
+  expect(() => check("symlink")).toThrow("overlaps claude generated output");
+  config.library.generatedDir = path.resolve("old");
+  expect(() => check("copy")).toThrow("overlaps claude generated output");
 });
 
 it("reserves manifest controls even when the installation has no records", () => {

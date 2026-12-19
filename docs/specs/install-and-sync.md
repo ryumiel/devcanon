@@ -191,13 +191,18 @@ sync rejects any retained installation path, prospective installation path
 or reconciled-away foreign path that equals, contains, or is contained by
 any inventory entry. Foreign link backing paths have the same protection
 against renderer mutations and manifest control writes without any transfer
-of ownership. This protects even a passive peer installed under a
+of ownership. When runtime source repair or adapter migration is needed,
+`render` and `sync` also check the actual replacement paths against the
+manifest, its lock, installed destinations and backing paths before repair
+or binding. This protects even a passive peer installed under a
 selected target's cleanup root. Standalone `render` checks recorded
 installations against the same selected cleanup roots. Both commands
-reserve the manifest, its lock and other targets' recorded generated paths
-against generated mutations, including after `generatedDir` changes. In the reverse
+reserve the manifest, its lock and other targets' linked files against
+generated mutations, including after `generatedDir` changes. In the reverse
 direction, `sync` and `uninstall` reject active installation paths that
-overlap another target's recorded generated output. Both directions also
+overlap another target's linked files or recorded output in its current
+generated tree. An old preview outside that tree is disposable when the
+installation is a copy. Both directions also
 protect `sourcePath` for a legacy symlink with `generatedPath: null` because
 that link still depends on the source itself. Force and overwrite
 policies cannot override this protection. For installation paths conflicting

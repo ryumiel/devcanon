@@ -29,6 +29,7 @@ import { cloneDirectory, copyDirectory, copyFile } from "./copy.js";
 import {
   assertBackingPathsReserved,
   assertGeneratedMutationReservations,
+  assertRuntimeRepairReservations,
   foreignReservations,
   pathsOverlapByComponent,
 } from "./generated-reservations.js";
@@ -199,6 +200,11 @@ export async function sync(
     options.target,
   );
   const { outputs: prospectiveOutputs, mutationInventory } = projection;
+  assertRuntimeRepairReservations(
+    validatedRuntime,
+    [...normalized.manifest.records, ...prospectiveOutputs],
+    config,
+  );
   assertGeneratedMutationReservations(
     reservations,
     mutationInventory,

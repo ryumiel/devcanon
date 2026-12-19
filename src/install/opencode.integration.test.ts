@@ -360,6 +360,32 @@ describe("OpenCode manifest lifecycle", () => {
     },
   );
 
+  it.runIf(symlinks)(
+    "reserves a foreign link inside a runtime subtree before repair or binding",
+    async () => {
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true },
+      });
+      const source = await createSkillFixture(
+        path.join(
+          config.library.skillsDir,
+          "devcanon-runtime",
+          "scripts",
+          "runtime",
+        ),
+        "guide",
+      );
+      const preserved = await seedSourceLink(config, source, true);
+      await expect(preview(config)).rejects.toThrow("Runtime source repair");
+      for (const dryRun of [true, false]) {
+        await expect(
+          suite.sync(config, { ...selected, dryRun, reconcileManifest: true }),
+        ).rejects.toThrow("Runtime source repair");
+        await preserved();
+      }
+    },
+  );
+
   it("protects disabled peers from cleanup on an empty projection", async () => {
     const { config, agent, outputs, load } = setup();
     const peer = agent("codex");

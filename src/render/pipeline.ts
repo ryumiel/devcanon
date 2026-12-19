@@ -101,6 +101,7 @@ export async function renderAll(
   writeToGenerated = true,
   strict = false,
   targetFilter?: Target,
+  beforeSourceRepair?: (runtime: ValidatedDevcanonRuntime) => void,
 ): Promise<RenderResult> {
   const runtimeDir = devcanonRuntimeDir(config.library.skillsDir);
   let validatedRuntime = await validateDevcanonRuntime(runtimeDir, {
@@ -109,6 +110,7 @@ export async function renderAll(
     provider,
   });
   if (writeToGenerated && validatedRuntime.sourceDisposition !== "current") {
+    beforeSourceRepair?.(validatedRuntime);
     const projection = await renderAllWithValidatedRuntime(
       config,
       validatedRuntime,

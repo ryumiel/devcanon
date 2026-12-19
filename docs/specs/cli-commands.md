@@ -270,7 +270,8 @@ recovering or changing it. Invalid state, a bound foreign record or a
 configured-home mismatch stops the command before writes. Disabled OpenCode
 homes remain passive under the [installation rules](install-and-sync.md).
 Selected cleanup roots must be separate from managed installations and
-other targets' recorded generated paths, even after changing `generatedDir`.
+other targets' linked files, even after changing `generatedDir`. An old
+preview left by a copy installation does not reserve its previous location.
 
 `render` accepts and validates the explicit provider artifact before it writes a composed
 passive-runtime tree. Under

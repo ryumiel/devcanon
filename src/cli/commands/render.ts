@@ -1,5 +1,6 @@
 import {
   assertGeneratedMutationReservations,
+  assertRuntimeRepairReservations,
   foreignReservations,
 } from "../../install/generated-reservations.js";
 import { validateRenderManifest } from "../../install/manifest-identity.js";
@@ -46,6 +47,8 @@ export async function renderAction(
     true,
     strict,
     target,
+    (runtime) =>
+      assertRuntimeRepairReservations(runtime, manifest.records, config),
   );
 
   const agentOutputs = outputs.filter((o) => o.type === "agent");

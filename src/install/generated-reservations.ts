@@ -2,6 +2,12 @@ import path from "node:path";
 import type { ManagedRecord, ResolvedConfig } from "../config/schema.js";
 import type { RenderMutation } from "../render/pipeline.js";
 import { UserError } from "../utils/errors.js";
+import {
+  RUNTIME_BASH_RESOLVER,
+  RUNTIME_ENTRYPOINT,
+  RUNTIME_JS_DIR,
+  type ValidatedDevcanonRuntime,
+} from "../validate/devcanon-runtime.js";
 
 type Destination = Pick<
   ManagedRecord,
@@ -9,19 +15,27 @@ type Destination = Pick<
 > &
   Partial<Pick<ManagedRecord, "installMode">>;
 
-// Legacy symlinks may still point directly at the source skill directory.
-function backingPath(record: Destination) {
-  return (
-    record.generatedPath ??
-    (record.installMode === "symlink" ? record.sourcePath : null)
+function backingPath(record: Destination, config: ResolvedConfig) {
+  if (record.installMode === "symlink")
+    return record.generatedPath ?? record.sourcePath;
+  // A copy is independent of previews left behind by an earlier generatedDir.
+  const root = path.resolve(
+    config.library.generatedDir,
+    record.target,
+    `${record.type}s`,
   );
+  return record.generatedPath && contains(root, record.generatedPath)
+    ? record.generatedPath
+    : null;
 }
 
 /** Invocation-only reservations, never records to persist or adopt. */
 export function foreignReservations(record: ManagedRecord) {
-  const backing = backingPath(record);
-  return record.installMode === "symlink" && backing !== null
-    ? [record, { ...record, installedPath: backing }]
+  return record.installMode === "symlink"
+    ? [
+        record,
+        { ...record, installedPath: record.generatedPath ?? record.sourcePath },
+      ]
     : [record];
 }
 
@@ -35,6 +49,40 @@ export function pathsOverlapByComponent(
   second: string,
 ): boolean {
   return contains(first, second) || contains(second, first);
+}
+
+/** Source repair precedes generated writes and has its own mutation paths. */
+export function assertRuntimeRepairReservations(
+  runtime: Pick<ValidatedDevcanonRuntime, "runtimeDir" | "sourceDisposition">,
+  records: readonly Destination[],
+  config: ResolvedConfig,
+) {
+  if (runtime.sourceDisposition === "current") return;
+  const leaves =
+    runtime.sourceDisposition === "repair-runtime"
+      ? [RUNTIME_JS_DIR]
+      : [RUNTIME_JS_DIR, RUNTIME_ENTRYPOINT, RUNTIME_BASH_RESOLVER];
+  const protectedPaths = new Set([
+    config.manifest.path,
+    `${config.manifest.path}.lock`,
+  ]);
+  for (const record of records) {
+    protectedPaths.add(record.installedPath);
+    const backing = backingPath(record, config);
+    if (backing !== null) protectedPaths.add(backing);
+  }
+  for (const leaf of leaves) {
+    const destination = path.resolve(runtime.runtimeDir, leaf);
+    for (const reserved of protectedPaths) {
+      if (pathsOverlapByComponent(reserved, destination)) {
+        throw new UserError(
+          `Runtime source repair at ${destination} overlaps reserved path ${reserved}`,
+          config.manifest.path,
+          "Keep runtime source files separate from installed files, link targets and the manifest.",
+        );
+      }
+    }
+  }
 }
 
 export function assertGeneratedMutationReservations(
@@ -59,7 +107,7 @@ export function assertGeneratedMutationReservations(
   }
   for (const record of records) {
     const installed = path.resolve(record.installedPath);
-    const backing = backingPath(record);
+    const backing = backingPath(record, config);
     for (const mutation of mutationInventory) {
       // A previous generatedDir can be nested under a different host's current root.
       if (
@@ -97,7 +145,7 @@ export function assertBackingPathsReserved(
   config: ResolvedConfig,
 ): void {
   for (const record of records) {
-    const backing = backingPath(record);
+    const backing = backingPath(record, config);
     if (backing === null) continue;
     for (const destination of destinations) {
       if (destination.target === record.target && record.generatedPath !== null)

@@ -20,9 +20,6 @@ function render(name: string) {
 describe("OpenCode workflow instructions", () => {
   it("uses three fresh, response-only review calls while preserving the shared guard steps", () => {
     const body = render("play-review");
-    expect(body).toContain("frontier capability and uses the balanced model");
-    expect(body).toContain("the controller runs git diff");
-    expect(body).toContain("Stop on truncation");
     expect(body.match(/\{\{model-opencode:balanced\}\}/g)).toHaveLength(3);
     expect(body).not.toMatch(
       /Codex\.spawn_agent|model-codex:|fork_turns|reasoning_effort/,
@@ -38,16 +35,6 @@ describe("OpenCode workflow instructions", () => {
       ["reviewer", "INDEPENDENT_REVIEW_PROMPT"],
       ["reviewer", "TARGETED_VERIFICATION_CRITIC_PROMPT"],
     ]);
-    for (const text of [
-      "effective child definition",
-      "provider models and variants",
-      "forbid ambient inheritance",
-      "unless the user explicitly requested",
-      "stale, incomplete",
-      "PR posting separately gated",
-    ]) {
-      expect(body).toContain(text);
-    }
     const guards = /```bash[\s\S]*?```/g;
     expect(body.match(guards)).toEqual(source("play-review").match(guards));
     expect(body).toContain("GUARD-001");

@@ -338,8 +338,9 @@ profile before generation. Other profile and target keys are rejected.
 Edit a model ID in `devcanon.config.yaml` and run `devcanon sync`. The agent
 renderer resolves each target's `modelProfile` selection. Skills resolve
 `{{model:frontier}}` for the artifact target and
-`{{model-codex:implementation}}` for Codex in either artifact target. A profile
-must define the requested target.
+`{{model-codex:implementation}}` for Codex in any artifact. Likewise,
+`{{model-opencode:balanced}}` always selects the OpenCode binding.
+A profile must define the requested target.
 
 The build derives the scaffold models and packaged catalog from the repository
 config. The installed runtime catalog projects the operator's selected config.
