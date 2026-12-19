@@ -4,6 +4,7 @@ import path from "node:path";
 import pc from "picocolors";
 import { CLI_COMMAND } from "../../config/identity.js";
 import { findConfigPath, loadConfig } from "../../config/load.js";
+import { TARGETS } from "../../config/schema.js";
 import { loadManifest } from "../../install/manifest.js";
 import { isWritable, pathExists } from "../../utils/fs.js";
 import { getLogger } from "../../utils/output.js";
@@ -78,7 +79,7 @@ export async function doctorAction(
     });
 
     // 5. Target dirs
-    for (const target of ["claude", "codex"] as const) {
+    for (const target of TARGETS) {
       if (!config.targets[target].enabled) continue;
       const skillsHome = await pathExists(config.targets[target].skillsHome);
       const agentsHome = await pathExists(config.targets[target].agentsHome);
@@ -87,6 +88,19 @@ export async function doctorAction(
         status: skillsHome && agentsHome ? "ok" : "warn",
         message: `${target}: skillsHome ${skillsHome ? "exists" : "missing"}, agentsHome ${agentsHome ? "exists" : "missing"}`,
       });
+      if (target === "opencode") {
+        const homes = config.targets.opencode;
+        results.push({
+          name: "opencode-discovery",
+          status: "ok",
+          message: [
+            `Configured skillsHome: ${homes.skillsHome}; agentsHome: ${homes.agentsHome}.`,
+            "For the same ID, native global skills override .claude/skills and .agents/skills.",
+            "Project .opencode/skills take precedence over global skills, then explicit skills entries take precedence over both.",
+            "Agents merge by ID. Verify custom paths, live skill selection and agent availability in OpenCode.",
+          ].join(" "),
+        });
+      }
 
       // 6. Writable
       if (skillsHome) {
@@ -180,7 +194,10 @@ export async function doctorAction(
         const agents = await loadAndValidateAgents(
           config.library.agentsDir,
           skills,
-          { codexEnabled: config.targets.codex.enabled },
+          {
+            codexEnabled: config.targets.codex.enabled,
+            opencodeEnabled: config.targets.opencode.enabled,
+          },
         );
         results.push({
           name: "agents-valid",

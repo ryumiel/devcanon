@@ -1,9 +1,9 @@
-import { loadConfig } from "../../config/load.js";
 import { sync } from "../../install/sync.js";
 import type { SyncOptions } from "../../models/types.js";
 import type { AcceptedProvider } from "../../runtime-build/provider.js";
 import { UserError } from "../../utils/errors.js";
 import { getLogger } from "../../utils/output.js";
+import { loadTargetConfig } from "./target.js";
 
 interface SyncCommandOptions {
   target?: string;
@@ -20,24 +20,18 @@ export async function syncAction(
 ): Promise<void> {
   const logger = getLogger();
   const globalOpts = command.parent?.opts() ?? {};
-  if (options.target && !["claude", "codex"].includes(options.target)) {
-    throw new UserError(
-      `Invalid target "${options.target}". Must be "claude" or "codex".`,
-    );
-  }
   if (options.mode && !["symlink", "copy"].includes(options.mode)) {
     throw new UserError(
       `Invalid mode "${options.mode}". Must be "symlink" or "copy".`,
     );
   }
-  const strict = (globalOpts.strict as boolean) ?? false;
-  const config = await loadConfig(
-    globalOpts.config as string | undefined,
-    strict,
+  const { config, strict, target } = await loadTargetConfig(
+    globalOpts,
+    options.target,
   );
 
   const syncOptions: SyncOptions = {
-    target: options.target as "claude" | "codex" | undefined,
+    target,
     mode: options.mode as "symlink" | "copy" | undefined,
     dryRun: options.dryRun ?? false,
     force: options.force ?? false,

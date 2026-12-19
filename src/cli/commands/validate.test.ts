@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -51,6 +51,34 @@ describe("validateAction", () => {
 
   afterEach(async () => {
     await cleanupTempDir(tempDir);
+  });
+
+  it("validates OpenCode sources without writing previews or changing JSON", async () => {
+    await writeFile(
+      configPath,
+      makeConfigYaml({
+        targets: {
+          opencode: {
+            enabled: true,
+            skillsHome: "./global skills",
+            agentsHome: "./global agents",
+          },
+        },
+      }),
+    );
+    await createSkillFixture(
+      skillsDir,
+      "example",
+      "---\nname: example\ndescription: Use for examples.\n---\n\n# Example\n",
+    );
+    const before = await readdir(tempDir);
+    await withRecordingLogger(async ({ jsonPayloads }) => {
+      await validateAction({}, makeCommand(true));
+      expect(jsonPayloads).toEqual([
+        { config: "valid", skills: ["example"], agents: [] },
+      ]);
+    });
+    expect(await readdir(tempDir)).toEqual(before);
   });
 
   it("fails validation when the fixed runtime is missing", async () => {
