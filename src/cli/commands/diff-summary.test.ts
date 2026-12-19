@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeResolvedConfig } from "../../__test-helpers__/fixtures.js";
+import { loadConfig } from "../../config/load.js";
 import { diffAll } from "../../diff/diff.js";
 import type { DiffResult, DiffStatus } from "../../models/types.js";
 import { getLogger, setLogger } from "../../utils/output.js";
@@ -27,6 +29,7 @@ function item(status: DiffStatus): DiffResult {
 }
 
 async function report(results: DiffResult[], ...args: string[]) {
+  vi.mocked(loadConfig).mockResolvedValue(makeResolvedConfig(process.cwd()));
   vi.mocked(diffAll).mockResolvedValue(results);
   const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
   const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
