@@ -35,6 +35,25 @@ describe("OpenCode manifest lifecycle", () => {
   const suite = useSyncFixture();
   afterEach(() => vi.restoreAllMocks());
 
+  it("protects disabled peers from cleanup on an empty projection", async () => {
+    const { config, agent, outputs, load } = setup();
+    const peer = agent("codex");
+    await suite.sync(config, run);
+    const before = await load();
+    config.targets.codex.enabled = false;
+    outputs.length = 0;
+    await expect(
+      suite.sync(config, { ...run, target: "codex" }),
+    ).rejects.toThrow("disabled");
+    await expect(
+      uninstall(config, { target: "codex", dryRun: false }),
+    ).rejects.toThrow("disabled");
+    expect(await load()).toEqual(before);
+    await uninstall(config, { dryRun: false });
+    expect(await readFile(peer.installedPath, "utf8")).toBe("codex");
+    expect((await load()).records).toEqual(before.records);
+  });
+
   function setup() {
     const config = makeResolvedConfig(suite.tempDir, {
       opencode: { enabled: true },

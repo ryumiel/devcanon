@@ -41,7 +41,13 @@ export const KNOWN_SUBDIRS = [
 ] as const;
 export const DEVCANON_RUNTIME_SKILL_NAME = "devcanon-runtime";
 const RAW_CLAUDE_ALIASES = ["sonnet", "opus", "haiku"] as const;
-const TARGET_PATH_TOKENS = [".claude/", ".codex/", ".agents/"] as const;
+const TARGET_PATH_TOKENS = [
+  ".claude/",
+  ".codex/",
+  ".agents/",
+  ".opencode/",
+  ".config/opencode/",
+] as const;
 
 export interface SkillValidationDiagnosticsOptions {
   enabled?: boolean;

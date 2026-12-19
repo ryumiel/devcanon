@@ -202,8 +202,13 @@ function resolveConfig(config: Config, configPath: string): ResolvedConfig {
   const defaultMode = config.defaults.installMode;
   const opencode = config.targets.opencode;
   const xdg = process.env.XDG_CONFIG_HOME;
+  // A root-relative Windows path (e.g. \config) follows the current drive.
+  const absoluteXdg =
+    xdg &&
+    path.isAbsolute(xdg) &&
+    (process.platform !== "win32" || path.parse(xdg).root.length > 1);
   const openCodeHome = path.join(
-    xdg && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), ".config"),
+    absoluteXdg ? xdg : path.join(os.homedir(), ".config"),
     "opencode",
   );
 

@@ -28,5 +28,14 @@ export async function loadTargetConfig(
       "OpenCode is disabled. Set targets.opencode.enabled to true before using --target opencode.",
     );
   }
+  if (
+    target &&
+    config.targets.opencode.enabled &&
+    !config.targets[target].enabled
+  ) {
+    throw new UserError(
+      `Target "${target}" is disabled in this OpenCode configuration.`,
+    );
+  }
   return { config, strict, target };
 }

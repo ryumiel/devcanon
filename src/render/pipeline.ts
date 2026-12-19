@@ -156,7 +156,7 @@ export async function renderAllWithValidatedRuntime(
   const skills = await loadAndValidateSkills(config.library.skillsDir);
   const agents = await loadAndValidateAgents(config.library.agentsDir, skills, {
     strict,
-    codexEnabled: config.targets.codex.enabled,
+    codexEnabled: config.targets.codex.enabled && targetFilter !== "opencode",
     opencodeEnabled:
       config.targets.opencode.enabled &&
       (!targetFilter || targetFilter === "opencode"),

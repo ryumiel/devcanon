@@ -135,6 +135,25 @@ describe("loadConfig", () => {
     },
   );
 
+  it.runIf(process.platform === "win32")(
+    "ignores a drive-relative Windows root",
+    async () => {
+      vi.stubEnv("XDG_CONFIG_HOME", "\\config");
+      const config = await loadConfig(
+        await createConfigFile(
+          tempDir,
+          makeConfigYaml({
+            targets: { opencode: { enabled: true } },
+          }),
+        ),
+        true,
+      );
+      expect(config.targets.opencode.skillsHome).toBe(
+        path.join(os.homedir(), ".config", "opencode", "skills"),
+      );
+    },
+  );
+
   it("retains explicit peers and ignores relative XDG roots", async () => {
     vi.stubEnv("XDG_CONFIG_HOME", "relative");
     const config = await loadConfig(

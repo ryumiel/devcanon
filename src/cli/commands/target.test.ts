@@ -66,6 +66,21 @@ function run(config: string, ...args: string[]) {
 const commands = ["render", "sync", "diff", "uninstall", "list"];
 
 it.each(commands)(
+  "refuses disabled peers in an OpenCode-only %s",
+  async (command) => {
+    const file = await configure(true);
+    for (const peer of ["claude", "codex"]) {
+      await expect(run(file, command, "--target", peer)).rejects.toThrow(
+        "disabled",
+      );
+    }
+    expect(provider).not.toHaveBeenCalled();
+    expect(sync).not.toHaveBeenCalled();
+    expect(uninstall).not.toHaveBeenCalled();
+  },
+);
+
+it.each(commands)(
   "%s advertises OpenCode and rejects invalid filters",
   async (name) => {
     const program = createCliProgram(provider);

@@ -240,7 +240,9 @@ inputs and references locally; `list` still inventories library sources.
 of `claude`, `codex`, or `opencode`. Reject empty and unknown values. An
 explicit `--target opencode` while absent or disabled fails with an enablement
 diagnostic before any write, including recovery, backup, repair or cleanup.
-`--force` cannot enable a target. Without a filter, render, sync and diff
+`--force` cannot enable a target. With OpenCode enabled, reject an explicit
+disabled peer as well, so an empty preview cannot trigger stale cleanup.
+Without a filter, render, sync and diff
 select all enabled targets. See [uninstall](#uninstall) for record selection.
 
 Verify help, text and JSON where supported, disabled selection against an

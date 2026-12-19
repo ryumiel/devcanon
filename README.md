@@ -2,10 +2,10 @@
 
 A user-wide Node.js CLI and source library for portable
 Agent-Friendly Documentation Standard (AFDS) skills, thin agent roles, and
-generated Claude Code and Codex files.
+generated Claude Code, Codex and OpenCode V2 files.
 
 DevCanon helps development projects run an AFDS-based product workflow across
-Claude Code and Codex while preserving one source of truth for reusable skills
+Claude Code, Codex and OpenCode while preserving one source of truth for reusable skills
 and agent roles.
 
 ## What It Does
@@ -115,6 +115,48 @@ running sync with the same path.
 devcanon --config "/absolute/path/to/devcanon/devcanon.config.yaml" sync
 ```
 
+### Enable OpenCode V2
+
+OpenCode is opt-in. In your v3 config, add `opencode: { enabled: true }`
+under `targets`. Keep the existing Claude and Codex blocks for a mixed
+installation. To select only OpenCode, replace the `targets` mapping with:
+
+```yaml
+targets:
+  opencode:
+    enabled: true
+```
+
+Keep the existing v3 model catalog. For this repository's seven roles, add
+an `opencode` model ID to **each** of `efficient`, `balanced`, `implementation`
+and `frontier` under `modelProfiles`. Use the exact `provider/model` or
+`provider/model#variant` available to your client. Also add `opencode: gh`
+under `toolNames.github-cli` and `opencode: WORKFLOW.md` under
+`fileArtifacts.workflow-guide`. See [configuration](docs/specs/configuration.md#opencode-selection)
+for the selection and validation rules.
+
+```sh
+devcanon render --target opencode
+devcanon validate
+devcanon sync --target opencode --dry-run
+devcanon sync --target opencode
+devcanon diff --target opencode --check
+devcanon doctor
+```
+
+The default destination is `~/.config/opencode/{skills,agents}` or the
+equivalent under an absolute `XDG_CONFIG_HOME`. DevCanon leaves OpenCode's
+settings alone. For a duplicate skill ID the native global copy takes
+precedence over `~/.agents/skills`; a project or explicit skills entry can
+override it. Check the selected path and `opencode debug agents` before
+dispatch. A role appearing in the list does not establish provider access.
+
+Before disabling the target or changing homes, run
+`devcanon uninstall --target opencode` with the original configuration.
+OpenCode may then rediscover compatibility copies owned by other clients.
+While OpenCode is enabled, an unfiltered uninstall selects enabled targets
+only. Remove a peer's managed files before disabling that peer.
+
 ## Documentation
 
 | Topic                  | Location                                                 |
@@ -130,4 +172,5 @@ devcanon --config "/absolute/path/to/devcanon/devcanon.config.yaml" sync
 
 ## Status
 
-Active development. The CLI supports Claude Code and Codex targets.
+Active development. Host qualification scenarios are in the
+[testing specification](docs/specs/testing.md#opencode-v2-acceptance).

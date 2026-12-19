@@ -19,7 +19,14 @@ export function activeInstallTargets(
       "Enable targets.opencode.enabled before selecting OpenCode.",
     );
   }
-  if (filter) return new Set([filter]);
+  if (filter) {
+    if (config.targets.opencode.enabled && !config.targets[filter].enabled) {
+      throw new UserError(
+        `Target "${filter}" is disabled in this OpenCode configuration.`,
+      );
+    }
+    return new Set([filter]);
+  }
   // Legacy unfiltered uninstall also removes disabled Claude/Codex outputs.
   if (operation === "uninstall" && !config.targets.opencode.enabled) {
     return new Set(["claude", "codex"]);
