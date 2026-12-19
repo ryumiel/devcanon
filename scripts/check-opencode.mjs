@@ -163,7 +163,20 @@ async function inspect(home, mode, mixed) {
   dc("sync", "--dry-run");
   assert(!existsSync(config.manifest.path));
   dc("sync", "--mode", mode);
+  const reviewSource = path.join(home, "skills/branch-review/SKILL.md");
+  const marker = "OpenCode fixture revision two";
+  writeFileSync(
+    reviewSource,
+    `${readFileSync(reviewSource, "utf8")}\n${marker}\n`,
+  );
   dc("sync", "--target", "opencode");
+  assert(
+    readFileSync(
+      path.join(skillHome, "branch-review/SKILL.md"),
+      "utf8",
+    ).includes(marker),
+  );
+  if (mixed) assert(!readFileSync(peer, "utf8").includes(marker));
   dc("diff", "--target", "opencode", "--check");
   const diagnostics = JSON.parse(dc("--json", "doctor"));
   assert(
@@ -184,6 +197,7 @@ async function inspect(home, mode, mixed) {
     const file = path.join(skillHome, name, "SKILL.md");
     assert.equal(path.normalize(matches[0].path), file);
     assert(matches[0].content.trim().length > 0);
+    if (name === "branch-review") assert(matches[0].content.includes(marker));
     assert(readFileSync(file, "utf8").includes(matches[0].content.trim()));
   }
   const definitions = client("debug", "agents");
