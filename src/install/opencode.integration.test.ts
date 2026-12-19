@@ -4,6 +4,7 @@ import {
   readFile,
   readdir,
   readlink,
+  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -401,6 +402,39 @@ describe("OpenCode manifest lifecycle", () => {
         ).rejects.toThrow("Runtime source repair");
         await preserved();
       }
+    },
+  );
+
+  it.runIf(symlinks)(
+    "keeps omitted generated skills until the installed link is retired",
+    async () => {
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true },
+      });
+      const source = await createSkillFixture(
+        config.library.skillsDir,
+        "guide",
+      );
+      await suite.sync(config, { ...selected, mode: "symlink" });
+      const installed = path.join(config.targets.opencode.skillsHome, "guide");
+      const backing = await readlink(installed);
+      const content = await readFile(path.join(installed, "SKILL.md"));
+      const before = await readFile(config.manifest.path);
+      await rm(source, { recursive: true });
+      await preview(config);
+      expect(await readFile(path.join(installed, "SKILL.md"))).toEqual(content);
+      config.defaults.cleanManagedOutputs = false;
+      expect((await suite.sync(config, selected)).errors).toEqual([]);
+      expect(await readFile(path.join(installed, "SKILL.md"))).toEqual(content);
+      expect(await readFile(config.manifest.path)).toEqual(before);
+      config.defaults.cleanManagedOutputs = true;
+      expect(await suite.sync(config, selected)).toMatchObject({
+        removed: 1,
+        errors: [],
+      });
+      await expect(lstat(installed)).rejects.toMatchObject({ code: "ENOENT" });
+      await preview(config);
+      await expect(lstat(backing)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
 

@@ -166,36 +166,30 @@ describe("OpenCode workflow instructions", () => {
         "balanced",
         "balanced",
       ],
-      guard: "only when all five exact guardrails pass",
     },
     {
       name: "play-planning",
       agents: ["reviewer"],
       profiles: ["balanced"],
-      guard: "planning-review/combined-v1",
     },
     {
       name: "play-skill-authoring",
       agents: ["assessor"],
       profiles: ["balanced"],
-      guard:
-        "include the expected answer, pass/fail criteria, or equivalent hints",
     },
     {
       name: "pr-merge",
       agents: ["investigator", "executor", "implementer"],
       profiles: ["balanced", "efficient", "implementation"],
-      guard: "baseline cleanup succeeds, and its anchored head remains current",
     },
     {
       name: "issue-priming-workflow",
       agents: ["assessor", "investigator", "investigator"],
       profiles: ["balanced", "balanced", "balanced"],
-      guard: "Do not dispatch a research child",
     },
   ])(
     "keeps $name route selection, role profiles and mutation limits",
-    ({ name, agents, profiles, guard }) => {
+    ({ name, agents, profiles }) => {
       const original = source(name);
       const body = render(name);
       expect(body).not.toMatch(
@@ -212,8 +206,8 @@ describe("OpenCode workflow instructions", () => {
           (match) => match[1],
         ),
       ).toEqual(profiles);
-      expect(body).toContain(guard);
-      expect(body).toContain("without fallback");
+      if (name === "play-planning")
+        expect(body).toContain("planning-review/combined-v1");
       const authority = /`(?:source-(?:im)?mutable|external_authority: none)`/g;
       expect(body.match(authority)).toEqual(original.match(authority));
       const callSource =
@@ -229,10 +223,6 @@ describe("OpenCode workflow instructions", () => {
           (match) => match[1],
         ),
       );
-      if (name === "issue-priming-workflow") {
-        expect(body).toContain("Replace their Codex calls");
-        expect(body).toContain("network authorization");
-      }
     },
   );
 

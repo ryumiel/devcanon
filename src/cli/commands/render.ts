@@ -2,6 +2,7 @@ import {
   assertGeneratedMutationReservations,
   assertRuntimeRepairReservations,
   foreignReservations,
+  linkedOutputs,
 } from "../../install/generated-reservations.js";
 import { validateRenderManifest } from "../../install/manifest-identity.js";
 import { loadManifest } from "../../install/manifest.js";
@@ -47,8 +48,11 @@ export async function renderAction(
     true,
     strict,
     target,
-    (runtime) =>
-      assertRuntimeRepairReservations(runtime, manifest.records, config),
+    {
+      beforeSourceRepair: (runtime) =>
+        assertRuntimeRepairReservations(runtime, manifest.records, config),
+      linkedOutputs: linkedOutputs(manifest.records),
+    },
   );
 
   const agentOutputs = outputs.filter((o) => o.type === "agent");

@@ -32,6 +32,7 @@ import {
   assertInstallOutsidePeerPreviews,
   assertRuntimeRepairReservations,
   foreignReservations,
+  linkedOutputs,
   pathsOverlapByComponent,
 } from "./generated-reservations.js";
 import {
@@ -313,6 +314,7 @@ export async function sync(
       true,
       options.strict,
       options.target,
+      linkedOutputs(manifest.records),
     );
 
     if (

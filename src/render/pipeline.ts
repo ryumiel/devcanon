@@ -101,7 +101,10 @@ export async function renderAll(
   writeToGenerated = true,
   strict = false,
   targetFilter?: Target,
-  beforeSourceRepair?: (runtime: ValidatedDevcanonRuntime) => void,
+  protections: {
+    beforeSourceRepair?: (runtime: ValidatedDevcanonRuntime) => void;
+    linkedOutputs?: readonly string[];
+  } = {},
 ): Promise<RenderResult> {
   const runtimeDir = devcanonRuntimeDir(config.library.skillsDir);
   let validatedRuntime = await validateDevcanonRuntime(runtimeDir, {
@@ -110,7 +113,7 @@ export async function renderAll(
     provider,
   });
   if (writeToGenerated && validatedRuntime.sourceDisposition !== "current") {
-    beforeSourceRepair?.(validatedRuntime);
+    protections.beforeSourceRepair?.(validatedRuntime);
     const projection = await renderAllWithValidatedRuntime(
       config,
       validatedRuntime,
@@ -139,6 +142,7 @@ export async function renderAll(
     writeToGenerated,
     strict,
     targetFilter,
+    protections.linkedOutputs,
   );
 }
 
@@ -149,6 +153,7 @@ export async function renderAllWithValidatedRuntime(
   writeToGenerated = true,
   strict = false,
   targetFilter?: Target,
+  linkedOutputs?: readonly string[],
 ): Promise<RenderResult> {
   const runtimeDir = devcanonRuntimeDir(config.library.skillsDir);
   if (path.resolve(validatedRuntime.runtimeDir) !== path.resolve(runtimeDir)) {
@@ -175,6 +180,7 @@ export async function renderAllWithValidatedRuntime(
     writeToGenerated,
     targetFilter,
     cleanStaleGenerated: true,
+    linkedOutputs,
     runtimeDir,
     validatedRuntime,
   });
@@ -194,6 +200,7 @@ interface RenderLoadedInternalOptions<
   TAgents extends readonly LoadedAgent[],
 > extends RenderLoadedOptions<TSkills, TAgents> {
   cleanStaleGenerated: boolean;
+  linkedOutputs?: readonly string[];
   runtimeDir?: string;
   validatedRuntime?: ValidatedDevcanonRuntime;
 }
@@ -208,6 +215,7 @@ async function renderLoadedInternal<
   validatedSkills,
   writeToGenerated = false,
   cleanStaleGenerated = false,
+  linkedOutputs,
   targetFilter,
   runtimeDir,
   validatedRuntime,
@@ -296,6 +304,7 @@ async function renderLoadedInternal<
         config,
         mutationInventory,
         outputs,
+        linkedOutputs,
       );
     }
     for (const { skill, rendered, extraFiles } of skillWrites) {
@@ -382,6 +391,7 @@ async function planStaleGeneratedCleanup(
   config: ResolvedConfig,
   mutationInventory: readonly RenderMutation[],
   outputs: readonly RenderedOutput[],
+  linkedOutputs: readonly string[] = [],
 ): Promise<StaleGeneratedCleanupPlan> {
   const currentAgentPaths = new Set(
     outputs
@@ -412,6 +422,12 @@ async function planStaleGeneratedCleanup(
     }
     for (const entry of entries) {
       const entryPath = path.join(root.path, entry);
+      // Stale cleanup runs before installation changes. Even a planned removal
+      // can fail, so release its backing file only on a later render.
+      if (
+        linkedOutputs.some((linked) => path.relative(linked, entryPath) === "")
+      )
+        continue;
       await assertNoSymlinkPathComponents(
         config.library.generatedDir,
         entryPath,

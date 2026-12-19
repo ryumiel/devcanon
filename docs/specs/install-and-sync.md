@@ -199,7 +199,10 @@ selected target's cleanup root. Standalone `render` checks recorded
 installations against the same selected cleanup roots. Both commands
 reserve the manifest, its lock and linked files against generated mutations.
 Only the current output of the same target and type may refresh its own
-link. After `generatedDir` changes, cleanup must preserve older linked files.
+link. When a source disappears, stale cleanup skips its generated entry
+while the manifest still records a link to it. A planned removal can fail,
+so only a later render or sync may clean that entry after the link record
+is retired. After `generatedDir` changes, cleanup must preserve older linked files.
 In the reverse direction, `sync` and `uninstall` reject installation paths
 that overlap linked files. New installations must stay outside current
 peer preview trees, even before a peer is installed.

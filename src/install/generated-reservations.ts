@@ -22,6 +22,14 @@ function backingPath(record: Destination) {
     : null;
 }
 
+export function linkedOutputs(records: readonly ManagedRecord[]) {
+  return records.flatMap((record) =>
+    record.installMode === "symlink" && record.generatedPath !== null
+      ? [record.generatedPath]
+      : [],
+  );
+}
+
 function currentOutput(record: Destination, config: ResolvedConfig) {
   if (!record.generatedPath) return false;
   const expected = path.resolve(
