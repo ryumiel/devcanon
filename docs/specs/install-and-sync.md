@@ -133,6 +133,15 @@ may proceed after the usual peer ownership and collision checks. On
 re-enablement, refuse a mismatch before any mutation; restore the bound
 homes and uninstall there before switching roots.
 
+During a successful non-dry uninstall selecting OpenCode, release its two
+home bindings in the same verified manifest save that leaves zero OpenCode
+records. This also retires an already empty binding after stale cleanup.
+Keep the manifest, peer bindings and unselected records. A dry run,
+partial removal, failed save or remaining OpenCode record retains the old
+binding. Reconcile uncertain writes against the saved manifest before retry.
+Test switching roots after complete removal and refusal after each incomplete
+case, including an unselected peer uninstall.
+
 Source inspection confirms the four-home comparison in
 [manifest persistence](../../src/install/manifest.ts). OpenCode verification
 remains open in [manifest integration tests](../../src/install/manifest.integration.test.ts):
