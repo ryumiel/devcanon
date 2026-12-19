@@ -24,7 +24,10 @@ import type { SkillSource } from "../config/schema.js";
 import { pathExists } from "../utils/fs.js";
 import { parseMarkdownStructure } from "../utils/markdown-structure.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { renderAll as renderAllWithProvider } from "./pipeline.js";
+import {
+  renderAll as renderAllWithProvider,
+  renderLoaded,
+} from "./pipeline.js";
 import { buildGlossary, resolvePlaceholders } from "./placeholders.js";
 
 const TARGETS = ["claude", "codex"] as const;
@@ -173,6 +176,20 @@ it("renders the OpenCode library independently of peer artifacts", async () => {
     await writeFile(path.join(peer, "SKILL.md"), "conflicting peer");
     const second = await renderAll(config, true, true, "opencode");
     expect(second.outputs).toEqual(first.outputs);
+    const incompleteRoot = path.join(dir, "incomplete");
+    await expect(
+      renderLoaded({
+        config: {
+          ...config,
+          library: { ...config.library, generatedDir: incompleteRoot },
+        },
+        skills: first.skills.filter((skill) => skill.name !== "play-review"),
+        agents: first.agents,
+        targetFilter: "opencode",
+        writeToGenerated: true,
+      }),
+    ).rejects.toThrow('requires missing sibling skill "play-review"');
+    expect(await pathExists(incompleteRoot)).toBe(false);
     expect(await readFile(path.join(peer, "SKILL.md"), "utf8")).toBe(
       "conflicting peer",
     );
