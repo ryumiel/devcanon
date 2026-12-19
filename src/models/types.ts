@@ -1,3 +1,5 @@
+import type { Target } from "../config/schema.js";
+
 export interface LoadedSkill {
   name: string;
   dirPath: string;
@@ -14,7 +16,7 @@ export interface LoadedAgent {
 }
 
 interface RenderedBase {
-  target: "claude" | "codex";
+  target: Target;
   name: string;
   sourcePath: string;
   installedPath: string;
@@ -46,7 +48,7 @@ export type PlanActionKind =
 
 export interface PlanAction {
   kind: PlanActionKind;
-  target: "claude" | "codex";
+  target: Target;
   type: "skill" | "agent";
   name: string;
   sourcePath: string;
@@ -57,7 +59,7 @@ export interface PlanAction {
 }
 
 export interface SyncOptions {
-  target?: "claude" | "codex";
+  target?: Target;
   mode?: "symlink" | "copy";
   dryRun: boolean;
   force: boolean;
@@ -66,7 +68,7 @@ export interface SyncOptions {
 }
 
 export interface UninstallOptions {
-  target?: "claude" | "codex";
+  target?: Target;
   dryRun: boolean;
 }
 
@@ -79,7 +81,7 @@ export type DiffStatus =
 
 export interface DiffResult {
   status: DiffStatus;
-  target: "claude" | "codex";
+  target: Target;
   type: "skill" | "agent";
   name: string;
   installedPath: string;

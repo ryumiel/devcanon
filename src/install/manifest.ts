@@ -1499,7 +1499,9 @@ function sameBoundary(
     first?.claudeSkillsHome === second?.claudeSkillsHome &&
     first?.claudeAgentsHome === second?.claudeAgentsHome &&
     first?.codexSkillsHome === second?.codexSkillsHome &&
-    first?.codexAgentsHome === second?.codexAgentsHome
+    first?.codexAgentsHome === second?.codexAgentsHome &&
+    first?.opencodeSkillsHome === second?.opencodeSkillsHome &&
+    first?.opencodeAgentsHome === second?.opencodeAgentsHome
   );
 }
 

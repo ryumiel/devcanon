@@ -1,0 +1,355 @@
+import {
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  readlink,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  canCreateSymlinks,
+  makeResolvedConfig,
+} from "../__test-helpers__/fixtures.js";
+import { useSyncFixture } from "../__test-helpers__/sync-fixture.js";
+import type { ResolvedConfig, Target } from "../config/schema.js";
+import type { RenderedAgent } from "../models/types.js";
+import * as pipeline from "../render/pipeline.js";
+import { sha256 } from "../utils/hash.js";
+import { normalizeManifestBoundary } from "./manifest-identity.js";
+import {
+  loadManifest,
+  saveManifest,
+  withManifestPersistenceFaultsForTesting,
+} from "./manifest.js";
+import * as links from "./symlink.js";
+import { uninstall } from "./uninstall.js";
+
+const symlinks = await canCreateSymlinks();
+const run = { dryRun: false, force: false, strict: false };
+const selected = { ...run, target: "opencode" } as const;
+
+describe("OpenCode manifest lifecycle", () => {
+  const suite = useSyncFixture();
+  afterEach(() => vi.restoreAllMocks());
+
+  function setup() {
+    const config = makeResolvedConfig(suite.tempDir, {
+      opencode: { enabled: true },
+    });
+    // Supply the renderer's projected files independently of agent validation.
+    const outputs: RenderedAgent[] = [];
+    vi.spyOn(pipeline, "renderAllWithValidatedRuntime").mockImplementation(
+      async (_config, _runtime, write) => {
+        if (write) {
+          for (const output of outputs) {
+            await mkdir(path.dirname(output.generatedPath), {
+              recursive: true,
+            });
+            await writeFile(output.generatedPath, output.content);
+          }
+        }
+        return { outputs, skills: [], agents: [], mutationInventory: [] };
+      },
+    );
+    function agent(target: Target, name = "helper") {
+      const file = `${name}.${target === "codex" ? "toml" : "md"}`;
+      const output: RenderedAgent = {
+        target,
+        name,
+        type: "agent",
+        sourcePath: path.join(config.library.agentsDir, `${name}.yaml`),
+        generatedPath: path.join(
+          config.library.generatedDir,
+          target,
+          "agents",
+          file,
+        ),
+        installedPath: path.join(config.targets[target].agentsHome, file),
+        content: target,
+        contentHash: sha256(target),
+      };
+      outputs.push(output);
+      return output;
+    }
+    return {
+      config,
+      agent,
+      outputs,
+      load: () => loadManifest(config.manifest.path),
+    };
+  }
+
+  async function expectBound(config: ResolvedConfig) {
+    const moved = structuredClone(config);
+    moved.targets.opencode.skillsHome += "-moved";
+    await expect(suite.sync(moved, selected)).rejects.toThrow(/boundary/);
+    await expect(uninstall(moved, selected)).rejects.toThrow(/boundary/);
+    await expect(suite.diffAll(moved)).rejects.toThrow(/boundary/);
+  }
+
+  it("extends once with verified backup, preserves peers, and allows new homes after retirement", async () => {
+    const { config, agent, outputs, load } = setup();
+    const peer = agent("claude");
+    await suite.sync(config, { ...run, target: "claude" });
+    const before = await load();
+    expect(before.boundary).toEqual(normalizeManifestBoundary(config, false));
+    const original = await readFile(config.manifest.path);
+    const backups = async () =>
+      (await readdir(suite.tempDir)).filter((f) => f.includes(".backup-"));
+    outputs.length = 0;
+    const output = agent("opencode");
+    await suite.sync(config, { ...selected, dryRun: true });
+    expect(await readFile(config.manifest.path)).toEqual(original);
+    expect(await backups()).toEqual([]);
+    await expect(
+      saveManifest(config.manifest.path, {
+        ...before,
+        boundary: normalizeManifestBoundary(config),
+      }),
+    ).rejects.toThrow(/authority/);
+    expect(await suite.sync(config, selected)).toMatchObject({
+      installed: 1,
+      errors: [],
+    });
+    expect(await suite.sync(config, selected)).toMatchObject({
+      skipped: 1,
+      errors: [],
+    });
+    const names = await backups();
+    expect(names).toHaveLength(1);
+    expect(await readFile(path.join(suite.tempDir, names[0]))).toEqual(
+      original,
+    );
+    expect((await load()).boundary).toEqual(normalizeManifestBoundary(config));
+    expect(await readFile(output.installedPath, "utf8")).toBe("opencode");
+    await uninstall(config, { ...selected, dryRun: true });
+    await expectBound(config);
+    expect(await uninstall(config, selected)).toEqual({
+      removed: 1,
+      errors: [],
+    });
+    expect(await load()).toMatchObject({ records: before.records });
+    expect((await load()).boundary).toEqual(before.boundary);
+    expect(await readFile(peer.installedPath, "utf8")).toBe("claude");
+    config.targets.opencode.agentsHome += "-new";
+    outputs.length = 0;
+    agent("opencode");
+    expect(await suite.sync(config, selected)).toMatchObject({
+      installed: 1,
+      errors: [],
+    });
+  });
+
+  it("keeps disabled records passive under inferred home changes, including peer cleanup", async () => {
+    const { config, agent, outputs, load } = setup();
+    const oc = agent("opencode");
+    agent("claude");
+    await suite.sync(config, run);
+    const before = await load();
+    config.targets.opencode.enabled = false;
+    config.targets.opencode.agentsHome += "-changed";
+    outputs.length = 0;
+    expect((await suite.diffAll(config)).map((d) => d.target)).toEqual([
+      "claude",
+    ]);
+    expect((await suite.sync(config, run)).removed).toBe(1);
+    expect((await uninstall(config, run)).removed).toBe(0);
+    expect((await load()).boundary).toEqual(before.boundary);
+    expect((await load()).records).toEqual([before.records[0]]);
+    expect(await readFile(oc.installedPath, "utf8")).toBe("opencode");
+    await expect(uninstall(config, selected)).rejects.toThrow(/Enable/);
+    config.targets.opencode.enabled = true;
+    await expect(uninstall(config, selected)).rejects.toThrow(/boundary/);
+  });
+
+  it("leaves disabled peers untouched during unfiltered OpenCode-only operations", async () => {
+    const { config, agent, outputs, load } = setup();
+    agent("opencode");
+    const peer = agent("codex");
+    await suite.sync(config, run);
+    config.targets.claude.enabled = false;
+    config.targets.codex.enabled = false;
+    outputs.pop();
+    expect((await suite.sync(config, run)).removed).toBe(0);
+    expect((await suite.diffAll(config)).map((d) => d.target)).toEqual([
+      "opencode",
+    ]);
+    expect(await uninstall(config, run)).toEqual({ removed: 1, errors: [] });
+    expect((await load()).records.map((r) => r.target)).toEqual(["codex"]);
+    expect(await readFile(peer.installedPath, "utf8")).toBe("codex");
+    config.targets.opencode.enabled = false;
+    expect(await uninstall(config, run)).toEqual({ removed: 1, errors: [] });
+  });
+
+  it("rejects disabled explicit selection before invalid manifest recovery", async () => {
+    const { config } = setup();
+    config.targets.opencode.enabled = false;
+    await writeFile(config.manifest.path, "invalid");
+    await expect(
+      suite.sync(config, { ...selected, force: true }),
+    ).rejects.toThrow(/Enable/);
+    await expect(uninstall(config, selected)).rejects.toThrow(/Enable/);
+    expect(await readFile(config.manifest.path, "utf8")).toBe("invalid");
+  });
+
+  it("blocks a forced collision with a disabled OpenCode record", async () => {
+    const { config, agent, outputs } = setup();
+    config.targets.claude.agentsHome = config.targets.opencode.agentsHome;
+    const oc = agent("opencode");
+    await suite.sync(config, selected);
+    config.targets.opencode.enabled = false;
+    outputs.length = 0;
+    agent("claude");
+    await expect(suite.sync(config, { ...run, force: true })).rejects.toThrow(
+      /physical path conflict/,
+    );
+    expect(await readFile(oc.installedPath, "utf8")).toBe("opencode");
+  });
+
+  it("refuses OpenCode removal without stored authority even at the configured destination", async () => {
+    const { config, agent, load } = setup();
+    const oc = agent("opencode");
+    await suite.sync(config, selected);
+    const manifest = await load();
+    manifest.boundary = normalizeManifestBoundary(config, false);
+    await writeFile(config.manifest.path, JSON.stringify(manifest));
+    await expect(uninstall(config, selected)).rejects.toThrow(
+      /bound OpenCode homes/,
+    );
+    await expect(suite.sync(config, selected)).rejects.toThrow(
+      /bound OpenCode homes/,
+    );
+    expect(await readFile(oc.installedPath, "utf8")).toBe("opencode");
+  });
+
+  it("retains homes after partial removal, peer uninstall and failed retirement save", async () => {
+    const { config, agent, load } = setup();
+    agent("claude");
+    agent("opencode");
+    const modified = agent("opencode", "modified");
+    await suite.sync(config, run);
+    await writeFile(modified.installedPath, "user changes");
+    expect(await uninstall(config, selected)).toMatchObject({
+      removed: 1,
+      errors: [expect.any(String)],
+    });
+    expect(await readFile(modified.installedPath, "utf8")).toBe("user changes");
+    await expectBound(config);
+    await uninstall(config, { target: "claude", dryRun: false });
+    await expectBound(config);
+    await writeFile(modified.installedPath, modified.content);
+    const result = await withManifestPersistenceFaultsForTesting(
+      (stage) => {
+        if (stage === "replacement-rename") throw new Error("blocked rename");
+      },
+      () => uninstall(config, selected),
+    );
+    expect(result.errors).toEqual([expect.stringContaining("blocked rename")]);
+    expect((await load()).records).toHaveLength(1);
+    await expectBound(config);
+    expect(await uninstall(config, selected)).toEqual({
+      removed: 1,
+      errors: [],
+    });
+    expect((await load()).boundary).toEqual(
+      normalizeManifestBoundary(config, false),
+    );
+  });
+
+  it("retires an empty binding only on selected uninstall", async () => {
+    const { config, agent, outputs, load } = setup();
+    agent("opencode");
+    await suite.sync(config, selected);
+    outputs.length = 0;
+    expect((await suite.sync(config, selected)).removed).toBe(1);
+    await uninstall(config, { target: "claude", dryRun: false });
+    await expectBound(config);
+    expect(await uninstall(config, selected)).toEqual({
+      removed: 0,
+      errors: [],
+    });
+    expect((await load()).boundary).toEqual(
+      normalizeManifestBoundary(config, false),
+    );
+  });
+
+  it.runIf(symlinks)(
+    "links OpenCode agents independently of the Codex copy rule",
+    async () => {
+      const { config, agent, load } = setup();
+      const oc = agent("opencode");
+      const codex = agent("codex");
+      expect(
+        (await suite.sync(config, { ...run, mode: "symlink" })).errors,
+      ).toEqual([]);
+      expect(path.resolve(await readlink(oc.installedPath))).toBe(
+        oc.generatedPath,
+      );
+      expect((await lstat(codex.installedPath)).isFile()).toBe(true);
+      expect((await load()).records.map((r) => r.installMode)).toEqual([
+        "symlink",
+        "copy",
+      ]);
+      expect((await suite.diffAll(config)).map((r) => r.status)).toEqual([
+        "up-to-date",
+        "up-to-date",
+      ]);
+    },
+  );
+
+  it("records the actual copy after Windows symlink permission fallback", async () => {
+    const { config, agent, load } = setup();
+    config.targets.opencode.installMode = "symlink";
+    const oc = agent("opencode");
+    const link = vi
+      .spyOn(links, "createSymlink")
+      .mockRejectedValue(Object.assign(new Error(), { code: "EPERM" }));
+    expect((await suite.sync(config, selected)).errors).toEqual([]);
+    expect(link).toHaveBeenCalledOnce();
+    expect((await lstat(oc.installedPath)).isFile()).toBe(true);
+    expect((await load()).records[0].installMode).toBe("copy");
+  });
+
+  it.runIf(symlinks)(
+    "preserves unmanaged files and dangling links during first install",
+    async () => {
+      const { config, agent, load } = setup();
+      const file = agent("opencode");
+      const link = agent("opencode", "linked");
+      await mkdir(config.targets.opencode.agentsHome, { recursive: true });
+      await writeFile(file.installedPath, "mine");
+      await symlink(
+        path.join(suite.tempDir, "missing"),
+        link.installedPath,
+        "file",
+      );
+      expect(await suite.sync(config, selected)).toMatchObject({
+        conflicts: 2,
+        errors: [],
+      });
+      expect(await readFile(file.installedPath, "utf8")).toBe("mine");
+      expect((await lstat(link.installedPath)).isSymbolicLink()).toBe(true);
+      expect((await load()).records).toEqual([]);
+    },
+  );
+
+  it.runIf(symlinks)(
+    "refuses an initial install through a symlinked home",
+    async () => {
+      const { config, agent } = setup();
+      const output = agent("opencode");
+      const home = config.targets.opencode.agentsHome;
+      await mkdir(path.dirname(home), { recursive: true });
+      await symlink(suite.tempDir, home, "dir");
+      expect((await suite.sync(config, selected)).errors).toEqual([
+        expect.stringContaining("home is a symlink"),
+      ]);
+      await expect(lstat(output.installedPath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    },
+  );
+});

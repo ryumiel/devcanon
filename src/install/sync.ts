@@ -5,6 +5,7 @@ import type {
   ManagedRecord,
   Manifest,
   ResolvedConfig,
+  Target,
 } from "../config/schema.js";
 import type { PlanAction, SyncOptions } from "../models/types.js";
 import {
@@ -26,12 +27,17 @@ import {
 } from "../validate/devcanon-runtime.js";
 import { DEVCANON_RUNTIME_SKILL_NAME } from "../validate/skills.js";
 import { cloneDirectory, copyDirectory, copyFile } from "./copy.js";
-import { verifyManagedOutputIdentity } from "./identity.js";
+import {
+  assertInstalledPathContained,
+  verifyManagedOutputIdentity,
+} from "./identity.js";
 import {
   type ManagedPathIdentity,
   ManifestIdentityError,
+  activeInstallTargets,
   assertNoManagedPathConflicts,
   managedPathTupleMatches,
+  normalizeManifestBoundary,
   normalizeManifestIdentity,
 } from "./manifest-identity.js";
 import {
@@ -61,7 +67,7 @@ export interface SyncResult {
 }
 
 export interface ReconciliationIdentity {
-  target: "claude" | "codex";
+  target: Target;
   type: "skill" | "agent";
   name: string;
   installedPath: string;
@@ -77,6 +83,7 @@ export async function sync(
   options: SyncOptions,
   provider: AcceptedProvider | (() => Promise<AcceptedProvider>),
 ): Promise<SyncResult> {
+  const active = activeInstallTargets(config, options.target, "sync");
   const totalResult: SyncResult = {
     installed: 0,
     updated: 0,
@@ -190,6 +197,10 @@ export async function sync(
   };
 
   let manifest = normalized.manifest;
+  const extend =
+    active.has("opencode") && !manifest.boundary?.opencodeSkillsHome;
+  if (extend)
+    manifest = { ...manifest, boundary: normalizeManifestBoundary(config) };
   if (foreignIndexes.length > 0) {
     manifest = {
       ...manifest,
@@ -222,10 +233,7 @@ export async function sync(
           type: record.type,
           name: recordName(record),
           installedPath: record.installedPath,
-          activity:
-            options.target === undefined || options.target === record.target
-              ? "active"
-              : "passive",
+          activity: active.has(record.target) ? "active" : "passive",
         }),
       ),
       ...prospectiveOutputs.map(
@@ -243,13 +251,17 @@ export async function sync(
 
   const plannedActions = await computePlan(
     prospectiveOutputs,
-    manifest,
+    {
+      ...manifest,
+      records: manifest.records.filter((r) => active.has(r.target)),
+    },
     config.defaults.overwritePolicy,
     options.force,
     config.defaults.cleanManagedOutputs,
     {
       claude: options.mode ?? config.targets.claude.installMode,
       codex: options.mode ?? config.targets.codex.installMode,
+      opencode: options.mode ?? config.targets.opencode.installMode,
     },
     options.target,
   );
@@ -270,7 +282,7 @@ export async function sync(
     // Bind a legacy or missing manifest before source migration. Every pure
     // validation and planning gate has passed, so a binding failure must still
     // leave the source runtime untouched.
-    if (legacy) {
+    if (legacy || extend) {
       if (loaded.snapshot) {
         await ensureAuthority();
       }
@@ -335,6 +347,11 @@ export async function sync(
             allowMissing:
               action.kind === "install" || action.kind === "remove-missing",
           });
+        } else if (
+          action.kind === "install" ||
+          action.kind === "force-overwrite"
+        ) {
+          await assertInstalledPathContained(config, action);
         }
 
         const actualInstallMode = await executeAction(action, config, options);

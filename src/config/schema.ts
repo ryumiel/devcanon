@@ -456,7 +456,7 @@ export type AgentSource = z.infer<typeof AgentSourceSchema>;
 
 // --- Manifest ---
 const ManagedRecordSchema = z.object({
-  target: z.enum(["claude", "codex"]),
+  target: z.enum(TARGETS),
   type: z.enum(["skill", "agent"]),
   // Absent only for manifests written before identity binding was introduced.
   name: z.string().min(1).optional(),
@@ -476,8 +476,16 @@ export const ManifestBoundarySchema = z
     claudeAgentsHome: z.string(),
     codexSkillsHome: z.string(),
     codexAgentsHome: z.string(),
+    opencodeSkillsHome: z.string().min(1).optional(),
+    opencodeAgentsHome: z.string().min(1).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (homes) =>
+      (homes.opencodeSkillsHome === undefined) ===
+      (homes.opencodeAgentsHome === undefined),
+    "OpenCode requires both manifest homes",
+  );
 
 export type ManifestBoundary = z.infer<typeof ManifestBoundarySchema>;
 

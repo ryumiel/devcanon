@@ -15,6 +15,7 @@ const mockedPathOrSymlinkExists = vi.mocked(pathOrSymlinkExists);
 const requestedInstallModes = {
   claude: "symlink",
   codex: "symlink",
+  opencode: "symlink",
 } satisfies RequestedInstallModes;
 
 function makeOutput(overrides: Partial<RenderedAgent> = {}): RenderedAgent {
@@ -57,7 +58,7 @@ describe("computePlan", () => {
   });
 
   it("outputs install action when path does not exist", async () => {
-    mockedPathExists.mockResolvedValue(false);
+    mockedPathOrSymlinkExists.mockResolvedValue(false);
     const output = makeOutput();
     const actions = await computePlan(
       [output],
@@ -245,7 +246,6 @@ describe("computePlan", () => {
   });
 
   it("outputs remove for stale manifest entries when cleanManagedOutputs=true", async () => {
-    // pathExists is called for the current output; pathOrSymlinkExists for the stale record
     mockedPathExists.mockResolvedValue(true);
     mockedPathOrSymlinkExists.mockResolvedValue(true);
 

@@ -1,12 +1,17 @@
 import { lstat, realpath } from "node:fs/promises";
 import { createTwoFilesPatch } from "diff";
-import type { ManagedRecord, ResolvedConfig } from "../config/schema.js";
+import type {
+  ManagedRecord,
+  ResolvedConfig,
+  Target,
+} from "../config/schema.js";
 import {
   hashDevcanonRuntimePayload,
   verifyManagedOutputIdentity,
 } from "../install/identity.js";
 import {
   ManifestIdentityError,
+  activeInstallTargets,
   managedPathTupleKey,
   managedPathTupleMatches,
   normalizeManifestIdentity,
@@ -26,10 +31,11 @@ import {
 
 export async function diffAll(
   config: ResolvedConfig,
-  targetFilter: "claude" | "codex" | undefined,
+  targetFilter: Target | undefined,
   strict: boolean,
   provider: AcceptedProvider | (() => Promise<AcceptedProvider>),
 ): Promise<DiffResult[]> {
+  const active = activeInstallTargets(config, targetFilter, "diff");
   const loaded = await loadManifestWithSnapshot(config.manifest.path);
   let normalized: ReturnType<typeof normalizeManifestIdentity>;
   try {
@@ -163,8 +169,7 @@ export async function diffAll(
   const currentPaths = new Set(outputs.map(managedPathTupleKey));
   for (const record of manifest.records) {
     if (!currentPaths.has(managedPathTupleKey(record))) {
-      const filterMatch = !targetFilter || record.target === targetFilter;
-      if (filterMatch) {
+      if (active.has(record.target)) {
         results.push({
           status: "removed",
           target: record.target,
