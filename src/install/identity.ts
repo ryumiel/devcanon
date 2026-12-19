@@ -97,9 +97,14 @@ function assertRecordMatchesOutput(
   }
 }
 
-async function assertInstalledPathContained(
+type InstallDestination = Pick<
+  ManagedRecord,
+  "target" | "type" | "installedPath"
+>;
+
+export async function assertInstalledPathContained(
   config: ResolvedConfig,
-  record: ManagedRecord,
+  record: InstallDestination,
 ): Promise<void> {
   const targetHome =
     record.type === "skill"
@@ -128,7 +133,7 @@ async function assertInstalledPathContained(
 
 async function assertNoSymlinkAncestorsToHome(
   resolvedHome: string,
-  record: ManagedRecord,
+  record: InstallDestination,
 ): Promise<void> {
   let current = path.parse(resolvedHome).root;
   const parts = path.relative(current, resolvedHome).split(path.sep);
@@ -153,7 +158,7 @@ async function assertNoSymlinkAncestorsToHome(
 
 async function assertTargetHomeIsNotSymlink(
   resolvedHome: string,
-  record: ManagedRecord,
+  record: InstallDestination,
 ): Promise<void> {
   try {
     const stat = await lstat(resolvedHome);
@@ -179,7 +184,7 @@ function isUserControlledSymlink(stat: Awaited<ReturnType<typeof lstat>>) {
 async function assertNoSymlinkParents(
   resolvedHome: string,
   resolvedInstalledPath: string,
-  record: ManagedRecord,
+  record: InstallDestination,
 ): Promise<void> {
   const parentPath = path.dirname(resolvedInstalledPath);
   const relativeParent = path.relative(resolvedHome, parentPath);
@@ -841,7 +846,7 @@ function uniqueStrings(values: string[]): string[] {
   return Array.from(new Set(values));
 }
 
-function identityError(record: ManagedRecord, reason: string): UserError {
+function identityError(record: InstallDestination, reason: string): UserError {
   return new UserError(
     `Managed output identity failure for ${record.installedPath}: ${reason}`,
   );

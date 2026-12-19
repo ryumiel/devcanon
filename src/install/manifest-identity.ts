@@ -4,7 +4,28 @@ import type {
   Manifest,
   ManifestBoundary,
   ResolvedConfig,
+  Target,
 } from "../config/schema.js";
+import { TARGETS } from "../config/schema.js";
+import { UserError } from "../utils/errors.js";
+
+export function activeInstallTargets(
+  config: ResolvedConfig,
+  filter: Target | undefined,
+  operation: "sync" | "diff" | "uninstall",
+): ReadonlySet<Target> {
+  if (filter === "opencode" && !config.targets.opencode.enabled) {
+    throw new UserError(
+      "Enable targets.opencode.enabled before selecting OpenCode.",
+    );
+  }
+  if (filter) return new Set([filter]);
+  // Legacy unfiltered uninstall also removes disabled Claude/Codex outputs.
+  if (operation === "uninstall" && !config.targets.opencode.enabled) {
+    return new Set(["claude", "codex"]);
+  }
+  return new Set(TARGETS.filter((target) => config.targets[target].enabled));
+}
 
 export class ManifestIdentityError extends Error {
   constructor(message: string) {
@@ -151,12 +172,17 @@ function formatManagedPathTuple(
  */
 export function normalizeManifestBoundary(
   config: ResolvedConfig,
+  includeOpenCode = config.targets.opencode.enabled,
 ): ManifestBoundary {
   return {
     claudeSkillsHome: path.resolve(config.targets.claude.skillsHome),
     claudeAgentsHome: path.resolve(config.targets.claude.agentsHome),
     codexSkillsHome: path.resolve(config.targets.codex.skillsHome),
     codexAgentsHome: path.resolve(config.targets.codex.agentsHome),
+    ...(includeOpenCode && {
+      opencodeSkillsHome: path.resolve(config.targets.opencode.skillsHome),
+      opencodeAgentsHome: path.resolve(config.targets.opencode.agentsHome),
+    }),
   };
 }
 
@@ -206,9 +232,15 @@ export function normalizeManifestIdentity(
   manifest: Manifest,
   config: ResolvedConfig,
 ): NormalizedManifestIdentity {
-  const boundary = normalizeManifestBoundary(config);
+  // Classify against existing authority only. A selected sync may extend
+  // this boundary after classification; diff and uninstall never extend it.
+  const expected = normalizeManifestBoundary(
+    config,
+    config.targets.opencode.enabled && !!manifest.boundary?.opencodeSkillsHome,
+  );
+  const boundary = manifest.boundary ?? expected;
   if (manifest.boundary) {
-    assertManifestBoundaryMatches(manifest.boundary, boundary);
+    assertManifestBoundaryMatches(manifest.boundary, expected);
     if (manifest.records.some((record) => record.name === undefined)) {
       throw new ManifestIdentityError(
         "Bound manifests require every record to have a name",
@@ -235,6 +267,16 @@ function targetHome(
   record: Pick<ManagedRecord, "target" | "type">,
   boundary: ManifestBoundary,
 ): string {
+  if (record.target === "opencode") {
+    if (!boundary.opencodeSkillsHome || !boundary.opencodeAgentsHome) {
+      throw new ManifestIdentityError(
+        "OpenCode record lacks bound OpenCode homes",
+      );
+    }
+    return record.type === "skill"
+      ? boundary.opencodeSkillsHome
+      : boundary.opencodeAgentsHome;
+  }
   if (record.target === "claude") {
     return record.type === "skill"
       ? boundary.claudeSkillsHome
@@ -314,5 +356,5 @@ function renderedFileName(
 }
 
 function agentSuffix(target: ManagedRecord["target"]): ".md" | ".toml" {
-  return target === "claude" ? ".md" : ".toml";
+  return target === "codex" ? ".toml" : ".md";
 }
