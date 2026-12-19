@@ -34,6 +34,48 @@ describe("loadAndValidateAgents", () => {
 
   const noSkills: LoadedSkill[] = [];
 
+  it("requires an OpenCode block only when selected", async () => {
+    await createAgentFixture(agentsDir, "custom", makeAgentYaml("custom"));
+    await expect(
+      loadAndValidateAgents(agentsDir, noSkills, true),
+    ).resolves.toHaveLength(1);
+    await expect(
+      loadAndValidateAgents(agentsDir, noSkills, { opencodeEnabled: true }),
+    ).rejects.toThrow("opencode.permissions");
+  });
+
+  it.each([
+    {},
+    { permissions: [] },
+    { permissions: "deny" },
+    { permissions: [null] },
+    { permissions: [{ action: "edit", effect: "deny" }] },
+    { permissions: [{ action: " ", resource: "*", effect: "deny" }] },
+    { permissions: [{ action: "edit", resource: "a\nb", effect: "deny" }] },
+    { permissions: [{ action: "edit", resource: "*", effect: "ignore" }] },
+    {
+      permissions: [
+        { action: "edit", resource: "*", effect: "deny", extra: true },
+      ],
+    },
+    {
+      permissions: [{ action: "edit", resource: "*", effect: "deny" }],
+      model: null,
+    },
+  ])(
+    "rejects invalid OpenCode source even in normal mode: %j",
+    async (block) => {
+      await createAgentFixture(
+        agentsDir,
+        "custom",
+        `${makeAgentYaml("custom")}\nopencode: ${JSON.stringify(block)}\n`,
+      );
+      await expect(
+        loadAndValidateAgents(agentsDir, noSkills, { opencodeEnabled: true }),
+      ).rejects.toThrow("opencode.");
+    },
+  );
+
   it("returns empty array when agents directory does not exist", async () => {
     const result = await loadAndValidateAgents(
       path.join(tempDir, "nonexistent"),

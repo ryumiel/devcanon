@@ -14,7 +14,7 @@ export interface LoadedAgent {
 }
 
 interface RenderedBase {
-  target: "claude" | "codex";
+  target: import("../config/schema.js").Target;
   name: string;
   sourcePath: string;
   installedPath: string;

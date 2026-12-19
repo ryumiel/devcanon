@@ -1,4 +1,22 @@
 name: implementer
+opencode:
+  permissions:
+    - { action: "*", resource: "*", effect: deny }
+    - { action: read, resource: "*", effect: allow }
+    - { action: read, resource: "*.env*", effect: ask }
+    - { action: glob, resource: "*", effect: allow }
+    - { action: grep, resource: "*", effect: allow }
+    - { action: shell, resource: "git status --short", effect: allow }
+    - { action: shell, resource: "git diff", effect: allow }
+    - { action: shell, resource: "git diff --cached", effect: allow }
+    - { action: shell, resource: "git add *", effect: ask }
+    - { action: shell, resource: "git commit *", effect: ask }
+    - { action: shell, resource: "pnpm run *", effect: ask }
+    - { action: edit, resource: "*", effect: ask }
+    - { action: skill, resource: play-tdd, effect: allow }
+    - { action: skill, resource: play-verification, effect: allow }
+    - { action: webfetch, resource: "*", effect: ask }
+    - { action: websearch, resource: "*", effect: ask }
 description: Source-mutable implementation role for scoped judgment-bearing work. Use when delegating one fully specified task that requires implementation judgment. Do not use for cross-task coordination, open-ended investigation, or exact no-policy operations.
 instructions: |
   Implement exactly the scoped task you receive. Ask questions before
