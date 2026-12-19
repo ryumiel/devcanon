@@ -101,6 +101,77 @@ a title or an owner report alone cannot confirm delivery. Verify eligibility
 and the observed archive result; if unavailable, retain the owner and report
 the manual step. Ledger operations perform none of these live actions.
 
+#### OpenCode V2 owner operations
+
+Use the authorized session tools on the bound service. The operations below
+identify the matching V2 API contracts (`/openapi.json`). Confirm support on
+that service before using them. Respect host denials; if an operation or its
+confirmation is unavailable, keep the row and report the exact manual step.
+Never change services, substitute a child, or use an API to bypass a tool
+restriction. Keep authentication out of the ledger.
+
+1. **Inspect.** Use `GET /api/session/{sessionID}`. Compare `data.id`,
+   absence of `parentID`, `projectID`, `location.directory`, and absence of
+   `time.archived` with the independently verified active binding. Check the
+   controller first. Recheck the host-provided actor, service and live root
+   across continuation and before each effect. Inspection can reconcile
+   pending facts but cannot create, prompt, activate or archive a session.
+2. **Prepare an authorized start.** Apply all routing checks for execution
+   intent, accepted scope, current source, dependencies, approval, capabilities
+   and missing-owner recovery. Serialize effects through the controller.
+   Persist the original complete route key, source digest, provider argument,
+   canonical issue, repository, service, controller, expected project and
+   location, and one fresh requested `ses_…` ID as pending creation before
+   sending. Keep the requested ID provisional. Stop if persistence fails.
+3. **Create once.** `POST /api/session` with that `id`, `location.directory`
+   and `metadata` containing `controller`, `repository`, `issue` and `route`
+   (a stable reference to the retained complete initial key). Omit `parentID`
+   and any work prompt. Even a successful POST can return a preexisting
+   record. Require the requested ID and a separate GET matching every root
+   and assignment field. Reject collisions with the controller or any other
+   assignment. Persist the verified `owner_session_id` and `owner_host_id`
+   (bound service) as the OpenCode owner/host mapping for routing. Keep the
+   original missing-owner key for initial release.
+4. **Recover or resume.** After interruption read the persisted ID before
+   considering another POST. Reconcile a matching record without recreating it.
+   An absent or conflicting read alone cannot resolve an uncertain attempt.
+   Retain suppression and pending evidence until the original effect is
+   resolved. Where routing permits a retry and V2 guarantees idempotence,
+   reuse the identical ID and request. Never allocate a replacement on timeout.
+   For a confirmed owner, refresh that same root and assignment. Require
+   supported evidence of waiting or resumable state, revalidate the full
+   dispatch and reporting context, and apply the initial-release-once or
+   continuation gate. Unknown or unavailable state holds release. Preserve
+   the existing approval and progress receipt guards.
+5. **Deliver.** Persist one fresh `msg_…` ID per authorized dispatch with
+   its owner, route, exact payload or verifiable reference and activation
+   decision. `POST /api/session/{ownerID}/prompt` with `id`, `text` and
+   explicit `resume`. Use `false` for queue-only delivery. Starting or waking
+   work with `true` requires the applicable execution authority and validated
+   handoff. Read `GET /api/session/{ownerID}/inbox`; match exactly one user
+   entry by `id`, `sessionID` and `payload.text`, or verify a correlated
+   message or host receipt if already consumed. Record queue acceptance
+   separately from execution, progress and approval. On lost response check
+   these observations first. An empty inbox cannot prove non-delivery.
+   Hold ambiguous effects. Any eligible retry must preserve both ID and
+   content; a changed payload needs a separately eligible dispatch.
+6. **Archive.** Apply routing's full terminal, no-pending-work, closeout,
+   resource custody and archival authority checks. Compare the complete
+   archival key, persist pending intent and refresh the bound owner before
+   `PATCH /api/session/{ownerID}` with `{"archived":true}`. Reopen that exact
+   session and verify its identity, assignment and positive `time.archived`
+   before recording success. Reconcile uncertain results by reading first.
+   Never infer checkout removal, delete messages to achieve eligibility,
+   unarchive or replace an unavailable owner.
+
+The [observation checks](../scripts/opencode-observations.mjs) compare V2
+response data with independently retained facts. `verifyRoot` takes the session
+and expected `id`, `projectID` and `directory` object. `verifyOwner` also
+requires the four metadata fields in that object; pass `true` as the third
+argument only to check an archive result. `verifyQueued` takes the inbox
+array, owner ID and saved dispatch. A failed comparison blocks confirmation.
+These checks cannot establish service identity, permission or readiness.
+
 ### Recording a wait for a predecessor merge
 
 When the remaining condition is a particular predecessor PR merge, set
