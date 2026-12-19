@@ -533,6 +533,19 @@ describe("loadConfig", () => {
     expect(result.targets.codex.skillDisplayNameSuffix).toBe("devcanon");
   });
 
+  it("keeps a multiline unknown target in a single diagnostic", async () => {
+    const configPath = await createConfigFile(
+      tempDir,
+      makeConfigYaml({ targets: { "bad\nname": null } }),
+    );
+    const diagnostic = 'unknown config field "targets.bad\\nname"';
+    await loadConfig(configPath);
+    expect(logCtx.testLogger.warnings).toEqual([
+      expect.stringContaining(diagnostic),
+    ]);
+    await expect(loadConfig(configPath, true)).rejects.toThrow(diagnostic);
+  });
+
   it("warns about unknown target fields in non-strict mode", async () => {
     const yaml = makeConfigYaml({
       targets: {

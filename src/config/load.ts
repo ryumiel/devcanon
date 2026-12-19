@@ -90,7 +90,9 @@ export async function loadConfigAtPath(
       throw new UserError(
         `Invalid config: ${[
           ...result.error.issues.map((issue) => issue.message),
-          ...unknownFields.map((field) => `unknown config field "${field}"`),
+          ...unknownFields.map(
+            (field) => `unknown config field ${JSON.stringify(field)}`,
+          ),
         ].join(", ")}`,
         configPath,
       );
@@ -98,7 +100,7 @@ export async function loadConfigAtPath(
     if (unknownFields.length > 0) {
       throw new UserError(
         `Invalid config: ${unknownFields
-          .map((field) => `unknown config field "${field}"`)
+          .map((field) => `unknown config field ${JSON.stringify(field)}`)
           .join(", ")}`,
         configPath,
       );
@@ -117,7 +119,7 @@ export async function loadConfigAtPath(
 
   for (const field of collectUnknownConfigFields(parsed)) {
     getLogger().warn(
-      `Warning: unknown config field "${field}" in ${configPath}`,
+      `Warning: unknown config field ${JSON.stringify(field)} in ${configPath}`,
     );
   }
 
