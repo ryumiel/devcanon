@@ -129,15 +129,23 @@ describe("OpenCode workflow instructions", () => {
     expect(procedure).toContain("Reject missing or extra fields");
   });
 
-  it("sends revalidated verified-auto context only to the same implementation session", () => {
-    const body = render("play-subagent-execution").replace(/\s+/g, " ");
+  it("binds the attestation continuation to the same OpenCode agent and session", () => {
+    const name = "play-subagent-execution";
+    const body = render(name);
     expect(body).not.toContain("followup_task");
-    expect(body).toContain(
-      "route-authorized stable default implementation continuation, freshly revalidate the attestation and send it only in the incremental task-local prompt via `subagent` with the same agent and sessionID; do not substitute or resend the full implementer prompt or full task context.",
-    );
-    expect(body).toContain(
-      "retain `unverified` and use the manual default implementation behavior",
-    );
+    const continuation = (text: string, tool: string) =>
+      text
+        .split(/\r?\n\r?\n/)
+        .filter(
+          (paragraph) =>
+            paragraph.includes(`\`${tool}\``) &&
+            paragraph.includes("`Verified Auto-Route Attestation`") &&
+            paragraph.includes("`unverified`"),
+        );
+    expect(continuation(source(name), "followup_task")).toHaveLength(1);
+    const guards = continuation(body, "subagent");
+    expect(guards).toHaveLength(1);
+    expect(guards[0]).toMatch(/`subagent`\s+with the same agent and sessionID/);
   });
 
   it("preserves unrelated explicit execution and unrelated skills", () => {

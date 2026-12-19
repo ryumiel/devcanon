@@ -207,6 +207,8 @@ glossaries in
 - `{{model-codex:efficient}}`, `{{model-codex:balanced}}`,
   `{{model-codex:frontier}}` for prose passed to an explicit Codex execution
   primitive, regardless of the rendered artifact target.
+- `{{model-opencode:balanced}}` for explicit OpenCode execution. Even in a
+  Claude artifact, this selects the OpenCode model and its configured variant.
 - `{{tool:<key>}}` for tool names that differ across targets, e.g.
   `{{tool:task-tracker}}` → `TodoWrite` (Claude) / `update_plan`
   (Codex).
@@ -216,8 +218,8 @@ glossaries in
 
 Rules:
 
-- Only `model:`, `model-codex:`, `tool:`, and `file:` namespaces are permitted;
-  other namespaces are rejected at render time.
+- The renderer rejects namespaces outside the
+  [skills specification's list](../specs/skills.md#placeholders).
 - Escape with a leading backslash: `\{{tool:task-tracker}}`.
 - Placeholders inside fenced code blocks (backtick or tilde) are
   not substituted.

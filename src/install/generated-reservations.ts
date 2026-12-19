@@ -5,8 +5,17 @@ import { UserError } from "../utils/errors.js";
 
 type Destination = Pick<
   ManagedRecord,
-  "installedPath" | "target" | "type" | "name" | "generatedPath"
->;
+  "installedPath" | "target" | "type" | "name" | "sourcePath" | "generatedPath"
+> &
+  Partial<Pick<ManagedRecord, "installMode">>;
+
+// Legacy symlinks may still point directly at the source skill directory.
+function backingPath(record: Destination) {
+  return (
+    record.generatedPath ??
+    (record.installMode === "symlink" ? record.sourcePath : null)
+  );
+}
 
 function contains(ancestor: string, descendant: string): boolean {
   const relative = path.relative(ancestor, descendant);
@@ -42,16 +51,17 @@ export function assertGeneratedMutationReservations(
   }
   for (const record of records) {
     const installed = path.resolve(record.installedPath);
+    const backing = backingPath(record);
     for (const mutation of mutationInventory) {
       // A previous generatedDir can be nested under a different host's current root.
       if (
         kind === "Managed installation" &&
-        record.target !== mutation.target &&
-        record.generatedPath &&
-        pathsOverlapByComponent(record.generatedPath, mutation.path)
+        (record.target !== mutation.target || record.generatedPath === null) &&
+        backing !== null &&
+        pathsOverlapByComponent(backing, mutation.path)
       ) {
         throw new UserError(
-          `${mutation.target} ${mutation.kind} ${mutation.path} overlaps ${record.target} generated output ${record.generatedPath}`,
+          `${mutation.target} ${mutation.kind} ${mutation.path} overlaps ${record.target} ${record.generatedPath === null ? "linked source" : "generated output"} ${backing}`,
           config.manifest.path,
           "Keep generated trees separate when changing the generated directory.",
         );
@@ -79,16 +89,16 @@ export function assertBackingPathsReserved(
   config: ResolvedConfig,
 ): void {
   for (const record of records) {
-    if (!record.generatedPath) continue;
+    const backing = backingPath(record);
+    if (backing === null) continue;
     for (const destination of destinations) {
-      if (destination.target === record.target) continue;
-      if (
-        pathsOverlapByComponent(destination.installedPath, record.generatedPath)
-      ) {
+      if (destination.target === record.target && record.generatedPath !== null)
+        continue;
+      if (pathsOverlapByComponent(destination.installedPath, backing)) {
         throw new UserError(
-          `${destination.target} installation path ${destination.installedPath} overlaps ${record.target} generated output ${record.generatedPath}`,
+          `${destination.target} installation path ${destination.installedPath} overlaps ${record.target} ${record.generatedPath === null ? "linked source" : "generated output"} ${backing}`,
           config.manifest.path,
-          "Keep installation paths separate from other targets' generated outputs.",
+          "Keep installation paths separate from linked sources and peer generated outputs.",
         );
       }
     }

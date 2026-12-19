@@ -35,3 +35,39 @@ it("reserves manifest controls even when the installation has no records", () =>
     ).toThrow("Manifest control path");
   }
 });
+
+it("reserves a source only while an installed link depends on it", () => {
+  const config = makeResolvedConfig(path.resolve("fixture"));
+  const sourcePath = path.join(
+    config.library.generatedDir,
+    "opencode",
+    "skills",
+    "guide",
+  );
+  const check = (installMode: "copy" | "symlink") =>
+    assertGeneratedMutationReservations(
+      [
+        {
+          target: "claude",
+          type: "skill",
+          name: "guide",
+          sourcePath,
+          generatedPath: null,
+          installedPath: path.join(config.targets.claude.skillsHome, "guide"),
+          installMode,
+        },
+      ],
+      [
+        {
+          kind: "stale-cleanup-root",
+          target: "opencode",
+          type: "skill",
+          path: path.dirname(sourcePath),
+        },
+      ],
+      config,
+      "Managed installation",
+    );
+  expect(() => check("copy")).not.toThrow();
+  expect(() => check("symlink")).toThrow("overlaps claude linked source");
+});

@@ -20,6 +20,15 @@ OpenCode. Each target owns its generated instructions, native model and
 permission settings, and installed files. Render from the shared library
 directly. A Codex artifact is never an input to the OpenCode renderer.
 
+Extend the closed placeholder namespace set in [ADR-0005](adr-0005-per-target-skill-rendering.md)
+and [ADR-0006](adr-0006-tool-and-file-placeholders.md) with `model-opencode`.
+A skill rendered for another client can still direct work to OpenCode.
+Resolving `model` against the artifact target in that instruction could
+select a model from the wrong provider or lose the configured variant.
+Like `model-codex`, `model-opencode` binds to the named execution host
+regardless of the artifact target. The [skills specification](../specs/skills.md#placeholders)
+defines the syntax and supported profiles.
+
 The executing workflow checks the required role, model and operations against
 the live host before delegation. If the host cannot establish a required
 property, the workflow stops that route and identifies the missing evidence.

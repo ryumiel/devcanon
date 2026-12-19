@@ -17,6 +17,7 @@ import {
   createSkillFixture,
   makeAgentYaml,
   makeConfigYaml,
+  makeManifestJson,
   makeResolvedConfig,
 } from "../__test-helpers__/fixtures.js";
 import { useSyncFixture } from "../__test-helpers__/sync-fixture.js";
@@ -193,6 +194,93 @@ describe("OpenCode manifest lifecycle", () => {
       expect(await readlink(installed)).toBe(backing);
       expect(await readFile(installed)).toEqual(bytes);
       expect(await readFile(config.manifest.path)).toEqual(manifest);
+    },
+  );
+
+  async function seedSourceLink(config: ResolvedConfig, sourcePath: string) {
+    const installedPath = path.join(config.targets.claude.skillsHome, "guide");
+    await mkdir(path.dirname(installedPath), { recursive: true });
+    await symlink(sourcePath, installedPath, "dir");
+    const contents = await readFile(
+      path.join(installedPath, "SKILL.md"),
+      "utf8",
+    );
+    const record = {
+      name: "guide",
+      target: "claude",
+      type: "skill",
+      installMode: "symlink",
+      sourcePath,
+      generatedPath: null,
+      installedPath,
+      timestamp: new Date().toISOString(),
+      contentHash: sha256(contents),
+    };
+    const existing = await loadManifest(config.manifest.path);
+    const manifest = makeManifestJson([...existing.records, record], {
+      boundary: normalizeManifestBoundary(config),
+    });
+    await writeFile(config.manifest.path, manifest);
+    return async (expectedManifest = manifest) => {
+      expect(path.resolve(await readlink(installedPath))).toBe(sourcePath);
+      expect(await readFile(path.join(installedPath, "SKILL.md"), "utf8")).toBe(
+        contents,
+      );
+      expect(await readFile(config.manifest.path, "utf8")).toBe(
+        expectedManifest,
+      );
+    };
+  }
+
+  it.runIf(symlinks)(
+    "keeps a source-linked legacy skill out of preview and sync cleanup",
+    async () => {
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true },
+      });
+      const source = await createSkillFixture(
+        path.join(config.library.generatedDir, "opencode", "skills"),
+        "guide",
+      );
+      const preserved = await seedSourceLink(config, source);
+      await expect(preview(config)).rejects.toThrow(
+        "overlaps claude linked source",
+      );
+      for (const dryRun of [true, false]) {
+        await expect(
+          suite.sync(config, { ...selected, dryRun, force: true }),
+        ).rejects.toThrow("overlaps claude linked source");
+      }
+      await preserved();
+    },
+  );
+
+  it.runIf(symlinks)(
+    "protects a legacy link against forced replacement and selected removal",
+    async () => {
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true },
+      });
+      await createSkillFixture(config.library.skillsDir, "guide");
+      await suite.sync(config, selected);
+      const preserved = await seedSourceLink(
+        config,
+        path.join(config.targets.opencode.skillsHome, "guide"),
+      );
+      await expect(uninstall(config, selected)).rejects.toThrow(
+        "overlaps claude linked source",
+      );
+      await preserved();
+      const manifest = await loadManifest(config.manifest.path);
+      manifest.records = manifest.records.filter(
+        (record) => record.target === "claude",
+      );
+      const before = JSON.stringify(manifest);
+      await writeFile(config.manifest.path, before);
+      await expect(
+        suite.sync(config, { ...selected, force: true, mode: "copy" }),
+      ).rejects.toThrow("overlaps claude linked source");
+      await preserved(before);
     },
   );
 

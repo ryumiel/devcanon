@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, it } from "vitest";
+import { readAgentSemanticRoleOwner } from "../__test-helpers__/agent-routing-policy.js";
 import { loadConfig } from "../config/load.js";
 import type { LoadedAgent } from "../models/types.js";
 import { sha256 } from "../utils/hash.js";
@@ -10,7 +11,7 @@ import { renderCodexAgent } from "./codex.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { renderOpenCodeAgent } from "./opencode.js";
 
-it("renders the seven native subagents without changing peer output", async () => {
+it("renders the semantic role catalog as native subagents without changing peer output", async () => {
   const config = await loadConfig(path.resolve("devcanon.config.yaml"), true);
   config.targets.opencode.enabled = true;
   for (const [profile, entry] of Object.entries(config.modelProfiles)) {
@@ -22,15 +23,10 @@ it("renders the seven native subagents without changing peer output", async () =
     strict: true,
     opencodeEnabled: true,
   });
-  expect(agents.map((agent) => agent.name).sort()).toEqual([
-    "architect",
-    "assessor",
-    "deep-reviewer",
-    "executor",
-    "implementer",
-    "investigator",
-    "reviewer",
-  ]);
+  const roles = await readAgentSemanticRoleOwner();
+  expect(agents.map((agent) => agent.name).sort()).toEqual(
+    roles.map((role) => role.name).sort(),
+  );
   for (const agent of agents) {
     const { name, source } = agent;
     const out = renderOpenCodeAgent(agent, skillMap, config);

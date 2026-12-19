@@ -564,6 +564,13 @@ provider together. The runtime has no `SKILL.md` and must never appear as an
 invocable skill. Compatibility directories discovered by OpenCode supply no
 additional runtime search paths.
 
+For a mixed installation, verify that `runtime config path` identifies the
+installed sibling catalog and `runtime config get` preserves an explicit
+OpenCode variant. A Codex lookup must also succeed with the same projected
+profiles. Both commands validate the entire catalog against the
+[configuration contract](configuration.md), including optional OpenCode
+bindings on the implementation profile.
+
 Verify a native helper from an unrelated working directory without overrides
 or a global CLI. Check contract major 1 and the resolved sibling path in both
 modes. With both permitted siblings unavailable, a healthy Claude or Codex

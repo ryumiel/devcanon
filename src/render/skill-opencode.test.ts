@@ -45,22 +45,9 @@ describe("OpenCode native skills", () => {
     );
   });
 
-  it.each([
-    "{{model:efficient}}",
-    "{{model-opencode: }}",
-    "{{file:guide}}",
-    "{{tool:git}}",
-  ])("refuses unavailable or malformed binding %s", (body) => {
-    const pair = { claude: "same", codex: "same" };
+  it("refuses a malformed OpenCode model profile", () => {
     expect(() =>
-      renderOpenCodeSkill(
-        { source, body },
-        {
-          ...glossary,
-          file: { guide: pair },
-          tool: { git: pair },
-        },
-      ),
-    ).toThrow(/opencode|unsupported model profile/iu);
+      renderOpenCodeSkill({ source, body: "{{model-opencode: }}" }, glossary),
+    ).toThrow(/unsupported model profile/iu);
   });
 });

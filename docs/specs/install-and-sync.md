@@ -194,7 +194,9 @@ installations against the same selected cleanup roots. Both commands
 reserve the manifest, its lock and other targets' recorded generated paths
 against generated mutations, including after `generatedDir` changes. In the reverse
 direction, `sync` and `uninstall` reject active installation paths that
-overlap another target's recorded generated output. Force and overwrite
+overlap another target's recorded generated output. Both directions also
+protect `sourcePath` for a legacy symlink with `generatedPath: null` because
+that link still depends on the source itself. Force and overwrite
 policies cannot override this protection. For installation paths conflicting
 with renderer mutations, the error identifies the authoritative
 `selected-output` or `stale-cleanup-root` entry and both resolved paths. This
