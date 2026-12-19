@@ -62,6 +62,7 @@ export async function validateAction(
 
   const skills = await loadAndValidateSkills(config.library.skillsDir, {
     targets: selectedSkillTargets(config),
+    modelProfiles: config.modelProfiles,
     diagnostics: {
       enabled: true,
       strict,

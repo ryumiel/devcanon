@@ -186,8 +186,10 @@ output nor adds a replacement record.
 The source-driven renderer supplies the authoritative ordered inventory of
 selected output paths and selected agent/skill stale-cleanup roots for the
 invocation. After record-only reconciliation and read-only output projection,
-sync rejects a reconciled-away foreign path that equals, contains, or is
-contained by any inventory entry. The error identifies the authoritative
+sync rejects any retained installation path, prospective installation path
+or reconciled-away foreign path that equals, contains, or is contained by
+any inventory entry. This protects even a passive peer installed under a
+selected target's cleanup root. The error identifies the authoritative
 `selected-output` or `stale-cleanup-root` entry and both resolved paths. This
 gate applies to dry and real sync before legacy binding or save, writable
 rendering, plan construction or preview, execution, result emission, or final

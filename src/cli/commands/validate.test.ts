@@ -121,6 +121,22 @@ describe("validateAction", () => {
     );
   });
 
+  it("requires explicit OpenCode bindings in active peer prose only", async () => {
+    const token = "{{model-opencode:balanced}}";
+    const header =
+      "---\nname: example\ndescription: Test explicit model.\n---\n";
+    const dir = await createSkillFixture(
+      skillsDir,
+      "example",
+      `${header}\\${token}\n\n\`\`\`\n${token}\n\`\`\`\n`,
+    );
+    await validateAction({}, makeCommand());
+    await writeFile(path.join(dir, "SKILL.md"), `${header}${token}\n`);
+    await expect(validateAction({}, makeCommand())).rejects.toThrow(
+      "modelProfiles.balanced.opencode",
+    );
+  });
+
   it("fails validation when the fixed runtime is missing", async () => {
     await rm(path.join(skillsDir, "devcanon-runtime"), {
       recursive: true,

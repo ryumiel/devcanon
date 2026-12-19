@@ -220,10 +220,17 @@ export async function sync(
     options.target,
   );
   const { outputs: prospectiveOutputs, mutationInventory } = projection;
-  assertReconciledForeignGeneratedMutationReservations(
+  assertGeneratedMutationReservations(
     reconciledForeignRecords,
     mutationInventory,
     config,
+    "Reconciled foreign",
+  );
+  assertGeneratedMutationReservations(
+    [...manifest.records, ...prospectiveOutputs],
+    mutationInventory,
+    config,
+    "Managed installation",
   );
   assertManagedPathConflicts(
     [
@@ -513,23 +520,29 @@ function assertReconciledForeignControlReservations(
   }
 }
 
-function assertReconciledForeignGeneratedMutationReservations(
-  records: readonly ManagedRecord[],
+function assertGeneratedMutationReservations(
+  records: readonly Pick<
+    ManagedRecord,
+    "installedPath" | "target" | "type" | "name"
+  >[],
   mutationInventory: readonly RenderMutation[],
   config: ResolvedConfig,
+  kind: "Reconciled foreign" | "Managed installation",
 ): void {
   for (const record of records) {
-    const foreignPath = path.resolve(record.installedPath);
+    const installed = path.resolve(record.installedPath);
     for (const mutation of mutationInventory) {
-      if (!pathsOverlapByComponent(foreignPath, mutation.path)) continue;
+      if (!pathsOverlapByComponent(installed, mutation.path)) continue;
       const mutationIdentity =
         mutation.kind === "selected-output"
           ? `${mutation.target}/${mutation.type}/${mutation.name}`
           : `${mutation.target}/${mutation.type} stale-cleanup`;
       throw new UserError(
-        `Reconciled foreign path overlaps renderer mutation inventory: ${foreignPath} (${record.target}/${record.type}/${recordName(record)}) and ${mutation.kind} ${mutation.path} (${mutationIdentity})`,
+        `${kind} path overlaps renderer mutation inventory: ${installed} (${record.target}/${record.type}/${recordName(record)}) and ${mutation.kind} ${mutation.path} (${mutationIdentity})`,
         config.manifest.path,
-        "Move the foreign manifest record away from selected generated outputs and cleanup roots before retrying reconciliation.",
+        kind === "Reconciled foreign"
+          ? "Move the foreign manifest record away from selected generated outputs and cleanup roots before retrying reconciliation."
+          : "Keep generated outputs and cleanup roots separate from installed paths.",
       );
     }
   }
@@ -564,7 +577,7 @@ function reconciliationIdentity(record: ManagedRecord): ReconciliationIdentity {
   };
 }
 
-function recordName(record: ManagedRecord): string {
+function recordName(record: Pick<ManagedRecord, "name">): string {
   if (record.name === undefined) {
     throw new Error("Managed manifest record is missing its normalized name");
   }

@@ -83,6 +83,7 @@ export function collectMissingRequiredSkillErrors(
 interface LoadAndValidateSkillsOptions {
   diagnostics?: SkillValidationDiagnosticsOptions;
   targets?: readonly Target[];
+  modelProfiles?: ModelProfiles;
 }
 
 export function selectedSkillTargets(config: ResolvedConfig, filter?: Target) {
@@ -194,6 +195,7 @@ export async function loadAndValidateSkills(
       parsed.body,
       options.targets ?? ["claude", "codex"],
       skillMdPath,
+      options.modelProfiles,
     );
     if (placeholderErrors.length > 0) {
       activeModelErrorPaths.add(skillMdPath);
@@ -289,6 +291,7 @@ export function collectActiveModelPlaceholderErrors(
   body: string,
   targets: readonly Target[],
   sourceFilePath: string,
+  modelProfiles?: ModelProfiles,
 ): string[] {
   const errors: string[] = [];
   for (const target of targets) {
@@ -316,14 +319,23 @@ export function collectActiveModelPlaceholderErrors(
               : namespace === "model-opencode"
                 ? "opencode"
                 : target;
+          if (seenTokens.has(token)) continue;
+          seenTokens.add(token);
           if (
-            seenTokens.has(token) ||
-            (profile.success &&
-              (profile.data !== "implementation" || modelTarget !== "claude"))
+            profile.success &&
+            (profile.data !== "implementation" || modelTarget !== "claude")
           ) {
+            if (
+              namespace === "model-opencode" &&
+              modelProfiles &&
+              !modelProfiles[profile.data].opencode
+            ) {
+              errors.push(
+                `Skill "${skillName}" (${target}): missing modelProfiles.${profile.data}.opencode binding for "${token}" (source: ${sourceFilePath})`,
+              );
+            }
             continue;
           }
-          seenTokens.add(token);
           const supported = ModelProfileSchema.options
             .filter(
               (profile) =>

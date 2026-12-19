@@ -11,7 +11,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canCreateSymlinks,
+  createAgentFixture,
   createSkillFixture,
+  makeAgentYaml,
   makeResolvedConfig,
 } from "../__test-helpers__/fixtures.js";
 import { useSyncFixture } from "../__test-helpers__/sync-fixture.js";
@@ -35,6 +37,38 @@ const selected = { ...run, target: "opencode" } as const;
 describe("OpenCode manifest lifecycle", () => {
   const suite = useSyncFixture();
   afterEach(() => vi.restoreAllMocks());
+
+  it("reserves a retained Codex install against OpenCode stale cleanup before binding", async () => {
+    const home = path.join(suite.tempDir, "generated", "opencode", "agents");
+    const config = makeResolvedConfig(suite.tempDir, {
+      opencode: { enabled: true },
+      codex: { agentsHome: home },
+    });
+    await createAgentFixture(
+      config.library.agentsDir,
+      "helper",
+      makeAgentYaml("helper", {
+        capability: "balanced",
+        opencode: {
+          permissions: [{ action: "*", resource: "*", effect: "deny" }],
+        },
+      }),
+    );
+    await suite.sync(config, { ...run, target: "codex" });
+    const installed = path.join(home, "helper.toml");
+    const before = await readFile(installed);
+    const manifest = await readFile(config.manifest.path);
+    const entries = await readdir(suite.tempDir);
+    for (const dryRun of [false, true]) {
+      await expect(
+        suite.sync(config, { ...selected, dryRun, force: true }),
+      ).rejects.toThrow(/overlaps renderer mutation inventory/);
+      expect(await readFile(installed)).toEqual(before);
+      expect(await readFile(config.manifest.path)).toEqual(manifest);
+      expect(await readdir(suite.tempDir)).toEqual(entries);
+      expect(await readdir(home)).toEqual(["helper.toml"]);
+    }
+  });
 
   it("protects disabled peers from cleanup on an empty projection", async () => {
     const { config, agent, outputs, load } = setup();
