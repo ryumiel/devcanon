@@ -29,6 +29,7 @@ import { cloneDirectory, copyDirectory, copyFile } from "./copy.js";
 import {
   assertBackingPathsReserved,
   assertGeneratedMutationReservations,
+  assertInstallOutsidePeerPreviews,
   assertRuntimeRepairReservations,
   foreignReservations,
   pathsOverlapByComponent,
@@ -225,6 +226,7 @@ export async function sync(
     manifest.records,
     config,
   );
+  assertInstallOutsidePeerPreviews(prospectiveOutputs, config);
   assertManagedPathConflicts(
     [
       ...manifest.records.map(

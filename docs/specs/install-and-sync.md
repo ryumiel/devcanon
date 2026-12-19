@@ -197,11 +197,13 @@ manifest, its lock, installed destinations and backing paths before repair
 or binding. This protects even a passive peer installed under a
 selected target's cleanup root. Standalone `render` checks recorded
 installations against the same selected cleanup roots. Both commands
-reserve the manifest, its lock and other targets' linked files against
-generated mutations, including after `generatedDir` changes. In the reverse
-direction, `sync` and `uninstall` reject active installation paths that
-overlap another target's linked files or recorded output in its current
-generated tree. An old preview outside that tree is disposable when the
+reserve the manifest, its lock and linked files against generated mutations.
+Only the current output of the same target and type may refresh its own
+link. After `generatedDir` changes, cleanup must preserve older linked files.
+In the reverse direction, `sync` and `uninstall` reject installation paths
+that overlap linked files. New installations must stay outside current
+peer preview trees, even before a peer is installed.
+An old preview outside that tree is disposable when the
 installation is a copy. Both directions also
 protect `sourcePath` for a legacy symlink with `generatedPath: null` because
 that link still depends on the source itself. Force and overwrite

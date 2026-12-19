@@ -4,6 +4,7 @@ import { makeResolvedConfig } from "../__test-helpers__/fixtures.js";
 import {
   assertBackingPathsReserved,
   assertGeneratedMutationReservations,
+  assertInstallOutsidePeerPreviews,
   pathsOverlapByComponent,
 } from "./generated-reservations.js";
 
@@ -40,8 +41,13 @@ it("releases an old preview after a copy install but preserves a live link", () 
     );
   expect(() => check("copy")).not.toThrow();
   expect(() => check("symlink")).toThrow("overlaps claude generated output");
+  expect(() =>
+    assertInstallOutsidePeerPreviews([destination], config),
+  ).not.toThrow();
   config.library.generatedDir = path.resolve("old");
-  expect(() => check("copy")).toThrow("overlaps claude generated output");
+  expect(() => assertInstallOutsidePeerPreviews([destination], config)).toThrow(
+    "overlaps claude generated output",
+  );
 });
 
 it("reserves manifest controls even when the installation has no records", () => {

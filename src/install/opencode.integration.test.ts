@@ -80,7 +80,10 @@ describe("OpenCode manifest lifecycle", () => {
       codex: { agentsHome: home },
     });
     await addHelper(config);
+    const root = config.library.generatedDir;
+    config.library.generatedDir = path.join(suite.tempDir, "previous");
     await suite.sync(config, { ...run, target: "codex" });
+    config.library.generatedDir = root;
     const installed = path.join(home, "helper.toml");
     const before = await readFile(installed);
     const manifest = await readFile(config.manifest.path);
@@ -124,9 +127,24 @@ describe("OpenCode manifest lifecycle", () => {
     },
   );
 
-  it.runIf(symlinks)(
-    "preserves a peer link when a new cleanup root contains its old generated tree",
-    async () => {
+  it("preserves a preview even before the peer is installed", async () => {
+    const home = path.join(suite.tempDir, "generated", "claude", "agents");
+    const config = makeResolvedConfig(suite.tempDir, {
+      opencode: { enabled: true, agentsHome: home },
+    });
+    await addHelper(config);
+    await suite.renderAll(config, true, false, "claude");
+    const file = path.join(home, "helper.md");
+    const before = await readFile(file);
+    await expect(
+      suite.sync(config, { ...selected, force: true, mode: "copy" }),
+    ).rejects.toThrow("overlaps claude generated output root");
+    expect(await readFile(file)).toEqual(before);
+  });
+
+  it.runIf(symlinks).each(["claude", "opencode"] as const)(
+    "preserves a %s link when a new cleanup root contains its old generated tree",
+    async (target) => {
       const config = makeResolvedConfig(suite.tempDir, {
         opencode: { enabled: true },
       });
@@ -138,9 +156,9 @@ describe("OpenCode manifest lifecycle", () => {
         "old",
       );
       await addHelper(config);
-      await suite.sync(config, { ...run, target: "claude", mode: "symlink" });
+      await suite.sync(config, { ...run, target, mode: "symlink" });
       const installed = path.join(
-        config.targets.claude.agentsHome,
+        config.targets[target].agentsHome,
         "helper.md",
       );
       const backing = await readlink(installed);
@@ -148,12 +166,12 @@ describe("OpenCode manifest lifecycle", () => {
       const manifest = await readFile(config.manifest.path);
       config.library.generatedDir = root;
       await expect(preview(config)).rejects.toThrow(
-        "overlaps claude generated output",
+        `overlaps ${target} generated output`,
       );
       for (const dryRun of [true, false]) {
         await expect(
           suite.sync(config, { ...selected, dryRun, force: true }),
-        ).rejects.toThrow("overlaps claude generated output");
+        ).rejects.toThrow(`overlaps ${target} generated output`);
       }
       expect(await readlink(installed)).toBe(backing);
       expect(await readFile(installed)).toEqual(bytes);

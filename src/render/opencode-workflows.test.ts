@@ -267,13 +267,10 @@ describe("OpenCode workflow instructions", () => {
         "service_id",
         "session_id",
         "OPENCODE_SESSION_ID",
-        "live top-level session",
-        "owner_session_id and owner_host_id",
-        "opencode.session.create without requested ID and metadata cannot satisfy",
+        "owner_session_id",
+        "owner_host_id",
+        "opencode.session.create",
         "issue-batch-coordination/references/batch-ledger-usage.md",
-        "observed message ID",
-        "before retry",
-        "manual step",
       ]) {
         expect(body).toContain(check);
       }

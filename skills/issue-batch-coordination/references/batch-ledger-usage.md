@@ -146,11 +146,12 @@ restriction. Keep authentication out of the ledger.
 5. **Deliver.** Persist one fresh `msg_…` ID per authorized dispatch with
    its owner, route, exact payload or verifiable reference and activation
    decision. `POST /api/session/{ownerID}/prompt` with `id`, `text` and
-   explicit `resume`. Use `false` for queue-only delivery. Starting or waking
-   work with `true` requires the applicable execution authority and validated
+   explicit `resume`. Use `false` to submit without activating the owner.
+   This does not specify delivery ordering; `delivery` defaults to `steer`.
+   Starting or waking work with `true` requires the applicable execution authority and validated
    handoff. Read `GET /api/session/{ownerID}/inbox`; match exactly one user
    entry by `id`, `sessionID` and `payload.text`, or verify a correlated
-   message or host receipt if already consumed. Record queue acceptance
+   message or host receipt if already consumed. Record inbox acceptance
    separately from execution, progress and approval. On lost response check
    these observations first. An empty inbox cannot prove non-delivery.
    Hold ambiguous effects. Any eligible retry must preserve both ID and

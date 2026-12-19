@@ -293,7 +293,7 @@ try {
     await save({ pending_effect: null, last_queued_message: dispatch.id });
   }
   console.log(
-    "Two distinct queued deliveries to the same owner; retries deduplicated",
+    "Two distinct inbox entries without owner activation; retries deduplicated",
   );
   // The fixture is abandoned. Cancel only the synthetic prompts created here;
   // this is never a recovery or archival operation on a user's queue.

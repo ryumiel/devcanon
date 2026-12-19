@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { ManagedRecord, ResolvedConfig } from "../config/schema.js";
+import { TARGETS } from "../config/schema.js";
 import type { RenderMutation } from "../render/pipeline.js";
 import { UserError } from "../utils/errors.js";
 import {
@@ -15,18 +16,21 @@ type Destination = Pick<
 > &
   Partial<Pick<ManagedRecord, "installMode">>;
 
-function backingPath(record: Destination, config: ResolvedConfig) {
-  if (record.installMode === "symlink")
-    return record.generatedPath ?? record.sourcePath;
-  // A copy is independent of previews left behind by an earlier generatedDir.
-  const root = path.resolve(
+function backingPath(record: Destination) {
+  return record.installMode === "symlink"
+    ? (record.generatedPath ?? record.sourcePath)
+    : null;
+}
+
+function currentOutput(record: Destination, config: ResolvedConfig) {
+  if (!record.generatedPath) return false;
+  const expected = path.resolve(
     config.library.generatedDir,
     record.target,
     `${record.type}s`,
+    path.basename(record.installedPath),
   );
-  return record.generatedPath && contains(root, record.generatedPath)
-    ? record.generatedPath
-    : null;
+  return path.relative(expected, record.generatedPath) === "";
 }
 
 /** Invocation-only reservations, never records to persist or adopt. */
@@ -68,7 +72,7 @@ export function assertRuntimeRepairReservations(
   ]);
   for (const record of records) {
     protectedPaths.add(record.installedPath);
-    const backing = backingPath(record, config);
+    const backing = backingPath(record);
     if (backing !== null) protectedPaths.add(backing);
   }
   for (const leaf of leaves) {
@@ -107,12 +111,17 @@ export function assertGeneratedMutationReservations(
   }
   for (const record of records) {
     const installed = path.resolve(record.installedPath);
-    const backing = backingPath(record, config);
+    const backing = backingPath(record);
+    const current = backing !== null && currentOutput(record, config);
     for (const mutation of mutationInventory) {
       // A previous generatedDir can be nested under a different host's current root.
       if (
         kind === "Managed installation" &&
-        (record.target !== mutation.target || record.generatedPath === null) &&
+        !(
+          current &&
+          record.target === mutation.target &&
+          record.type === mutation.type
+        ) &&
         backing !== null &&
         pathsOverlapByComponent(backing, mutation.path)
       ) {
@@ -145,17 +154,39 @@ export function assertBackingPathsReserved(
   config: ResolvedConfig,
 ): void {
   for (const record of records) {
-    const backing = backingPath(record, config);
+    const backing = backingPath(record);
     if (backing === null) continue;
     for (const destination of destinations) {
-      if (destination.target === record.target && record.generatedPath !== null)
-        continue;
       if (pathsOverlapByComponent(destination.installedPath, backing)) {
         throw new UserError(
           `${destination.target} installation path ${destination.installedPath} overlaps ${record.target} ${record.generatedPath === null ? "linked source" : "generated output"} ${backing}`,
           config.manifest.path,
           "Keep installation paths separate from linked sources and peer generated outputs.",
         );
+      }
+    }
+  }
+}
+
+/** A preview can exist before the first installation creates a record. */
+export function assertInstallOutsidePeerPreviews(
+  destinations: readonly Destination[],
+  config: ResolvedConfig,
+) {
+  for (const target of TARGETS) {
+    for (const type of ["skills", "agents"]) {
+      const root = path.resolve(config.library.generatedDir, target, type);
+      for (const output of destinations) {
+        if (
+          output.target !== target &&
+          pathsOverlapByComponent(output.installedPath, root)
+        ) {
+          throw new UserError(
+            `${output.target} installation path ${output.installedPath} overlaps ${target} generated output root ${root}`,
+            config.manifest.path,
+            "Keep installation homes outside current preview trees.",
+          );
+        }
       }
     }
   }
