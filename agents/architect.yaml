@@ -1,5 +1,6 @@
 name: architect
 opencode:
+  modelProfile: frontier
   permissions:
     - { action: "*", resource: "*", effect: deny }
     - { action: read, resource: "*", effect: allow }

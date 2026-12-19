@@ -1,5 +1,6 @@
 name: executor
 opencode:
+  modelProfile: efficient
   permissions:
     - { action: "*", resource: "*", effect: deny }
     - { action: read, resource: "*", effect: allow }

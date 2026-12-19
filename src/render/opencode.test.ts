@@ -13,6 +13,9 @@ import { renderOpenCodeAgent } from "./opencode.js";
 it("renders the seven native subagents without changing peer output", async () => {
   const config = await loadConfig(path.resolve("devcanon.config.yaml"), true);
   config.targets.opencode.enabled = true;
+  for (const [profile, entry] of Object.entries(config.modelProfiles)) {
+    entry.opencode = `fixture/${profile}#test`;
+  }
   const skills = await loadAndValidateSkills(config.library.skillsDir);
   const skillMap = new Map(skills.map((skill) => [skill.name, skill]));
   const agents = await loadAndValidateAgents(config.library.agentsDir, skills, {
@@ -50,6 +53,7 @@ it("renders the seven native subagents without changing peer output", async () =
     expect(frontmatter).toStrictEqual({
       description: source.description,
       mode: "subagent",
+      model: `fixture/${source.opencode?.modelProfile}#test`,
       permissions,
     });
     expect(permissions?.[0]).toEqual({

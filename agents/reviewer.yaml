@@ -1,5 +1,6 @@
 name: reviewer
 opencode:
+  modelProfile: balanced
   permissions:
     - { action: "*", resource: "*", effect: deny }
     - { action: read, resource: "*", effect: allow }

@@ -1,8 +1,12 @@
 import { type Stats, lstatSync } from "node:fs";
 import { cp, lstat, rm, unlink } from "node:fs/promises";
 import path from "node:path";
-import type { ResolvedConfig } from "../config/schema.js";
-import { AgentSourceSchema, SkillSourceSchema } from "../config/schema.js";
+import type { ResolvedConfig, Target } from "../config/schema.js";
+import {
+  AgentSourceSchema,
+  SkillSourceSchema,
+  TARGETS,
+} from "../config/schema.js";
 import type {
   LoadedAgent,
   LoadedSkill,
@@ -36,6 +40,7 @@ import {
   renderDevcanonRuntimeForTarget,
   writeRenderedDevcanonRuntime,
 } from "./devcanon-runtime.js";
+import { renderOpenCodeAgent } from "./opencode.js";
 import { normalizePackagedShellTree } from "./packaged-shell.js";
 import { renderSkillForTarget } from "./skill.js";
 
@@ -53,14 +58,14 @@ export type RenderMutation =
   | Readonly<{
       kind: "selected-output";
       path: string;
-      target: "claude" | "codex";
+      target: Target;
       type: "agent" | "skill";
       name: string;
     }>
   | Readonly<{
       kind: "stale-cleanup-root";
       path: string;
-      target: "claude" | "codex";
+      target: Target;
       type: "agent" | "skill";
     }>;
 
@@ -86,7 +91,7 @@ export interface RenderLoadedOptions<
   agents: TAgents;
   validatedSkills?: readonly LoadedSkill[];
   writeToGenerated?: boolean;
-  targetFilter?: "claude" | "codex";
+  targetFilter?: Target;
 }
 
 export async function renderAll(
@@ -94,7 +99,7 @@ export async function renderAll(
   provider: AcceptedProvider,
   writeToGenerated = true,
   strict = false,
-  targetFilter?: "claude" | "codex",
+  targetFilter?: Target,
 ): Promise<RenderResult> {
   const runtimeDir = devcanonRuntimeDir(config.library.skillsDir);
   let validatedRuntime = await validateDevcanonRuntime(runtimeDir, {
@@ -140,7 +145,7 @@ export async function renderAllWithValidatedRuntime(
   validatedRuntime: ValidatedDevcanonRuntime,
   writeToGenerated = true,
   strict = false,
-  targetFilter?: "claude" | "codex",
+  targetFilter?: Target,
 ): Promise<RenderResult> {
   const runtimeDir = devcanonRuntimeDir(config.library.skillsDir);
   if (path.resolve(validatedRuntime.runtimeDir) !== path.resolve(runtimeDir)) {
@@ -152,6 +157,9 @@ export async function renderAllWithValidatedRuntime(
   const agents = await loadAndValidateAgents(config.library.agentsDir, skills, {
     strict,
     codexEnabled: config.targets.codex.enabled,
+    opencodeEnabled:
+      config.targets.opencode.enabled &&
+      (!targetFilter || targetFilter === "opencode"),
   });
 
   return renderLoadedInternal({
@@ -211,7 +219,12 @@ async function renderLoadedInternal<
 
   const skillMap = new Map(skills.map((s) => [s.name, s]));
 
-  const targets = ["claude", "codex"] as const;
+  const targets = TARGETS;
+  const agentRenderers = {
+    claude: renderClaudeAgent,
+    codex: renderCodexAgent,
+    opencode: renderOpenCodeAgent,
+  };
 
   const outputs: RenderedOutput[] = [];
   const skillWrites: Array<{
@@ -230,10 +243,7 @@ async function renderLoadedInternal<
 
     // Render agents
     for (const agent of agents) {
-      const rendered =
-        target === "claude"
-          ? renderClaudeAgent(agent, skillMap, config)
-          : renderCodexAgent(agent, skillMap, config);
+      const rendered = agentRenderers[target](agent, skillMap, config);
       outputs.push(rendered);
     }
 
@@ -470,8 +480,8 @@ async function assertSelectedOutputLeafType(
 function buildMutationInventory(
   config: ResolvedConfig,
   outputs: readonly RenderedOutput[],
-  targets: readonly ("claude" | "codex")[],
-  targetFilter: "claude" | "codex" | undefined,
+  targets: readonly Target[],
+  targetFilter: Target | undefined,
   includeStaleCleanupRoots: boolean,
 ): readonly RenderMutation[] {
   const outputMutations = outputs
@@ -516,10 +526,9 @@ function compareSelectedOutputMutations(
   left: Extract<RenderMutation, { kind: "selected-output" }>,
   right: Extract<RenderMutation, { kind: "selected-output" }>,
 ): number {
-  const targetOrder = { claude: 0, codex: 1 } as const;
   const typeOrder = { agent: 0, skill: 1 } as const;
   return (
-    targetOrder[left.target] - targetOrder[right.target] ||
+    TARGETS.indexOf(left.target) - TARGETS.indexOf(right.target) ||
     typeOrder[left.type] - typeOrder[right.type] ||
     compareBytewise(left.name, right.name) ||
     compareBytewise(left.path, right.path)
@@ -535,7 +544,7 @@ function validateLoadedInputs(
   skills: readonly LoadedSkill[],
   agents: readonly LoadedAgent[],
   validatedSkills: readonly LoadedSkill[],
-  targetFilter: "claude" | "codex" | undefined,
+  targetFilter: Target | undefined,
 ): void {
   const validatedSkillNames = new Set<string>();
   for (const skill of validatedSkills) {
@@ -551,7 +560,7 @@ function validateLoadedInputs(
     }
   }
 
-  const selectedTargets = (["claude", "codex"] as const).filter(
+  const selectedTargets = TARGETS.filter(
     (target) =>
       config.targets[target].enabled &&
       (targetFilter === undefined || targetFilter === target),
@@ -596,10 +605,10 @@ function validateLoadedSkill(
   config: ResolvedConfig,
   skill: LoadedSkill,
   names: Set<string>,
-  targetFilter: "claude" | "codex" | undefined,
+  targetFilter: Target | undefined,
 ): void {
   validateLoadedSkillReference(skill, names);
-  const selectedTargets = (["claude", "codex"] as const).filter(
+  const selectedTargets = TARGETS.filter(
     (target) =>
       config.targets[target].enabled &&
       (targetFilter === undefined || targetFilter === target),

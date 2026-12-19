@@ -1,5 +1,6 @@
 name: deep-reviewer
 opencode:
+  modelProfile: frontier
   permissions:
     - { action: "*", resource: "*", effect: deny }
     - { action: read, resource: "*", effect: allow }
