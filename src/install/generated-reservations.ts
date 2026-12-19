@@ -5,7 +5,7 @@ import { UserError } from "../utils/errors.js";
 
 type Destination = Pick<
   ManagedRecord,
-  "installedPath" | "target" | "type" | "name"
+  "installedPath" | "target" | "type" | "name" | "generatedPath"
 >;
 
 function contains(ancestor: string, descendant: string): boolean {
@@ -43,6 +43,19 @@ export function assertGeneratedMutationReservations(
   for (const record of records) {
     const installed = path.resolve(record.installedPath);
     for (const mutation of mutationInventory) {
+      // A previous generatedDir can be nested under a different host's current root.
+      if (
+        kind === "Managed installation" &&
+        record.target !== mutation.target &&
+        record.generatedPath &&
+        pathsOverlapByComponent(record.generatedPath, mutation.path)
+      ) {
+        throw new UserError(
+          `${mutation.target} ${mutation.kind} ${mutation.path} overlaps ${record.target} generated output ${record.generatedPath}`,
+          config.manifest.path,
+          "Keep generated trees separate when changing the generated directory.",
+        );
+      }
       if (!pathsOverlapByComponent(installed, mutation.path)) continue;
       const mutationIdentity =
         mutation.kind === "selected-output"

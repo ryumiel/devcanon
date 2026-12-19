@@ -270,6 +270,42 @@ export function normalizeManifestIdentity(
   };
 }
 
+/** Shared authority check before standalone render or sync can write previews. */
+export function validateRenderManifest(
+  manifest: Manifest,
+  config: ResolvedConfig,
+) {
+  let normalized: NormalizedManifestIdentity;
+  try {
+    normalized = normalizeManifestIdentity(manifest, config);
+  } catch (error) {
+    if (!(error instanceof ManifestIdentityError)) throw error;
+    const message = error.message;
+    if (!message.startsWith("Manifest boundary mismatch")) {
+      throw new UserError(
+        `Manifest identity is invalid: ${message}`,
+        config.manifest.path,
+      );
+    }
+    throw new UserError(
+      `Manifest boundary does not match the configured homes: ${message}`,
+      config.manifest.path,
+      "Use the manifest with its original configured homes; boundary mismatches cannot be reconciled.",
+    );
+  }
+  if (
+    manifest.boundary &&
+    normalized.records.some((record) => record.ownership === "foreign")
+  ) {
+    throw new UserError(
+      "Bound manifest contains foreign records; automatic reconciliation is forbidden.",
+      config.manifest.path,
+      "Restore matching configured homes or repair the manifest from a verified backup.",
+    );
+  }
+  return normalized;
+}
+
 function targetHome(
   record: Pick<ManagedRecord, "target" | "type">,
   boundary: ManifestBoundary,

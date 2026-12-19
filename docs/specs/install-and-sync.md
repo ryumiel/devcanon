@@ -191,7 +191,8 @@ or reconciled-away foreign path that equals, contains, or is contained by
 any inventory entry. This protects even a passive peer installed under a
 selected target's cleanup root. Standalone `render` checks recorded
 installations against the same selected cleanup roots. Both commands
-reserve the manifest and its lock against generated mutations. In the reverse
+reserve the manifest, its lock and other targets' recorded generated paths
+against generated mutations, including after `generatedDir` changes. In the reverse
 direction, `sync` and `uninstall` reject active installation paths that
 overlap another target's recorded generated output. Force and overwrite
 policies cannot override this protection. For installation paths conflicting

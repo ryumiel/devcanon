@@ -42,7 +42,7 @@ import {
   assertNoManagedPathConflicts,
   managedPathTupleMatches,
   normalizeManifestBoundary,
-  normalizeManifestIdentity,
+  validateRenderManifest,
 } from "./manifest-identity.js";
 import {
   invalidDryManifestError,
@@ -122,35 +122,11 @@ export async function sync(
     "sync",
     options.dryRun,
   );
-  let normalized: ReturnType<typeof normalizeManifestIdentity>;
-  try {
-    normalized = normalizeManifestIdentity(loaded.manifest, config);
-  } catch (error) {
-    if (!(error instanceof ManifestIdentityError)) throw error;
-    const message = (error as Error).message;
-    if (!message.startsWith("Manifest boundary mismatch")) {
-      throw new UserError(
-        `Manifest identity is invalid: ${message}`,
-        config.manifest.path,
-      );
-    }
-    throw new UserError(
-      `Manifest boundary does not match the configured homes: ${message}`,
-      config.manifest.path,
-      "Use the manifest with its original configured homes; boundary mismatches cannot be reconciled.",
-    );
-  }
+  const normalized = validateRenderManifest(loaded.manifest, config);
   const legacy = !loaded.manifest.boundary;
   const foreignIndexes = normalized.records.flatMap((record, index) =>
     record.ownership === "foreign" ? [index] : [],
   );
-  if (loaded.manifest.boundary && foreignIndexes.length > 0) {
-    throw new UserError(
-      "Bound manifest contains foreign records; automatic reconciliation is forbidden.",
-      config.manifest.path,
-      "Restore matching configured homes or repair the manifest from a verified backup.",
-    );
-  }
   if (legacy && foreignIndexes.length > 0 && !options.reconcileManifest) {
     throw new UserError(
       "Legacy manifest contains foreign records; rerun sync with --reconcile-manifest.",

@@ -55,6 +55,23 @@ describe("OpenCode manifest lifecycle", () => {
     );
   }
 
+  async function preview(config: ResolvedConfig) {
+    const file = await createConfigFile(
+      suite.tempDir,
+      makeConfigYaml({
+        targets: config.targets,
+        library: config.library,
+        manifest: config.manifest,
+      }),
+    );
+    const provider = await createDevcanonRuntimeProviderFixture(suite.tempDir);
+    return renderAction(
+      { target: "opencode" },
+      { parent: { opts: () => ({ config: file }) } },
+      provider,
+    );
+  }
+
   it("reserves a retained Codex install against OpenCode stale cleanup before binding", async () => {
     const home = path.join(suite.tempDir, "generated", "opencode", "agents");
     const config = makeResolvedConfig(suite.tempDir, {
@@ -66,22 +83,10 @@ describe("OpenCode manifest lifecycle", () => {
     const installed = path.join(home, "helper.toml");
     const before = await readFile(installed);
     const manifest = await readFile(config.manifest.path);
-    const file = await createConfigFile(
-      suite.tempDir,
-      makeConfigYaml({
-        targets: { opencode: { enabled: true } },
-        manifest: { path: config.manifest.path },
-      }),
+    await expect(preview(config)).rejects.toThrow(
+      /overlaps renderer mutation inventory/,
     );
-    const provider = await createDevcanonRuntimeProviderFixture(suite.tempDir);
     const entries = await readdir(suite.tempDir);
-    await expect(
-      renderAction(
-        { target: "opencode" },
-        { parent: { opts: () => ({ config: file }) } },
-        provider,
-      ),
-    ).rejects.toThrow(/overlaps renderer mutation inventory/);
     for (const dryRun of [false, true]) {
       await expect(
         suite.sync(config, { ...selected, dryRun, force: true }),
@@ -114,6 +119,79 @@ describe("OpenCode manifest lifecycle", () => {
       ).rejects.toThrow(/overlaps claude generated output/);
       expect(path.resolve(await readlink(installed))).toBe(backing);
       expect(await readFile(installed)).toEqual(before);
+      expect(await readFile(config.manifest.path)).toEqual(manifest);
+    },
+  );
+
+  it.runIf(symlinks)(
+    "preserves a peer link when a new cleanup root contains its old generated tree",
+    async () => {
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true },
+      });
+      const root = config.library.generatedDir;
+      config.library.generatedDir = path.join(
+        root,
+        "opencode",
+        "skills",
+        "old",
+      );
+      await addHelper(config);
+      await suite.sync(config, { ...run, target: "claude", mode: "symlink" });
+      const installed = path.join(
+        config.targets.claude.agentsHome,
+        "helper.md",
+      );
+      const backing = await readlink(installed);
+      const bytes = await readFile(installed);
+      const manifest = await readFile(config.manifest.path);
+      config.library.generatedDir = root;
+      await expect(preview(config)).rejects.toThrow(
+        "overlaps claude generated output",
+      );
+      for (const dryRun of [true, false]) {
+        await expect(
+          suite.sync(config, { ...selected, dryRun, force: true }),
+        ).rejects.toThrow("overlaps claude generated output");
+      }
+      expect(await readlink(installed)).toBe(backing);
+      expect(await readFile(installed)).toEqual(bytes);
+      expect(await readFile(config.manifest.path)).toEqual(manifest);
+    },
+  );
+
+  it.runIf(symlinks)(
+    "rejects a changed OpenCode home before preview can update a bound link",
+    async () => {
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true },
+      });
+      await addHelper(config);
+      await suite.sync(config, { ...selected, mode: "symlink" });
+      const installed = path.join(
+        config.targets.opencode.agentsHome,
+        "helper.md",
+      );
+      const backing = await readlink(installed);
+      const bytes = await readFile(installed);
+      const manifest = await readFile(config.manifest.path);
+      config.targets.opencode.agentsHome = path.join(suite.tempDir, "changed");
+      await createAgentFixture(
+        config.library.agentsDir,
+        "helper",
+        makeAgentYaml("helper", {
+          instructions: "Changed instructions",
+          capability: "balanced",
+          opencode: {
+            permissions: [{ action: "*", resource: "*", effect: "deny" }],
+          },
+        }),
+      );
+      await expect(preview(config)).rejects.toThrow(
+        "Manifest boundary does not match",
+      );
+      expect(await readlink(installed)).toBe(backing);
+      expect(await readFile(installed)).toEqual(bytes);
       expect(await readFile(config.manifest.path)).toEqual(manifest);
     },
   );

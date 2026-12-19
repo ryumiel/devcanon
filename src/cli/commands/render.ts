@@ -1,4 +1,5 @@
 import { assertGeneratedMutationReservations } from "../../install/generated-reservations.js";
+import { validateRenderManifest } from "../../install/manifest-identity.js";
 import { loadManifest } from "../../install/manifest.js";
 import { renderAll, selectedCleanupRoots } from "../../render/pipeline.js";
 import type { AcceptedProvider } from "../../runtime-build/provider.js";
@@ -23,7 +24,10 @@ export async function renderAction(
   const acceptedProvider =
     typeof provider === "function" ? await provider() : provider;
 
-  const manifest = await loadManifest(config.manifest.path);
+  const { manifest } = validateRenderManifest(
+    await loadManifest(config.manifest.path),
+    config,
+  );
   assertGeneratedMutationReservations(
     manifest.records,
     selectedCleanupRoots(config, target),
