@@ -31,10 +31,15 @@ complete ledger for bindings, unresolved effects and evidence before editing.
 ## Inputs
 
 After verifying an observation against its original binding, prepare a change
-file with the digest just read and the registered controller thread ID. Apply requires the actual
-host-provided `CODEX_THREAD_ID` to match. Never supply an expected ID
-as the executing identity. Without that host binding, the helper refuses the
-write. Inspect, coverage and binding are read-only and accept no stdin.
+file with the digest just read and the registered controller binding. Never
+set the executing identity from the expected ID or clear a conflicting host
+variable to make a check pass. Apply refuses writes when both client identity
+variables are present. Inspect, coverage and binding are read-only and accept
+no stdin. Coverage and binding are for the local Codex relay only.
+
+For Codex, keep the ledger's `controller.thread_id` and the string
+`controller` in the change below. Both must match the host-provided
+`CODEX_THREAD_ID`.
 Include each affected item exactly once. For example, after a verified
 merge, release the dependency only after verifying the artifact it consumes.
 
@@ -64,6 +69,37 @@ complete reconciled value in `summary`. Explicitly clear displaced gates,
 readiness and blockers where present. A changed local candidate keeps any
 independently valid published evidence. Skip writes for duplicates or
 superseded observations.
+
+### OpenCode controller and recovery
+
+For OpenCode, use this exact object shape for `controller` in both the ledger
+and the change. Record a stable, nonsecret identifier for the bound service
+and the verified root session ID. Never reuse a Codex controller or thread.
+
+```json
+{
+  "host": "opencode",
+  "service_id": "service-a",
+  "session_id": "ses_example"
+}
+```
+
+Apply compares both objects and requires the host's `OPENCODE_SESSION_ID`
+to match. The helper cannot verify the running service, session ancestry or
+authority. At admission, on continuation and before controller-bound effects,
+verify the current ID against the live top-level controller record on the
+bound service. Require the correct repository and no parent. Stop on missing,
+stale or ambiguous evidence. A shared directory, child or owner cannot prove
+controller identity.
+
+Recover owners separately. Read each `owner_session_id` on that same service;
+verify a distinct top-level record, repository and recorded issue assignment.
+Resume that owner only. Reconcile interrupted creation or delivery before
+retrying. Preserve uncertain effects until an observed message ID for that
+session and dispatch or a correlated host receipt confirms delivery. Creation,
+a title or an owner report alone cannot confirm delivery. Verify eligibility
+and the observed archive result; if unavailable, retain the owner and report
+the manual step. Ledger operations perform none of these live actions.
 
 ### Recording a wait for a predecessor merge
 

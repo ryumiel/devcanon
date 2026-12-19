@@ -378,7 +378,7 @@ test("the running relay observes a normalized ledger without replaying a missed 
     }],
   }));
   execFileSync(process.execPath, [helper, "apply", ledger, change], {
-    env: { ...process.env, CODEX_THREAD_ID: instance.thread },
+    env: { ...process.env, CODEX_THREAD_ID: instance.thread, OPENCODE_SESSION_ID: undefined },
   });
   assert.equal(instance.sent.length, 0);
   instance.run.run_attempt = 2;
