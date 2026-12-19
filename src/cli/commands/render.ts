@@ -1,4 +1,7 @@
-import { assertGeneratedMutationReservations } from "../../install/generated-reservations.js";
+import {
+  assertGeneratedMutationReservations,
+  foreignReservations,
+} from "../../install/generated-reservations.js";
 import { validateRenderManifest } from "../../install/manifest-identity.js";
 import { loadManifest } from "../../install/manifest.js";
 import { renderAll, selectedCleanupRoots } from "../../render/pipeline.js";
@@ -24,12 +27,15 @@ export async function renderAction(
   const acceptedProvider =
     typeof provider === "function" ? await provider() : provider;
 
-  const { manifest } = validateRenderManifest(
+  const { manifest, records } = validateRenderManifest(
     await loadManifest(config.manifest.path),
     config,
   );
+  const reservations = manifest.records.flatMap((record, i) =>
+    records[i].ownership === "foreign" ? foreignReservations(record) : [record],
+  );
   assertGeneratedMutationReservations(
-    manifest.records,
+    reservations,
     selectedCleanupRoots(config, target),
     config,
     "Managed installation",

@@ -208,17 +208,18 @@ Render tests prove generated artifact behavior:
 - target-specific field behavior and placeholder resolution
 - generated packaging, mirrored skill files, metadata, hashes, and stale-output
   cleanup
-- shipped skill and agent smoke coverage for both supported targets
-- all three capability profiles rendered for both targets
-- shipped implementer/reviewer capability plus explicit effort and research
-  agent ambient-model/ambient-effort omission
+- shipped skill and agent smoke coverage for each enabled target
+- all three capability profiles rendered for each enabled target
+- shipped implementer/reviewer capability, explicit effort and ambient
+  effort omission for Claude and Codex, and configured model variants
+  and model omission for OpenCode
 - canonical skill model placeholders, former-token diagnostics, escapes, and
   fenced-code boundaries
 - agent model-placeholder rejection in validation and direct render entrypoints
 
-Render consumers preserve structural behavior for both supported targets:
+Render consumers preserve structural behavior for each enabled target:
 parseability, packaging and sidecars, target-native frontmatter, semantic agent
-identity, capability, effort, and authority. Where a source owner exposes a
+identity, capability, host-specific effort or variant, and authority. Where a source owner exposes a
 canonical structural route reference, render consumers preserve that reference;
 they do not infer route compliance from narrative wording. Source-contract
 consumers prove stable source-owned interfaces, such as required handoff inputs,

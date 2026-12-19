@@ -249,13 +249,12 @@ describe("OpenCode workflow instructions", () => {
     },
   );
 
-  it("uses the child session for continuation and requires observed closure", () => {
+  it("preserves native continuation identity and lifecycle status tokens", () => {
     const body = render("subagent-lifecycle");
-    expect(body).toContain("same agent and sessionID");
-    expect(body).toContain(
-      "Idle, interruption and archival never establish closure",
-    );
-    expect(body).toContain("successful close for this child");
+    const section = body.split("## OpenCode V2 lifecycle")[1].split(/\n## /)[0];
+    expect(section).toMatch(/subagent\s+with the same agent and sessionID/);
+    expect(section).toContain("closed=yes");
+    expect(section).toContain("close-unavailable: inventory-only");
     expect(body).not.toContain("continuation uses `followup_task`");
   });
 

@@ -17,6 +17,14 @@ function backingPath(record: Destination) {
   );
 }
 
+/** Invocation-only reservations, never records to persist or adopt. */
+export function foreignReservations(record: ManagedRecord) {
+  const backing = backingPath(record);
+  return record.installMode === "symlink" && backing !== null
+    ? [record, { ...record, installedPath: backing }]
+    : [record];
+}
+
 function contains(ancestor: string, descendant: string): boolean {
   const relative = path.relative(ancestor, descendant);
   return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== "..";

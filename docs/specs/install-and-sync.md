@@ -172,8 +172,9 @@ writing, deleting, or creating a backup. `diff` and `uninstall` consume the
 same classification: they direct an unbound mixed legacy manifest to
 reconciliation and reject bound foreign records.
 
-For the current reconciliation invocation only, the physical paths of removed
-foreign records are lexically normalized and protected from a later planned
+For the current reconciliation invocation only, the installed paths of removed
+foreign records and the backing paths of foreign symlinks (`generatedPath`
+or, when null, `sourcePath`) are lexically normalized and protected from a later planned
 `install`, `update`, `force-overwrite`, or `remove`. This collision protection
 does not alter ownership classification and is discarded when sync returns or
 throws. Each protected physical mutation reports a reconciliation-specific
@@ -188,7 +189,9 @@ selected output paths and selected agent/skill stale-cleanup roots for the
 invocation. After record-only reconciliation and read-only output projection,
 sync rejects any retained installation path, prospective installation path
 or reconciled-away foreign path that equals, contains, or is contained by
-any inventory entry. This protects even a passive peer installed under a
+any inventory entry. Foreign link backing paths have the same protection
+against renderer mutations and manifest control writes without any transfer
+of ownership. This protects even a passive peer installed under a
 selected target's cleanup root. Standalone `render` checks recorded
 installations against the same selected cleanup roots. Both commands
 reserve the manifest, its lock and other targets' recorded generated paths

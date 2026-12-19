@@ -197,8 +197,17 @@ describe("OpenCode manifest lifecycle", () => {
     },
   );
 
-  async function seedSourceLink(config: ResolvedConfig, sourcePath: string) {
-    const installedPath = path.join(config.targets.claude.skillsHome, "guide");
+  async function seedSourceLink(
+    config: ResolvedConfig,
+    sourcePath: string,
+    foreign = false,
+  ) {
+    const installedPath = path.join(
+      foreign
+        ? path.join(suite.tempDir, "external")
+        : config.targets.claude.skillsHome,
+      "guide",
+    );
     await mkdir(path.dirname(installedPath), { recursive: true });
     await symlink(sourcePath, installedPath, "dir");
     const contents = await readFile(
@@ -206,7 +215,7 @@ describe("OpenCode manifest lifecycle", () => {
       "utf8",
     );
     const record = {
-      name: "guide",
+      name: foreign ? undefined : "guide",
       target: "claude",
       type: "skill",
       installMode: "symlink",
@@ -217,18 +226,24 @@ describe("OpenCode manifest lifecycle", () => {
       contentHash: sha256(contents),
     };
     const existing = await loadManifest(config.manifest.path);
-    const manifest = makeManifestJson([...existing.records, record], {
-      boundary: normalizeManifestBoundary(config),
-    });
+    const manifest = makeManifestJson(
+      [...existing.records, record],
+      foreign
+        ? { legacy: true }
+        : {
+            boundary: normalizeManifestBoundary(config),
+          },
+    );
     await writeFile(config.manifest.path, manifest);
-    return async (expectedManifest = manifest) => {
+    return async (expectedManifest: string | null = manifest) => {
       expect(path.resolve(await readlink(installedPath))).toBe(sourcePath);
       expect(await readFile(path.join(installedPath, "SKILL.md"), "utf8")).toBe(
         contents,
       );
-      expect(await readFile(config.manifest.path, "utf8")).toBe(
-        expectedManifest,
-      );
+      if (expectedManifest !== null)
+        expect(await readFile(config.manifest.path, "utf8")).toBe(
+          expectedManifest,
+        );
     };
   }
 
@@ -281,6 +296,67 @@ describe("OpenCode manifest lifecycle", () => {
         suite.sync(config, { ...selected, force: true, mode: "copy" }),
       ).rejects.toThrow("overlaps claude linked source");
       await preserved(before);
+    },
+  );
+
+  it.runIf(symlinks)(
+    "refuses cleanup of a foreign link source before legacy reconciliation",
+    async () => {
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true },
+      });
+      const source = await createSkillFixture(
+        path.join(config.library.generatedDir, "opencode", "skills"),
+        "guide",
+      );
+      const preserved = await seedSourceLink(config, source, true);
+      await expect(preview(config)).rejects.toThrow(
+        "overlaps claude linked source",
+      );
+      for (const dryRun of [true, false]) {
+        await expect(
+          suite.sync(config, { ...selected, dryRun, reconcileManifest: true }),
+        ).rejects.toThrow(
+          "Reconciled foreign path overlaps renderer mutation inventory",
+        );
+        await preserved();
+      }
+    },
+  );
+
+  it.runIf(symlinks)(
+    "skips installation over a foreign link source without adopting it",
+    async () => {
+      const config = makeResolvedConfig(suite.tempDir, {
+        opencode: { enabled: true },
+      });
+      const source = await createSkillFixture(
+        config.targets.opencode.skillsHome,
+        "guide",
+      );
+      const preserved = await seedSourceLink(config, source, true);
+      await createSkillFixture(
+        config.library.skillsDir,
+        "guide",
+        "---\nname: guide\ndescription: Replacement.\n---\nNew content.",
+      );
+      const options = { ...selected, force: true, reconcileManifest: true };
+      for (const mode of ["symlink", "copy"] as const) {
+        suite.testLogger.infos.length = 0;
+        await suite.sync(config, { ...options, mode, dryRun: true });
+        expect(suite.testLogger.infos.join("\n")).toContain(
+          "[skip-conflict] opencode/skill/guide",
+        );
+        await preserved();
+      }
+      const result = await suite.sync(config, { ...options, mode: "copy" });
+      expect(result.conflicts).toBe(1);
+      expect(
+        (await loadManifest(config.manifest.path)).records.some(
+          (record) => record.name === "guide",
+        ),
+      ).toBe(false);
+      await preserved(null);
     },
   );
 

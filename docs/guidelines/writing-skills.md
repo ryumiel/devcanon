@@ -198,7 +198,7 @@ For the full rule, examples, red flags, and mechanical constraints, see
 
 ## 5. Placeholders
 
-Four placeholder namespaces resolve at render time against
+Placeholder namespaces resolve at render time against
 glossaries in
 [`devcanon.config.yaml`](../../devcanon.config.yaml):
 

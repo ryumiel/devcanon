@@ -29,6 +29,7 @@ import { cloneDirectory, copyDirectory, copyFile } from "./copy.js";
 import {
   assertBackingPathsReserved,
   assertGeneratedMutationReservations,
+  foreignReservations,
   pathsOverlapByComponent,
 } from "./generated-reservations.js";
 import {
@@ -143,15 +144,13 @@ export async function sync(
       ),
     };
   }
+  const reservations = foreignIndexes.flatMap((index) =>
+    foreignReservations(normalized.manifest.records[index]),
+  );
   const protectedInstalledPathKeys = new Set(
-    foreignIndexes.map((index) =>
-      path.resolve(normalized.manifest.records[index].installedPath),
-    ),
+    reservations.map((record) => path.resolve(record.installedPath)),
   );
-  const reconciledForeignRecords = foreignIndexes.map(
-    (index) => normalized.manifest.records[index],
-  );
-  assertReconciledForeignControlReservations(reconciledForeignRecords, config);
+  assertReconciledForeignControlReservations(reservations, config);
   const operationId = `sync-${randomUUID()}`;
   let authority: ManifestBackupAuthority | undefined;
   const ensureAuthority = async (): Promise<ManifestBackupAuthority> => {
@@ -201,7 +200,7 @@ export async function sync(
   );
   const { outputs: prospectiveOutputs, mutationInventory } = projection;
   assertGeneratedMutationReservations(
-    reconciledForeignRecords,
+    reservations,
     mutationInventory,
     config,
     "Reconciled foreign",
