@@ -1,6 +1,8 @@
 const dispatch = `## OpenCode V2 child dispatch
 
-Load the installed dispatch ritual and subagent-lifecycle before capture.
+For each selected child route, load the installed dispatch ritual and
+subagent-lifecycle before capture. Codex-only session selection and examples
+do not apply to OpenCode. Never run a Codex call from a reference.
 Keep their order, blocking rules, task_name ledger, source guards and cleanup.
 For OpenCode use these native fields and checks in place of the ritual's
 Codex invocation, model, sandbox and effort fields:
@@ -75,34 +77,145 @@ const owner = `On OpenCode verify the executing owner's host-provided OPENCODE_S
 and bound service against the confirmed owner before effects. Never assign
 the expected ID to the environment or use another client's identity.`;
 
-// Only the three review routes switch execution hosts. Leave unrelated explicit
-// Codex examples and their model placeholders intact, even in the same skill.
-function reviewBody(body: string): string {
+// Skill IDs are user-defined. Require both the shipped heading and a workflow
+// anchor before adding any policy to a same-named third-party skill.
+const workflows = new Map<string, [string, string]>([
+  [
+    "play-review",
+    ["play-review", "## Phase 3: Spawn one independent reviewer"],
+  ],
+  [
+    "play-agent-dispatch",
+    ["Dispatching Parallel Agents", "## Risk-based specialist selection"],
+  ],
+  [
+    "play-subagent-execution",
+    [
+      "Subagent-Driven Development",
+      "## Target-specific implementation and review roles",
+    ],
+  ],
+  ["play-planning", ["Writing Plans", "## Active combined review contract"]],
+  [
+    "play-skill-authoring",
+    ["Writing Skills", "## Pressure-Scenario Evaluator Contract"],
+  ],
+  ["pr-merge", ["PR Merge", "### 4b. Dispatch investigation agent"]],
+  [
+    "subagent-lifecycle",
+    ["Subagent Lifecycle", "## Controller Lifecycle Ledger"],
+  ],
+  [
+    "issue-worktree-setup",
+    ["Issue Worktree Setup", "## Prefer Native Worktree Tooling"],
+  ],
+  [
+    "issue-batch-coordination",
+    ["Issue Batch Coordination", "## Entry and working context"],
+  ],
+  ["issue-batch-routing", ["Issue Batch Routing", "## Invocation boundary"]],
+  [
+    "github-issue-priming",
+    ["GitHub Issue Priming", "## Batch reporting preflight"],
+  ],
+  [
+    "linear-issue-priming",
+    ["Linear Issue Priming", "## Batch reporting preflight"],
+  ],
+  [
+    "issue-priming-workflow",
+    ["Issue Priming Workflow", "## Phase 2: Complexity Gate"],
+  ],
+]);
+
+// Only these route-local model markers change execution host. Keep the role,
+// capability, authority and self-contained prompt supplied by the shared skill.
+const routeMarkers = {
+  "play-review": [
+    "SEMANTIC_REVIEW_CONTEXT",
+    "INDEPENDENT_REVIEW",
+    "TARGETED_VERIFICATION",
+  ],
+  "play-planning": ["COMBINED_PLANNING_REVIEW"],
+  "play-skill-authoring": ["SKILL_PRESSURE_SCENARIO"],
+  "play-subagent-execution": [
+    "DEFAULT_IMPLEMENTATION",
+    "EXACT_TASK_EXECUTION",
+    "TASK_SPEC_REVIEW",
+    "TASK_QUALITY_REVIEW",
+    "WHOLE_IMPLEMENTATION_QUALITY_REVIEW",
+  ],
+  "pr-merge": ["CI_DIAGNOSIS", "CI_EXACT_FIX", "CI_JUDGMENT_FIX"],
+  "issue-priming-workflow": [
+    "ISSUE_GATE_ASSESSMENT",
+    "INTERNAL_RESEARCH",
+    "EXTERNAL_RESEARCH",
+  ],
+};
+
+function nativeRoutes(name: keyof typeof routeMarkers, source: string): string {
+  let body = source;
+  for (const marker of routeMarkers[name]) {
+    const model = `${marker}_MODEL`;
+    body = body
+      .replace(
+        `\`${model}\` = \`{{model-codex:`,
+        `\`${model}\` = \`{{model-opencode:`,
+      )
+      .replace(
+        `\`${model} = "{{model-codex:`,
+        `\`${model} = "{{model-opencode:`,
+      )
+      .replace(
+        new RegExp(
+          `^(\\| .*?\`${model}\`.*?)\\| \`(?:low|medium|high)\` +\\|`,
+          "m",
+        ),
+        "$1| fresh |",
+      )
+      .replace(
+        new RegExp(
+          [
+            String.raw`(?:^# [^\r\n]*${model} is the [^\r\n]*model\r?\n)?`,
+            String.raw`^Codex\.spawn_agent\(\{\s+task_name: (\w+)_<instance_ordinal>,`,
+            String.raw`\s+agent_type: "(\w+)",\s+model: ${model},`,
+            String.raw`\s+reasoning_effort: "(?:low|medium|high)",\s+fork_turns: "none",`,
+            String.raw`\s+message: (${marker}_\w*PROMPT),\s+\}\)`,
+          ].join(""),
+          "m",
+        ),
+        'subagent({ agent: "$2", description: "$1", prompt: $3 })',
+      );
+  }
+  return body.replaceAll(
+    /^\| Route +\| `agent_type` +\| Capability +\| Model marker +\| `reasoning_effort` +\|(?= `source_authority` +\| Prompt +\|\r?\n[^\n]+\n\| [^\n]+?\| fresh \|)/gm,
+    "| Route | `agent` | Capability | Model marker | History |",
+  );
+}
+
+function executionBody(body: string): string {
   return body
-    .replace("## Codex focused risk review", "## Focused risk review")
     .replace(
-      "Do not substitute roles or effort.",
-      "Keep the exact role and binding.",
+      /Codex implementer dispatch uses the implementation model profile[^#]+?(?=Their source guards)/,
+      "Use implementer for default implementation, executor for exact tasks and a fresh reviewer for each required review gate.\n",
     )
-    .replaceAll(
-      /(`(?:SEMANTIC_REVIEW_CONTEXT|INDEPENDENT_REVIEW|TARGETED_VERIFICATION)_MODEL`? = [`"])\{\{model-codex:balanced\}\}/g,
-      "$1{{model-opencode:balanced}}",
+    .replace(" Codex snippets below do not select Claude roles or effort.", "")
+    .replace(
+      /The route owner supplies the capability, model binding, and independent effort\.[^#]+?### Fresh Codex dispatch/,
+      "Validate the complete route tuple independently. No child has external mutation authority.\n\n### Fresh OpenCode dispatch",
     )
-    .replaceAll(
-      /^\| Route +\| `agent_type` +\| Capability +\| Model marker +\| `reasoning_effort` +\|/gm,
-      "| Route | `agent` | Capability | Model marker | History |",
+    .replace("actual Codex fields", "OpenCode fields")
+    .replace("`model=<model> effort=<effort>`", "model and variant")
+    .replace("role, model and effort", "role, model and variant")
+    .replace("role, model or effort", "role, model or variant")
+    .replace(
+      "balanced/medium, for judgment-bearing",
+      "balanced capability, for judgment-bearing",
     )
+    .replace("efficient/medium, only when", "efficient capability, only when")
     .replaceAll(
-      /^(\| `(?:semantic-review-context|independent-review|targeted-verification)` .*?)\| `(?:low|high)` +\|/gm,
-      "$1| fresh |",
-    )
-    .replaceAll(
-      /^# SEMANTIC_REVIEW_CONTEXT_MODEL is the Codex-bound balanced model\r?\n/gm,
-      "",
-    )
-    .replaceAll(
-      /Codex\.spawn_agent\(\{\s+task_name: (semantic_review_context|independent_review|targeted_verification)_<instance_ordinal>,\s+agent_type: "(assessor|reviewer)",[^{}]+?message: (\w+),\s+\}\)/g,
-      'subagent({ agent: "$2", description: "$1", prompt: $3 })',
+      "`reviewer`, frontier/high and",
+      "`reviewer`, frontier capability and",
     );
 }
 
@@ -116,8 +229,9 @@ permissions and the exact model and variant from the selected role. Validate
 these independently against the catalog and route before capture. Reviewer,
 assessor and investigator require balanced \`{{model-opencode:balanced}}\`.
 Architect and deep-reviewer require frontier \`{{model-opencode:frontier}}\`.
-Executor and implementer require their explicitly configured OpenCode role
-bindings. Never infer a model from capability or grant authority from tools.
+Executor requires efficient \`{{model-opencode:efficient}}\` and implementer
+requires implementation \`{{model-opencode:implementation}}\`.
+Never infer a model from capability or grant authority from tools.
 
 `,
     )
@@ -143,11 +257,66 @@ rejection report the exact role and configured binding and follow the
 /** Specialize the shared Markdown body before host-bound placeholder expansion. */
 export function specializeOpenCodeWorkflow(
   skillName: string,
-  body: string,
+  source: string,
 ): string {
+  const signature = workflows.get(skillName);
+  if (
+    !signature ||
+    source.trimStart().split(/\r?\n/, 1)[0] !== `# ${signature[0]}` ||
+    !source.includes(signature[1])
+  ) {
+    return source;
+  }
+  const body = Object.hasOwn(routeMarkers, skillName)
+    ? `${dispatch}\n\n${nativeRoutes(skillName as keyof typeof routeMarkers, source)}`
+    : source;
   switch (skillName) {
     case "play-review":
-      return `${dispatch}\n\n${review}\n\n${reviewBody(body)}`;
+      return `${review}\n\n${body
+        .replace("## Codex focused risk review", "## Focused risk review")
+        .replace(
+          "Do not substitute roles or effort.",
+          "Keep the exact role and binding.",
+        )}`;
+    case "play-planning":
+      return body.replace(
+        "`reviewer`, frontier/high,",
+        "`reviewer`, frontier capability,",
+      );
+    case "play-subagent-execution":
+      return executionBody(body);
+    case "play-skill-authoring":
+      return body
+        .replace(
+          "balanced/low and source-immutable",
+          "balanced capability and source-immutable",
+        )
+        .replace(
+          "another role, capability, or effort",
+          "another role, capability, or binding",
+        )
+        .replace("native Codex rejection", "native OpenCode rejection")
+        .replace("model/effort rejection", "model/variant rejection");
+    case "pr-merge":
+      return body
+        .replace("actual Codex fields", "OpenCode fields")
+        .replace("full Codex-bound model", "full OpenCode binding")
+        .replace(
+          "another role, capability, effort, mutation default",
+          "another role, capability, binding, mutation default",
+        )
+        .replace(
+          /efficient\/medium on Codex; omit named effort for the efficient-capability\s+Claude executor\./,
+          "efficient capability.",
+        )
+        .replace(
+          "`investigator`, balanced/medium and",
+          "`investigator`, balanced capability and",
+        )
+        .replace(
+          /(`implementer`,\r?\n {2})balanced\/medium\./,
+          "$1balanced capability.",
+        );
     case "play-agent-dispatch":
       return `${dispatch}\n\n${specialistBody(body)}`;
     case "subagent-lifecycle":
@@ -168,8 +337,37 @@ export function specializeOpenCodeWorkflow(
       return `${controller}\n\n${owner}\n\n${body}`;
     case "github-issue-priming":
     case "linear-issue-priming":
-    case "issue-priming-workflow":
       return `${owner}\n\n${body}`;
+    case "issue-priming-workflow":
+      // These support files are copied verbatim. Override only their host calls
+      // where the owning skill selects the phase and supplies the binding.
+      return `${owner}\n\n${body
+        .replace(
+          "## Phase 2: Complexity Gate",
+          `## Phase 2: Complexity Gate
+
+In Phases 2 and 3 keep the required procedures, prompt validation, source
+guards, network restrictions and result handling. Replace their Codex calls
+and effort checks with the OpenCode dispatch above and the phase bindings
+below. A missing route blocks dispatch; never substitute a child or host.
+Only at the selected gate's dispatch step use
+\`subagent({ agent: "assessor", description: "issue_gate_assessment", prompt: ISSUE_GATE_ASSESSMENT_PROMPT })\`.`,
+        )
+        .replace(
+          "## Phase 3: Research (Conditional)",
+          `## Phase 3: Research (Conditional)
+
+Only at each authorized research dispatch step use its corresponding call:
+
+\`\`\`text
+subagent({ agent: "investigator", description: "internal_research", prompt: INTERNAL_RESEARCH_PROMPT })
+subagent({ agent: "investigator", description: "external_research", prompt: EXTERNAL_RESEARCH_PROMPT })
+\`\`\`
+
+Internal research has no network access. External research requires the
+procedure's dispatch-named network authorization for its one curated
+question. Neither investigator may write externally.`,
+        )}`;
     default:
       return body;
   }
