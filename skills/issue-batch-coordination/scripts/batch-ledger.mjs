@@ -94,7 +94,10 @@ export function inspect(file) {
     controller: value.controller,
     items: value.items.map((item) => ({
       issue: item.source_issue_identifier,
-      owner: item.owner_thread_id ?? null,
+      owner:
+        (value.controller?.host === "opencode"
+          ? item.owner_session_id
+          : item.owner_thread_id) ?? null,
       host: item.owner_host_id ?? null,
       wait: item.wait_reason ?? null,
       detail: item.wait_detail ?? null,
@@ -164,6 +167,60 @@ function updateItem(items, change, repository) {
   Object.assign(item, set);
 }
 
+function codexController(controller) {
+  return (
+    record(controller) &&
+    [undefined, "local", "codex"].includes(controller.host) &&
+    [undefined, "codex"].includes(controller.client) &&
+    !Object.hasOwn(controller, "session_id") &&
+    !Object.hasOwn(controller, "service_id") &&
+    typeof controller.thread_id === "string" &&
+    /^\S+$/.test(controller.thread_id)
+  );
+}
+
+function matchesController(controller, expected) {
+  const { CODEX_THREAD_ID, OPENCODE_SESSION_ID } = process.env;
+  if (codexController(controller)) {
+    return (
+      OPENCODE_SESSION_ID === undefined &&
+      expected === controller.thread_id &&
+      expected === CODEX_THREAD_ID
+    );
+  }
+  // This checks the local binding only. The controller must verify the live
+  // top-level record on the bound service separately.
+  return (
+    CODEX_THREAD_ID === undefined &&
+    record(controller) &&
+    record(expected) &&
+    [controller, expected].every(
+      (binding) =>
+        Object.keys(binding).length === 3 &&
+        binding.host === "opencode" &&
+        typeof binding.session_id === "string" &&
+        /^ses_\S+$/.test(binding.session_id) &&
+        typeof binding.service_id === "string" &&
+        /^\S+$/.test(binding.service_id),
+    ) &&
+    expected.service_id === controller.service_id &&
+    expected.session_id === controller.session_id &&
+    expected.session_id === OPENCODE_SESSION_ID
+  );
+}
+
+function checkOwnerSeparation({ controller, items }) {
+  if (controller.host !== "opencode") return;
+  check(
+    items.every(
+      (item) =>
+        item.owner_session_id !== controller.session_id &&
+        item.owner_thread_id !== controller.session_id,
+    ),
+    "Controller cannot be a batch owner",
+  );
+}
+
 export function apply(file, change) {
   check(
     record(change) && Array.isArray(change.items) && change.items.length,
@@ -176,12 +233,10 @@ export function apply(file, change) {
     const { digest, value } = ledger(file);
     check(change.digest === digest, "Ledger changed; read and reconcile again");
     check(
-      typeof change.controller === "string" &&
-        change.controller.length &&
-        change.controller === value.controller?.thread_id &&
-        change.controller === process.env.CODEX_THREAD_ID,
+      matchesController(value.controller, change.controller),
       "Controller binding mismatch",
     );
+    checkOwnerSeparation(value);
     const unique = new Set();
     for (const item of change.items) {
       check(
@@ -191,6 +246,7 @@ export function apply(file, change) {
       unique.add(item.issue);
       updateItem(value.items, structuredClone(item), value.repository);
     }
+    checkOwnerSeparation(value);
     if (Object.hasOwn(value, "summary") || Object.hasOwn(change, "summary")) {
       check(
         Object.hasOwn(change, "summary"),
@@ -283,7 +339,8 @@ if (
       const { value, digest } = ledger(file, options);
       check(
         value.monitor?.mode === "github_push" &&
-          value.controller?.host === "local" &&
+          codexController(value.controller) &&
+          value.controller.host === "local" &&
           config.repository === value.repository &&
           config.coordinator_thread === value.controller?.thread_id,
         "Relay binding mismatch",

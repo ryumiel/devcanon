@@ -31,10 +31,15 @@ complete ledger for bindings, unresolved effects and evidence before editing.
 ## Inputs
 
 After verifying an observation against its original binding, prepare a change
-file with the digest just read and the registered controller thread ID. Apply requires the actual
-host-provided `CODEX_THREAD_ID` to match. Never supply an expected ID
-as the executing identity. Without that host binding, the helper refuses the
-write. Inspect, coverage and binding are read-only and accept no stdin.
+file with the digest just read and the registered controller binding. Never
+set the executing identity from the expected ID or clear a conflicting host
+variable to make a check pass. Apply refuses writes when both client identity
+variables are present. Inspect, coverage and binding are read-only and accept
+no stdin. Coverage and binding are for the local Codex relay only.
+
+For Codex, keep the ledger's `controller.thread_id` and the string
+`controller` in the change below. Both must match the host-provided
+`CODEX_THREAD_ID`.
 Include each affected item exactly once. For example, after a verified
 merge, release the dependency only after verifying the artifact it consumes.
 
@@ -64,6 +69,108 @@ complete reconciled value in `summary`. Explicitly clear displaced gates,
 readiness and blockers where present. A changed local candidate keeps any
 independently valid published evidence. Skip writes for duplicates or
 superseded observations.
+
+### OpenCode controller and recovery
+
+For OpenCode, use this exact object shape for `controller` in both the ledger
+and the change. Record a stable, nonsecret identifier for the bound service
+and the verified root session ID. Never reuse a Codex controller or thread.
+
+```json
+{
+  "host": "opencode",
+  "service_id": "service-a",
+  "session_id": "ses_example"
+}
+```
+
+Apply compares both objects and requires the host's `OPENCODE_SESSION_ID`
+to match. The helper cannot verify the running service, session ancestry or
+authority. At admission, on continuation and before controller-bound effects,
+verify the current ID against the live top-level controller record on the
+bound service. Require the correct repository and no parent. Stop on missing,
+stale or ambiguous evidence. A shared directory, child or owner cannot prove
+controller identity.
+
+Recover owners separately. Read each `owner_session_id` on that same service;
+verify a distinct top-level record, repository and recorded issue assignment.
+Resume that owner only. Reconcile interrupted creation or delivery before
+retrying. Preserve uncertain effects until an observed message ID for that
+session and dispatch or a correlated host receipt confirms delivery. Creation,
+a title or an owner report alone cannot confirm delivery. Verify eligibility
+and the observed archive result; if unavailable, retain the owner and report
+the manual step. Ledger operations perform none of these live actions.
+
+#### OpenCode V2 owner operations
+
+Use the authorized session tools on the bound service. The operations below
+identify the matching V2 API contracts (`/openapi.json`). Confirm support on
+that service before using them. Respect host denials; if an operation or its
+confirmation is unavailable, keep the row and report the exact manual step.
+Never change services, substitute a child, or use an API to bypass a tool
+restriction. Keep authentication out of the ledger.
+
+1. **Inspect.** Use `GET /api/session/{sessionID}`. Compare `data.id`,
+   absence of `parentID`, `projectID`, `location.directory`, and absence of
+   `time.archived` with the independently verified active binding. Check the
+   controller first. Recheck the host-provided actor, service and live root
+   across continuation and before each effect. Inspection can reconcile
+   pending facts but cannot create, prompt, activate or archive a session.
+2. **Prepare an authorized start.** Apply all routing checks for execution
+   intent, accepted scope, current source, dependencies, approval, capabilities
+   and missing-owner recovery. Serialize effects through the controller.
+   Persist the original complete route key, source digest, provider argument,
+   canonical issue, repository, service, controller, expected project and
+   location, and one fresh requested `ses_…` ID as pending creation before
+   sending. Keep the requested ID provisional. Stop if persistence fails.
+3. **Create once.** `POST /api/session` with that `id`, `location.directory`
+   and `metadata` containing `controller`, `repository`, `issue` and `route`
+   (a stable reference to the retained complete initial key). Omit `parentID`
+   and any work prompt. Even a successful POST can return a preexisting
+   record. Require the requested ID and a separate GET matching every root
+   and assignment field. Reject collisions with the controller or any other
+   assignment. Persist the verified `owner_session_id` and `owner_host_id`
+   (bound service) as the OpenCode owner/host mapping for routing. Keep the
+   original missing-owner key for initial release.
+4. **Recover or resume.** After interruption read the persisted ID before
+   considering another POST. Reconcile a matching record without recreating it.
+   An absent or conflicting read alone cannot resolve an uncertain attempt.
+   Retain suppression and pending evidence until the original effect is
+   resolved. Where routing permits a retry and V2 guarantees idempotence,
+   reuse the identical ID and request. Never allocate a replacement on timeout.
+   For a confirmed owner, refresh that same root and assignment. Require
+   supported evidence of waiting or resumable state, revalidate the full
+   dispatch and reporting context, and apply the initial-release-once or
+   continuation gate. Unknown or unavailable state holds release. Preserve
+   the existing approval and progress receipt guards.
+5. **Deliver.** Persist one fresh `msg_…` ID per authorized dispatch with
+   its owner, route, exact payload or verifiable reference and activation
+   decision. `POST /api/session/{ownerID}/prompt` with `id`, `text` and
+   explicit `resume`. Use `false` for queue-only delivery. Starting or waking
+   work with `true` requires the applicable execution authority and validated
+   handoff. Read `GET /api/session/{ownerID}/inbox`; match exactly one user
+   entry by `id`, `sessionID` and `payload.text`, or verify a correlated
+   message or host receipt if already consumed. Record queue acceptance
+   separately from execution, progress and approval. On lost response check
+   these observations first. An empty inbox cannot prove non-delivery.
+   Hold ambiguous effects. Any eligible retry must preserve both ID and
+   content; a changed payload needs a separately eligible dispatch.
+6. **Archive.** Apply routing's full terminal, no-pending-work, closeout,
+   resource custody and archival authority checks. Compare the complete
+   archival key, persist pending intent and refresh the bound owner before
+   `PATCH /api/session/{ownerID}` with `{"archived":true}`. Reopen that exact
+   session and verify its identity, assignment and positive `time.archived`
+   before recording success. Reconcile uncertain results by reading first.
+   Never infer checkout removal, delete messages to achieve eligibility,
+   unarchive or replace an unavailable owner.
+
+The [observation checks](../scripts/opencode-observations.mjs) compare V2
+response data with independently retained facts. `verifyRoot` takes the session
+and expected `id`, `projectID` and `directory` object. `verifyOwner` also
+requires the four metadata fields in that object; pass `true` as the third
+argument only to check an archive result. `verifyQueued` takes the inbox
+array, owner ID and saved dispatch. A failed comparison blocks confirmation.
+These checks cannot establish service identity, permission or readiness.
 
 ### Recording a wait for a predecessor merge
 
