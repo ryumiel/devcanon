@@ -1,7 +1,8 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  CANONICAL_CAPABILITY_PROFILES,
   cleanupTempDir,
   copyDevcanonRuntimeFixture,
   createAgentFixture,
@@ -12,6 +13,8 @@ import {
   makeAgentYaml,
   makeConfigYaml,
 } from "../../__test-helpers__/fixtures.js";
+import { loadConfig } from "../../config/load.js";
+import { renderAll } from "../../render/pipeline.js";
 import type { AcceptedProvider } from "../../runtime-build/provider.js";
 import { UserError } from "../../utils/errors.js";
 import { type Logger, getLogger, setLogger } from "../../utils/output.js";
@@ -51,6 +54,87 @@ describe("validateAction", () => {
 
   afterEach(async () => {
     await cleanupTempDir(tempDir);
+  });
+
+  it("validates OpenCode sources without writing previews or changing JSON", async () => {
+    await writeFile(
+      configPath,
+      makeConfigYaml({
+        targets: {
+          opencode: {
+            enabled: true,
+            skillsHome: "./global skills",
+            agentsHome: "./global agents",
+          },
+        },
+      }),
+    );
+    await createSkillFixture(
+      skillsDir,
+      "example",
+      "---\nname: example\ndescription: Use for examples.\n---\n\n# Example\n",
+    );
+    const before = await readdir(tempDir);
+    await withRecordingLogger(async ({ jsonPayloads }) => {
+      await validateAction({}, makeCommand(true));
+      expect(jsonPayloads).toEqual([
+        { config: "valid", skills: ["example"], agents: [] },
+      ]);
+    });
+    expect(await readdir(tempDir)).toEqual(before);
+  });
+
+  it("checks generic implementation placeholders against the selected hosts", async () => {
+    await writeFile(
+      configPath,
+      makeConfigYaml({
+        targets: { opencode: { enabled: true } },
+        modelProfiles: {
+          ...CANONICAL_CAPABILITY_PROFILES,
+          implementation: {
+            codex: "test-codex",
+            opencode: "fixture/implementer#fast",
+          },
+        },
+      }),
+    );
+    await createSkillFixture(
+      skillsDir,
+      "example",
+      "---\nname: example\ndescription: Test execution.\n---\nUse {{model:implementation}}.\n",
+    );
+    await validateAction({}, makeCommand());
+    const config = await loadConfig(configPath);
+    config.targets.claude.enabled = true;
+    const { outputs } = await renderAll(
+      config,
+      provider,
+      false,
+      false,
+      "opencode",
+    );
+    expect(outputs.find((item) => item.name === "example")?.content).toContain(
+      "fixture/implementer#fast",
+    );
+    await expect(renderAll(config, provider, false)).rejects.toThrow(
+      "{{model:implementation}}",
+    );
+  });
+
+  it("requires explicit OpenCode bindings in active peer prose only", async () => {
+    const token = "{{model-opencode:balanced}}";
+    const header =
+      "---\nname: example\ndescription: Test explicit model.\n---\n";
+    const dir = await createSkillFixture(
+      skillsDir,
+      "example",
+      `${header}\\${token}\n\n\`\`\`\n${token}\n\`\`\`\n`,
+    );
+    await validateAction({}, makeCommand());
+    await writeFile(path.join(dir, "SKILL.md"), `${header}${token}\n`);
+    await expect(validateAction({}, makeCommand())).rejects.toThrow(
+      "modelProfiles.balanced.opencode",
+    );
   });
 
   it("fails validation when the fixed runtime is missing", async () => {

@@ -437,6 +437,7 @@ export function makeResolvedConfig(
   overrides: Partial<{
     claude: Partial<ResolvedConfig["targets"]["claude"]>;
     codex: Partial<ResolvedConfig["targets"]["codex"]>;
+    opencode: Partial<ResolvedConfig["targets"]["opencode"]>;
     defaults: Partial<ResolvedConfig["defaults"]>;
     platform: Partial<ResolvedConfig["platform"]>;
     library: Partial<ResolvedConfig["library"]>;
@@ -455,6 +456,13 @@ export function makeResolvedConfig(
       ...overrides.library,
     },
     targets: {
+      opencode: {
+        enabled: false,
+        skillsHome: path.join(tempDir, "home", "opencode", "skills"),
+        agentsHome: path.join(tempDir, "home", "opencode", "agents"),
+        installMode: "copy",
+        ...overrides.opencode,
+      },
       claude: {
         enabled: true,
         skillsHome: path.join(tempDir, "home", "claude", "skills"),

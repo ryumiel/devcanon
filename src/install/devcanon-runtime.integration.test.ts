@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import {
   chmod,
   cp,
@@ -5,12 +6,14 @@ import {
   mkdir,
   readFile,
   readdir,
+  realpath,
   rm,
   stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import {
   afterAll,
   afterEach,
@@ -93,6 +96,64 @@ describe("devcanon-runtime sync", () => {
 
   afterAll(async () => {
     await cleanupTempDir(templateRoot);
+  });
+
+  it("reads OpenCode and Codex bindings from isolated installed catalogs", async () => {
+    const config = makeResolvedConfig(tempDir, {
+      claude: { enabled: false },
+      opencode: { enabled: true },
+    });
+    config.modelProfiles.balanced.opencode = "provider/org/model#high";
+    config.modelProfiles.implementation.opencode = "provider/code";
+    config.modelProfiles.balanced.codex = "custom-codex";
+    await prepareRuntimeSyncFixture(config);
+    const result = await sync(config, {
+      dryRun: false,
+      force: false,
+      strict: false,
+      mode: "copy",
+    });
+    expect(result.errors).toEqual([]);
+
+    const cwd = path.join(tempDir, "unrelated");
+    await mkdir(cwd);
+    const run = promisify(execFile);
+    const readConfig = async (
+      target: "opencode" | "codex",
+      ...args: string[]
+    ) => {
+      const bundle = path.join(
+        config.targets[target].skillsHome,
+        "devcanon-runtime",
+        "scripts",
+        "runtime",
+        "devcanon-runtime.mjs",
+      );
+      const { stdout, stderr } = await run(
+        process.execPath,
+        [bundle, "runtime", "config", ...args],
+        { cwd },
+      );
+      expect(stderr).toBe("");
+      return JSON.parse(stdout);
+    };
+    const [location, binding, peer] = await Promise.all([
+      readConfig("opencode", "path"),
+      readConfig("opencode", "get", "--key", "modelProfiles.balanced.opencode"),
+      readConfig("codex", "get", "--key", "modelProfiles.balanced.codex"),
+    ]);
+    expect(location.path).toBe(
+      await realpath(
+        path.join(
+          config.targets.opencode.skillsHome,
+          "devcanon-runtime",
+          "config",
+          "runtime-config.json",
+        ),
+      ),
+    );
+    expect(binding.value).toBe("provider/org/model#high");
+    expect(peer.value).toBe("custom-codex");
   });
 
   it("installs runtime files in copy mode and records the runtime manifest hash", async () => {

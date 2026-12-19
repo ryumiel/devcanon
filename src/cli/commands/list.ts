@@ -1,8 +1,10 @@
-import { loadConfig } from "../../config/load.js";
-import { UserError } from "../../utils/errors.js";
 import { getLogger } from "../../utils/output.js";
 import { loadAndValidateAgents } from "../../validate/agents.js";
-import { loadAndValidateSkills } from "../../validate/skills.js";
+import {
+  loadAndValidateSkills,
+  selectedSkillTargets,
+} from "../../validate/skills.js";
+import { loadTargetConfig } from "./target.js";
 
 interface ListOptions {
   target?: string;
@@ -15,18 +17,13 @@ export async function listAction(
 ): Promise<void> {
   const logger = getLogger();
   const globalOpts = command.parent?.opts() ?? {};
-  if (options.target && !["claude", "codex"].includes(options.target)) {
-    throw new UserError(
-      `Invalid target "${options.target}". Must be "claude" or "codex".`,
-    );
-  }
-  const strict = (globalOpts.strict as boolean) ?? false;
-  const config = await loadConfig(
-    globalOpts.config as string | undefined,
-    strict,
+  const { config, strict, target } = await loadTargetConfig(
+    globalOpts,
+    options.target,
   );
 
   const skills = await loadAndValidateSkills(config.library.skillsDir, {
+    targets: selectedSkillTargets(config, target),
     diagnostics: {
       enabled: false,
       modelProfiles: config.modelProfiles,

@@ -24,6 +24,7 @@ import {
   parseNpmPackInventory,
   runPackageManager,
 } from "../__test-helpers__/npm-pack.js";
+import type { ResolvedConfig } from "../config/schema.js";
 import { verifyProvider } from "../runtime-build/provider.js";
 
 const execFileAsync = promisify(execFile);
@@ -434,7 +435,7 @@ describe("packaged passive runtime", () => {
 
       // Resolve using the installed package, including its native home expansion,
       // before allowing sync to write anything.
-      const resolved = JSON.parse(
+      const resolved: ResolvedConfig = JSON.parse(
         (
           await run(
             "resolve package-local write targets",
@@ -449,7 +450,7 @@ describe("packaged passive runtime", () => {
           )
         ).stdout,
       );
-      for (const target of [resolved.targets.claude, resolved.targets.codex]) {
+      for (const target of Object.values(resolved.targets)) {
         requireContainedPath(root, target.skillsHome, "skills home");
         requireContainedPath(root, target.agentsHome, "agents home");
       }

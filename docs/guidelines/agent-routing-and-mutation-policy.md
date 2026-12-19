@@ -295,7 +295,20 @@ Its controller-bound fields are exactly `route_id` (`focused-specialist-dispatch
 planner-selected `selected_role_id`, `scope`, `termination`, `context_ref`, and
 `approval_ref`; `termination` includes the declared output behavior. The
 [agent spec](../specs/agents.md) is the sole semantic-role catalog and
-role-envelope owner. For the exact selected role and target, it derives
+role-envelope owner.
+
+On OpenCode the inventory's capability applies and its effort is inapplicable.
+For `target_id` = `opencode`, the additional required fields are exactly
+`capability`, `source_authority`, `external_authority`, `default_network`,
+`permissions` and `model`. Validate the first four against the role catalog.
+Require the rendered role's ordered permission rules (last match wins) and
+the complete rendered `provider/model` binding including any configured
+`#variant`. Verify both against the effective child before capture. Reject
+extra fields, including `effort`, `claude_tools`, `codex_sandbox` and a
+separate `variant`. Never derive a variant from effort. Declaring the model
+does not authorize a tool argument override.
+
+For the exact selected role on Claude or Codex, the catalog derives
 `capability`, route `effort`, `source_authority`,
 `external_authority`, ordered duplicate-free `claude_tools`, `codex_sandbox`,
 and `default_network`. Effort selection is target-specific: Codex uses the
@@ -315,9 +328,10 @@ model without reloading source configuration or the sibling passive runtime.
 peer semantic authorities. Cognitive demand and stance remain planner
 classification inputs only, not declaration fields or authority. Missing
 required, unresolved, unknown, nearby, ambient, or mismatched controller-bound
-or owner-derived values block before spawn. The required Claude-executor effort
-omission above is the sole exception to field presence; supplying effort for
-that selection also blocks. No other declaration field is optional or may be
+or owner-derived values block before spawn. Within the Claude and Codex field
+set, the required Claude-executor effort omission above is the sole exception
+to field presence; supplying effort for that selection also blocks. No other
+field in the selected target's declaration is optional or may be
 inferred from the child, parent, workflow, or runtime environment. Under
 the B3 routing boundary, a source-immutable focused specialist dispatch selection is response-only.
 

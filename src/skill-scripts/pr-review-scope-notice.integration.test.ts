@@ -54,6 +54,8 @@ async function runScopeNotice(
       [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
+        // Git for Windows prepends its own git during shell startup.
+        'export PATH="$PWD/bin:$PATH"',
         ...scopeNoticeCommands,
         'printf "PLAY_REVIEW_CONTINUATION\\n"',
         "",
@@ -73,7 +75,6 @@ async function runScopeNotice(
   try {
     const env = {
       ...process.env,
-      PATH: [bin, process.env.PATH].join(path.delimiter),
       WORKING_DIRECTORY: root,
       PR_REVIEW_MANIFEST_HELPER: handoffHelper,
       PR_REVIEW_ARTIFACT_HELPER: helperScript,

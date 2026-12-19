@@ -3,6 +3,19 @@ import { CANONICAL_CAPABILITY_PROFILES } from "../__test-helpers__/fixtures.js";
 import { resolveProfileModel } from "./capability-profiles.js";
 
 describe("resolveProfileModel", () => {
+  it("requires the explicit OpenCode binding and preserves its variant", () => {
+    const profiles = structuredClone(CANONICAL_CAPABILITY_PROFILES);
+    const opencode = "provider/model#high";
+    expect(() => resolveProfileModel("balanced", "opencode", profiles)).toThrow(
+      "no opencode model",
+    );
+    expect(
+      resolveProfileModel("balanced", "opencode", {
+        ...profiles,
+        balanced: { ...profiles.balanced, opencode },
+      }),
+    ).toBe(opencode);
+  });
   it("resolves each profile to its target model", () => {
     for (const [profile, model] of Object.entries(
       CANONICAL_CAPABILITY_PROFILES,

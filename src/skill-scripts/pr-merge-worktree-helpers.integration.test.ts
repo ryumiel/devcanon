@@ -478,7 +478,10 @@ describe("pr-merge worktree helper scripts", { timeout: TEST_TIMEOUT }, () => {
       expect(output.LOCAL_BRANCH_CLEANUP_REASON).toBe(
         "worktree-cleanup-failed",
       );
-      expect(output.MANUAL_ACTION).toMatch(/remove worktree manually/i);
+      expect(result.stderr).toContain("--resume-removal");
+      expect(output.MANUAL_ACTION).toContain(
+        "resume approved removal before updating main",
+      );
       expect(await pathExists(featureDir)).toBe(true);
     } else {
       expect(result.stderr).toBe("");

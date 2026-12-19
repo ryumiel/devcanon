@@ -11,18 +11,19 @@ const PROFILE_NAMES = [
   "frontier",
   "implementation",
 ] as const;
-const TARGET_NAMES = ["claude", "codex"] as const;
+const REQUIRED_TARGETS = ["claude", "codex"] as const;
 
 export interface RuntimeModelProfiles {
   efficient: RuntimeModelProfile;
   balanced: RuntimeModelProfile;
   frontier: RuntimeModelProfile;
-  implementation: Pick<RuntimeModelProfile, "codex">;
+  implementation: Omit<RuntimeModelProfile, "claude">;
 }
 
 export interface RuntimeModelProfile {
   claude: string;
   codex: string;
+  opencode?: string;
 }
 
 export interface RuntimeConfigCatalog {
@@ -123,9 +124,23 @@ export function parseRuntimeConfigCatalog(
 
   for (const profileName of PROFILE_NAMES) {
     const profile = value.modelProfiles[profileName];
-    const targets = profileName === "implementation" ? ["codex"] : TARGET_NAMES;
-    if (!isExactObject(profile, targets)) {
-      throw new Error(`${profileName} must contain ${targets.join(" and ")}`);
+    const targets =
+      profileName === "implementation" ? ["codex"] : REQUIRED_TARGETS;
+    if (
+      !isExactObject(profile, targets) &&
+      !isExactObject(profile, [...targets, "opencode"])
+    ) {
+      throw new Error(
+        `${profileName} must contain ${targets.join(" and ")} and optionally opencode`,
+      );
+    }
+    if (
+      Object.hasOwn(profile, "opencode") &&
+      !isOpenCodeModel(profile.opencode)
+    ) {
+      throw new Error(
+        `${profileName}.opencode must use provider/model or provider/model#variant`,
+      );
     }
     for (const targetName of targets) {
       if (!isModelId(profile[targetName])) {
@@ -136,6 +151,17 @@ export function parseRuntimeConfigCatalog(
     }
   }
   return value as unknown as RuntimeConfigCatalog;
+}
+
+// Mirror OpenCodeModelSchema without bringing Zod into the passive bundle.
+function isOpenCodeModel(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 256 &&
+    /^[A-Za-z0-9][A-Za-z0-9._+-]*\/[A-Za-z0-9._:@+-]+(?:\/[A-Za-z0-9._:@+-]+)*(?:#[A-Za-z0-9._+-]+)?$/u.test(
+      value,
+    )
+  );
 }
 
 function isExactObject(

@@ -4,11 +4,10 @@
 
 ## Target Mapping Policy
 
-Because Claude and Codex do not use the same native agent format,
-`devcanon` follows this rule:
-
-**Shared source defines the role intent. Target-specific blocks define native
-behavior. Unsupported target fields are ignored with warning.**
+Shared source defines role intent. Each enabled target renders its own native
+settings. Follow the [agent](agents.md#validation-rules) and
+[skill](skills.md#validation-rules) validation rules for unknown fields.
+Never silently drop a required binding or permission.
 
 The source schema does not define first-class delegation or orchestration
 controls in v3. If authors describe coordination behavior, that guidance lives
@@ -17,14 +16,14 @@ validated source-schema field.
 
 ### Agent model and effort mapping
 
-For both targets, `modelProfile` selects a model ID from `modelProfiles`. Native
+For each target, `modelProfile` selects a model ID from `modelProfiles`. Native
 output omits the model when the source selector is absent. Claude `effort`
 and Codex `model_reasoning_effort` are explicit independent fields. Model
 selection has no effect on tools, sandbox, approvals, or mutation authority.
 
 Skill placeholders resolve through the same catalog. `{{model:<profile>}}`
-follows the artifact target. `{{model-codex:<profile>}}` selects Codex in either
-artifact target and supplies a binding for explicit Codex execution.
+follows the artifact target. [Explicit host placeholders](skills.md#placeholders)
+retain their execution host across all render passes.
 
 ### Claude mapping
 
@@ -51,6 +50,28 @@ Render format:
 - TOML
 - normalized multiline instruction fields
 
+### OpenCode V2 mapping
+
+Render `generated/opencode/agents/<name>.md` for installation under
+`~/.config/opencode/agents/` by default. The filename supplies the exact role
+ID. Emit YAML frontmatter with `description`, `mode: subagent`, the selected
+`model` when present, and the role's ordered `permissions`. The Markdown body
+contains the normalized instructions. Omit source selectors, capability,
+Claude and Codex settings, and legacy `permission`, `tools` and `prompt`.
+Do not edit host configuration.
+
+An optional `modelProfiles.<profile>.opencode` stores `provider/model` or
+`provider/model#variant`. Preserve the complete string. Reject empty components
+and missing selected bindings before output writes or cleanup. Never translate
+effort to a variant or use another target's model as a fallback.
+
+The [OpenCode V2 agent documentation](https://opencode.ai/docs/agents)
+confirms the Markdown format, paths and model syntax. Verify the
+[render pipeline](../../src/render/pipeline.ts) with OpenCode alone, alongside
+Claude and Codex, and disabled. In the [library tests](../../src/render/existing-skills.integration.test.ts),
+compare parsed roles and [skill bundles](skills.md#opencode-v2-skills), repeat
+for byte stability, and require unchanged Claude and Codex artifacts.
+
 ---
 
 ## Generated Output Rules
@@ -76,7 +97,7 @@ by the install manifest; generated files do not embed a managed header.
 
 Files under `generated/` are disposable previews and remain ignored by Git.
 Do not commit generated preview output as review evidence, even when a source
-change intentionally affects rendered Claude or Codex skill output. Review the
+change intentionally affects rendered skill output. Review the
 authoritative source or runtime change first, then regenerate or run the
 relevant check locally when generated output needs inspection.
 

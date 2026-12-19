@@ -14,6 +14,7 @@ import {
 import { installTestLogger } from "../../__test-helpers__/logger.js";
 import { loadConfig } from "../../config/load.js";
 import { AgentSourceSchema } from "../../config/schema.js";
+import { parseFrontmatter } from "../../render/frontmatter.js";
 import { renderAll } from "../../render/pipeline.js";
 import type { AcceptedProvider } from "../../runtime-build/provider.js";
 import { readTextFile } from "../../utils/fs.js";
@@ -69,6 +70,31 @@ describe("newAgentAction", () => {
       modelProfile: "balanced",
       sandbox_mode: "read-only",
     });
+  });
+
+  it("creates a restricted OpenCode role for an opted-in library", async () => {
+    await writeFile(
+      configPath,
+      makeConfigYaml({ targets: { opencode: { enabled: true } } }),
+    );
+    await newAgentAction(
+      "reader",
+      {},
+      {
+        parent: { parent: { opts: () => ({ config: configPath }) } },
+      },
+    );
+    const config = await loadConfig(configPath);
+    await copyDevcanonRuntimeFixture(config.library.skillsDir);
+    const { outputs } = await renderAll(config, provider, false);
+    const agent = outputs.find((output) => output.type === "agent");
+    expect(agent?.target).toBe("opencode");
+    expect(
+      parseFrontmatter(agent?.content ?? "").frontmatter,
+    ).not.toHaveProperty("model");
+    expect(agent?.content).toContain("mode: subagent");
+    expect(agent?.content).toContain("effect: deny");
+    expect(agent?.content).not.toContain("effect: allow");
   });
 
   it("renders the scaffold using the balanced profile without inferred effort", async () => {

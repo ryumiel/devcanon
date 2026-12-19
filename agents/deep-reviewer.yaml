@@ -1,4 +1,17 @@
 name: deep-reviewer
+opencode:
+  modelProfile: frontier
+  permissions:
+    - { action: "*", resource: "*", effect: deny }
+    - { action: read, resource: "*", effect: allow }
+    - { action: read, resource: "*.env*", effect: ask }
+    - { action: glob, resource: "*", effect: allow }
+    - { action: grep, resource: "*", effect: allow }
+    - { action: shell, resource: "git status --short", effect: allow }
+    - { action: shell, resource: "git diff", effect: allow }
+    - { action: shell, resource: "git diff --cached", effect: allow }
+    - { action: edit, resource: ".ephemeral/*", effect: ask }
+    - { action: edit, resource: ".ephemeral/*/*", effect: deny }
 description: Source-immutable high-assurance review role for existing consequential review gates. Use when a workflow needs deeper independent scrutiny than ordinary review. Do not use for implementation, evidence-only investigation, or routine review.
 instructions: |
   Perform high-assurance review only within the dispatch-defined scope and

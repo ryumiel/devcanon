@@ -1,8 +1,7 @@
-import { loadConfig } from "../../config/load.js";
 import { uninstall } from "../../install/uninstall.js";
 import type { UninstallOptions } from "../../models/types.js";
-import { UserError } from "../../utils/errors.js";
 import { getLogger } from "../../utils/output.js";
+import { loadTargetConfig } from "./target.js";
 
 interface UninstallCommandOptions {
   target?: string;
@@ -16,20 +15,10 @@ export async function uninstallAction(
   const logger = getLogger();
   const globalOpts = command.parent?.opts() ?? {};
 
-  if (options.target && !["claude", "codex"].includes(options.target)) {
-    throw new UserError(
-      `Invalid target "${options.target}". Must be "claude" or "codex".`,
-    );
-  }
-
-  const strict = (globalOpts.strict as boolean) ?? false;
-  const config = await loadConfig(
-    globalOpts.config as string | undefined,
-    strict,
-  );
+  const { config, target } = await loadTargetConfig(globalOpts, options.target);
 
   const uninstallOptions: UninstallOptions = {
-    target: options.target as "claude" | "codex" | undefined,
+    target,
     dryRun: options.dryRun ?? false,
   };
 

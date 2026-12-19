@@ -8,8 +8,10 @@ import { verifyManagedOutputIdentity } from "./identity.js";
 import {
   type ManagedPathIdentity,
   ManifestIdentityError,
+  activeInstallTargets,
   assertNoManagedPathConflicts,
   managedPathTupleMatches,
+  normalizeManifestBoundary,
   normalizeManifestIdentity,
 } from "./manifest-identity.js";
 import { loadInspectedManifest } from "./manifest-recovery.js";
@@ -31,6 +33,7 @@ export async function uninstall(
   config: ResolvedConfig,
   options: UninstallOptions,
 ): Promise<UninstallResult> {
+  const active = activeInstallTargets(config, options.target, "uninstall");
   const logger = getLogger();
   const result: UninstallResult = { removed: 0, errors: [] };
 
@@ -82,22 +85,20 @@ export async function uninstall(
         type: record.type,
         name: recordName(record),
         installedPath: record.installedPath,
-        activity:
-          options.target === undefined || options.target === record.target
-            ? "active"
-            : "passive",
+        activity: active.has(record.target) ? "active" : "passive",
       }),
     ),
     config,
   );
 
   // Filter records by target
-  const records = options.target
-    ? manifest.records.filter((r) => r.target === options.target)
-    : manifest.records;
+  const records = manifest.records.filter((r) => active.has(r.target));
+  assertBackingPathsReserved(records, manifest.records, config);
+  const retire =
+    active.has("opencode") && !!manifest.boundary?.opencodeSkillsHome;
 
   // Empty plan: nothing to remove
-  if (records.length === 0) {
+  if (records.length === 0 && !retire) {
     logger.info("Nothing to remove.");
     return result;
   }
@@ -165,9 +166,17 @@ export async function uninstall(
     }
 
     // Update manifest with whatever we successfully removed
-    if (removedActions.length > 0) {
+    const release = retire && result.errors.length === 0;
+    if (removedActions.length > 0 || release) {
       try {
         const updated = removeManifestRecords(manifest, removedActions);
+        if (
+          release &&
+          updated.boundary &&
+          !updated.records.some((r) => r.target === "opencode")
+        ) {
+          updated.boundary = normalizeManifestBoundary(config, false);
+        }
         await saveManifest(config.manifest.path, updated, {
           authority,
           operationId,
@@ -225,3 +234,4 @@ function recordName(record: { name?: string }): string {
   }
   return record.name;
 }
+import { assertBackingPathsReserved } from "./generated-reservations.js";

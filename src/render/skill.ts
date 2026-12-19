@@ -1,12 +1,13 @@
 import { lstatSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
 import path from "node:path";
-import type { ResolvedConfig } from "../config/schema.js";
+import type { ResolvedConfig, Target } from "../config/schema.js";
 import type { LoadedSkill, RenderedSkill } from "../models/types.js";
 import { sha256 } from "../utils/hash.js";
 import { normalizePackagedShellBytes } from "./packaged-shell.js";
 import { buildGlossary } from "./placeholders.js";
 import { renderClaudeSkill } from "./skill-claude.js";
 import { renderCodexSkill } from "./skill-codex.js";
+import { renderOpenCodeSkill } from "./skill-opencode.js";
 
 export interface RenderedSkillBundle {
   outputs: RenderedSkill[];
@@ -19,7 +20,7 @@ export interface RenderedSkillBundle {
 
 export function renderSkillForTarget(
   skill: LoadedSkill,
-  target: "claude" | "codex",
+  target: Target,
   config: ResolvedConfig,
 ): { rendered: RenderedSkill; extraFiles: Map<string, string> } {
   const input = { source: skill.source, body: skill.body };
@@ -32,9 +33,13 @@ export function renderSkillForTarget(
   const extraFiles = new Map<string, string>();
 
   const glossary = buildGlossary(config);
+  // Explicit model-opencode tokens can occur in any target's output.
+  glossary.sourcePath = path.join(skill.dirPath, "SKILL.md");
   let content: string;
   if (target === "claude") {
     content = renderClaudeSkill(input, glossary);
+  } else if (target === "opencode") {
+    content = renderOpenCodeSkill(input, glossary);
   } else {
     const skillDisplayNameSuffix = config.targets.codex.skillDisplayNameSuffix;
     const out = renderCodexSkill(

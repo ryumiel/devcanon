@@ -2,7 +2,11 @@ import { execFile } from "node:child_process";
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { Manifest, ResolvedConfig } from "../../config/schema.js";
+import {
+  type Manifest,
+  type ResolvedConfig,
+  TARGETS,
+} from "../../config/schema.js";
 import {
   hashDevcanonRuntimePayload,
   verifyManagedOutputIdentity,
@@ -51,9 +55,7 @@ export async function diagnoseInstalledRuntime(
   manifest: Manifest,
 ): Promise<RuntimeCheck[]> {
   const results: RuntimeCheck[] = [];
-  const targets = (["claude", "codex"] as const).filter(
-    (t) => config.targets[t].enabled,
-  );
+  const targets = TARGETS.filter((t) => config.targets[t].enabled);
   let normalized: ReturnType<typeof normalizeManifestIdentity>;
   try {
     normalized = normalizeManifestIdentity(manifest, config);

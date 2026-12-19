@@ -52,9 +52,18 @@ export async function newAgentAction(
     throw new UserError(`Agent "${name}" already exists at ${agentPath}`);
   }
 
+  const opencode = config.targets.opencode.enabled
+    ? `
+opencode:
+  permissions:
+    - { action: "*", resource: "*", effect: deny }
+    - { action: read, resource: "*", effect: ask }
+    - { action: grep, resource: "*", effect: ask }
+`
+    : "";
   await writeTextFile(
     agentPath,
-    `name: ${name}\ndescription: Describe this agent.\ninstructions: |\n  Describe what this agent does.\n\nskills: []\ncapability: balanced\n\nclaude:\n  modelProfile: balanced\n  tools:\n    - Read\n    - Grep\n\ncodex:\n  modelProfile: balanced\n  sandbox_mode: read-only\n`,
+    `name: ${name}\ndescription: Describe this agent.\ninstructions: |\n  Describe what this agent does.\n\nskills: []\ncapability: balanced\n\nclaude:\n  modelProfile: balanced\n  tools:\n    - Read\n    - Grep\n\ncodex:\n  modelProfile: balanced\n  sandbox_mode: read-only\n${opencode}`,
   );
 
   logger.info(`Created agent: ${agentPath}`);

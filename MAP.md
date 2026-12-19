@@ -15,6 +15,7 @@ Quick navigation index for the DevCanon repository.
 - Where is the contributor workflow? -> [`WORKFLOW.md`](WORKFLOW.md)
 - Where is the AI-assisted product workflow guide? -> [`docs/guidelines/ai-assisted-product-workflow-guideline.md`](docs/guidelines/ai-assisted-product-workflow-guideline.md)
 - Where are product requirements? -> [`docs/product-requirements/`](docs/product-requirements/)
+- How does OpenCode support work? -> [Product intent](docs/product-requirements/opencode-support.md), [host boundaries](docs/adr/adr-0045-host-integration-boundaries.md), [target mapping](docs/specs/target-mapping.md)
 - Where are behavior specs? -> [`docs/specs/`](docs/specs/)
 - Where is the behavior specs overview? -> [`docs/specs/overview.md`](docs/specs/overview.md)
 - Where are core concepts and principles? -> [`docs/specs/core-concepts.md`](docs/specs/core-concepts.md)

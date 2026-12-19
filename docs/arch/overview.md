@@ -1,7 +1,7 @@
 # Architecture Overview
 
 DevCanon is a user-wide Node.js CLI that manages shared AI skills and
-generates native Claude Code and Codex agent files from a single source of
+generates native Claude Code, Codex and OpenCode V2 agent files from a single source of
 truth.
 
 ---
@@ -21,7 +21,7 @@ src/
 ├─ config/     Config loading, Zod schema, defaults
 ├─ models/     Shared domain types (Skill, AgentRole, Target, Manifest)
 ├─ validate/   Validation for config, skills, and agent source files
-├─ render/     Deterministic rendering to Claude (.md) and Codex (.toml)
+├─ render/     Native Claude and OpenCode (.md) and Codex (.toml) output
 ├─ install/    Sync orchestration, install plan, manifest, copy/symlink modes
 ├─ diff/       Diff between generated outputs and installed managed outputs
 ├─ analysis/   Internal skill-context measurement and guarded local results
@@ -290,7 +290,7 @@ Source files    │
                 ▼
    ┌────────────────────────────┐
    │          render            │
-   │  (Claude .md, Codex .toml) │
+   │   native skills and roles  │
    └────────────┬───────────────┘
                 ▼
    ┌────────────────────────────┐
@@ -329,17 +329,18 @@ outcomes.
 
 A reusable workflow stored as a directory containing `SKILL.md` and optional
 supporting assets (`examples/`, `references/`, `scripts/`, `assets/`). Skills
-are shared across Claude Code and Codex targets.
+are shared across Claude Code, Codex and OpenCode targets.
 
 ### Agent Role
 
 A tool-agnostic source definition of a specialist, written in YAML. Agent
 roles are not installed directly -- they are rendered into native target
-formats (Claude `.md`, Codex `.toml`).
+formats (Claude and OpenCode `.md`, Codex `.toml`).
 
 ### Target
 
-A supported output environment. DevCanon supports `claude` and `codex`.
+A supported output environment. DevCanon supports `claude`, `codex` and
+the opt-in `opencode` target.
 
 ### Managed Output
 
@@ -352,10 +353,16 @@ A generated file or installed skill directory that is owned and tracked by
 
 Source agent definitions render to target-native formats:
 
-| Target | Agent format | Agent install path            | Skill install path         |
-| ------ | ------------ | ----------------------------- | -------------------------- |
-| Claude | Markdown     | `~/.claude/agents/<name>.md`  | `~/.claude/skills/<name>/` |
-| Codex  | TOML         | `~/.codex/agents/<name>.toml` | `~/.agents/skills/<name>/` |
+| Target   | Agent format | Agent install path                    | Skill install path                  |
+| -------- | ------------ | ------------------------------------- | ----------------------------------- |
+| Claude   | Markdown     | `~/.claude/agents/<name>.md`          | `~/.claude/skills/<name>/`          |
+| Codex    | TOML         | `~/.codex/agents/<name>.toml`         | `~/.agents/skills/<name>/`          |
+| OpenCode | Markdown     | `~/.config/opencode/agents/<name>.md` | `~/.config/opencode/skills/<name>/` |
+
+OpenCode renders directly from shared source and configured bindings.
+It uses the [OpenCode configuration root](../specs/platform.md#opencode-v2-global-discovery)
+when `XDG_CONFIG_HOME` is absolute. [ADR-0045](../adr/adr-0045-host-integration-boundaries.md)
+separates rendering from live host capability checks.
 
 **Rule:** Shared source defines the role intent. Target-specific blocks in the
 YAML define native behavior. Unsupported target fields are ignored with a
@@ -392,8 +399,10 @@ command owns its initial inspection and calls the shared loader when recovery
 is permitted.
 
 `src/install/manifest-identity.ts` owns shared managed-path full-tuple identity
-and component-collision validation. The identity spans the normalized four-home
-boundary plus target, type, name, owning home, and exact target-native
+and component-collision validation. The installation boundary binds four Claude
+and Codex homes and optionally both OpenCode homes. Disabling OpenCode retains
+its binding until a successful [selected uninstall](../specs/install-and-sync.md#uninstall)
+releases it. Identity also includes target, type, name, owning home, and exact target-native
 destination; installed-path equality alone is insufficient. `sync` and
 `uninstall` consume that shared owner for their activity and policy scopes.
 `sync` is the policy consumer that can reconcile eligible legacy foreign

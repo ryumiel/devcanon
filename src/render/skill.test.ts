@@ -7,13 +7,14 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import {
   canCreateSymlinks,
   makeResolvedConfig,
 } from "../__test-helpers__/fixtures.js";
 import type { SkillSource } from "../config/schema.js";
 import type { LoadedSkill } from "../models/types.js";
+import { UserError } from "../utils/errors.js";
 import { sha256 } from "../utils/hash.js";
 import { buildSkillContentHash, renderSkillForTarget } from "./skill.js";
 
@@ -45,6 +46,43 @@ function makeLoadedWithDir(
     subdirs,
   };
 }
+
+it.each([
+  ["opencode", "{{model:balanced}}", "modelProfiles.balanced.opencode"],
+  [
+    "opencode",
+    "{{model-opencode:balanced}}",
+    "modelProfiles.balanced.opencode",
+  ],
+  ["claude", "{{model-opencode:balanced}}", "modelProfiles.balanced.opencode"],
+  ["opencode", "{{tool:git}}", "toolNames.git.opencode"],
+  ["opencode", "{{file:guide}}", "fileArtifacts.guide.opencode"],
+] as const)(
+  "reports the missing binding and source for %s rendering %s",
+  (target, body, key) => {
+    const config = makeResolvedConfig(path.resolve("fixture"), {
+      opencode: { enabled: target === "opencode" },
+    });
+    const peers = { claude: "peer", codex: "peer" };
+    config.toolNames = { git: peers };
+    config.fileArtifacts = { guide: peers };
+    const dir = path.join(config.library.skillsDir, "portable");
+    const skill = makeLoadedWithDir(
+      { name: "portable", description: "Test skill" },
+      dir,
+      body,
+    );
+    try {
+      renderSkillForTarget(skill, target, config);
+    } catch (error) {
+      assert.instanceOf(error, UserError);
+      expect(error.filePath).toBe(path.join(dir, "SKILL.md"));
+      expect(error.message.split(/\s+/)).toContain(key);
+      return;
+    }
+    expect.fail(`Expected missing binding ${key}`);
+  },
+);
 
 describe("renderSkillForTarget contentHash", () => {
   it("changes when only the codex sidecar changes (codex target)", () => {

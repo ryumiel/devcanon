@@ -208,17 +208,18 @@ Render tests prove generated artifact behavior:
 - target-specific field behavior and placeholder resolution
 - generated packaging, mirrored skill files, metadata, hashes, and stale-output
   cleanup
-- shipped skill and agent smoke coverage for both supported targets
-- all three capability profiles rendered for both targets
-- shipped implementer/reviewer capability plus explicit effort and research
-  agent ambient-model/ambient-effort omission
+- shipped skill and agent smoke coverage for each enabled target
+- all three capability profiles rendered for each enabled target
+- shipped implementer/reviewer capability, explicit effort and ambient
+  effort omission for Claude and Codex, and configured model variants
+  and model omission for OpenCode
 - canonical skill model placeholders, former-token diagnostics, escapes, and
   fenced-code boundaries
 - agent model-placeholder rejection in validation and direct render entrypoints
 
-Render consumers preserve structural behavior for both supported targets:
+Render consumers preserve structural behavior for each enabled target:
 parseability, packaging and sidecars, target-native frontmatter, semantic agent
-identity, capability, effort, and authority. Where a source owner exposes a
+identity, capability, host-specific effort or variant, and authority. Where a source owner exposes a
 canonical structural route reference, render consumers preserve that reference;
 they do not infer route compliance from narrative wording. Source-contract
 consumers prove stable source-owned interfaces, such as required handoff inputs,
@@ -290,6 +291,80 @@ renders in isolation: require identical relative artifact inventory, parse
 representative outputs, and enumerate an explicit allowlist of intentional
 semantic deltas. Ignored `generated/` previews remain local evidence and are
 not committed snapshot authority.
+
+---
+
+## OpenCode V2 acceptance
+
+Exercise these scenarios within one OpenCode host. The linked owners retain
+their contracts and approval gates.
+
+- **OC-SOURCE** — Run [the pipeline](../../src/render/pipeline.ts) for
+  OpenCode alone with no generated or installed peer artifacts, then repeat
+  with conflicting Codex artifacts. Require identical OpenCode bytes and
+  inspect production renderer inputs for reads of peer outputs. Only a test
+  fixture may construct fake peer files. Shared source and glossary reads
+  remain permitted.
+
+- **OC-REVIEW** — Run branch and PR review against a fixed revision. Verify
+  [shared review](../../skills/play-review/SKILL.md) captures independent
+  findings, rejects stale or incomplete results and leaves PR posting gated.
+  Bind semantic context to `assessor` and both independent review and
+  targeted verification to fresh `reviewer` sessions. Each uses the exact
+  configured OpenCode balanced binding, including any selected variant.
+  These routes forbid ambient inheritance. Before capture, compare the
+  effective agent definition and available provider models and variants
+  with that binding and the [role limits](agents.md#opencode-v2-role-permissions).
+  Missing evidence stops the route. Preserve Codex effort rules on Codex.
+- **OC-DELEGATE** — Dispatch the [selected role](agents.md), correlate its
+  result with the child session and apply [lifecycle cleanup](../../skills/subagent-lifecycle/SKILL.md).
+  An unavailable route stops dispatch. Idle or archived children cannot count
+  as successfully closed without an observed close.
+- **OC-WORKTREE** — After [provisioning or adoption](../../skills/issue-worktree-setup/SKILL.md),
+  verify the owner's effective directory against the registered Git worktree,
+  repository and branch before writes. A mismatch leaves both checkouts intact.
+- **OC-CONTROLLER** — Verify the current controller's session identity across
+  continuation. Missing or conflicting identity blocks controller-bound effects;
+  a child ID, owner ID or shared directory cannot establish controller identity.
+  Match `OPENCODE_SESSION_ID` to the ledger controller and verify a live
+  top-level session with that ID on the bound service before dispatch.
+  Reject ambiguous client identity. Never substitute a Codex thread ID.
+- **OC-BATCH** — Under [coordination](../../skills/issue-batch-coordination/SKILL.md)
+  and [routing](../../skills/issue-batch-routing/SKILL.md), inspection creates
+  nothing. Authorized start creates one independent top-level owner; resume
+  reaches that same owner. Interrupt creation or delivery before confirmation:
+  reconcile before retry and preserve ambiguous state without duplicate effects.
+  Verify archival eligibility and the observed result. An unavailable archive
+  action leaves the owner tracked and reports the manual step.
+  Confirm the returned session ID by reading its top-level session record
+  on that service, checking absence of a parent and matching the repository
+  and recorded issue assignment. Require an observed message ID for that
+  session and dispatch, or a correlated host receipt, to confirm delivery.
+  A successful creation, matching title or owner narrative alone is insufficient.
+- **OC-REGRESSION** — Reuse existing Claude Code and Codex checks to verify
+  unchanged rendering, installation, routing and mutation boundaries.
+
+Offline tests cover parsed artifacts, helper decisions, retained state and
+real Git operations at their owning layers. Live claims require observations
+from the [OpenCode V2 runtime](https://opencode.ai/docs/build/api) for the
+specific operation and version. Fixtures and API documentation alone cannot
+establish host availability or successful execution.
+
+For local V2 qualification, run `pnpm run build:runtime` and then
+`node scripts/check-opencode.mjs` with `opencode` on PATH. The
+[client check](../../scripts/check-opencode.mjs) uses temporary installation
+roots and fixture model IDs. It checks discovery paths, role bindings,
+runtime diagnostics and removal in copy and symlink modes. The client may
+also discover existing compatibility skills outside those roots.
+Run `node scripts/check-opencode-batch.mjs <absolute-native-opencode-path>`
+for [isolated session transport](../../scripts/check-opencode-batch.mjs).
+Both checks start local servers. Neither invokes a model. Run the named
+review and owner scenarios separately with authorized provider access.
+
+For each scenario, record offline and live results separately in the owning
+evidence system. Cite the scenario ID, stable test path or sanitized run
+permalink, result and any blocker or responsible workflow. Mark missing live
+evidence unavailable or not run; keep session transcripts out of the spec.
 
 ---
 

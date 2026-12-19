@@ -1,4 +1,5 @@
 import { loadConfig } from "../../config/load.js";
+import { renderLoaded } from "../../render/pipeline.js";
 import type { AcceptedProvider } from "../../runtime-build/provider.js";
 import { getLogger } from "../../utils/output.js";
 import { loadAndValidateAgents } from "../../validate/agents.js";
@@ -12,7 +13,10 @@ import {
   formatValidationDiagnosticReport,
   formatValidationDiagnosticWarnings,
 } from "../../validate/diagnostics.js";
-import { loadAndValidateSkills } from "../../validate/skills.js";
+import {
+  loadAndValidateSkills,
+  selectedSkillTargets,
+} from "../../validate/skills.js";
 
 interface ValidateOptions {
   strict?: boolean;
@@ -57,6 +61,8 @@ export async function validateAction(
   };
 
   const skills = await loadAndValidateSkills(config.library.skillsDir, {
+    targets: selectedSkillTargets(config),
+    modelProfiles: config.modelProfiles,
     diagnostics: {
       enabled: true,
       strict,
@@ -77,10 +83,24 @@ export async function validateAction(
   const agents = await loadAndValidateAgents(config.library.agentsDir, skills, {
     strict,
     codexEnabled: config.targets.codex.enabled,
+    opencodeEnabled: config.targets.opencode.enabled,
   }).catch((error: unknown) => {
     printSkillWarnings();
     throw error;
   });
+  if (config.targets.opencode.enabled) {
+    // Resolve OpenCode placeholders and profile bindings without writing previews.
+    await renderLoaded({
+      config,
+      skills,
+      agents,
+      targetFilter: "opencode",
+      writeToGenerated: false,
+    }).catch((error: unknown) => {
+      printSkillWarnings();
+      throw error;
+    });
+  }
   if (!json) logger.info(`Agents: ${agents.length} valid`);
 
   if (!json) {

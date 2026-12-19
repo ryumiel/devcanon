@@ -464,7 +464,7 @@ describe("CLI entrypoint", () => {
       code: 1,
       stdout: "",
       stderr: expect.stringContaining(
-        'Invalid target "". Must be "claude" or "codex".',
+        'Invalid target "". Must be one of: claude, codex, opencode.',
       ),
     });
   });

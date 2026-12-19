@@ -16,7 +16,7 @@ Examples:
 - `bug-triage`
 - `release-check`
 
-Skills are shared across Claude Code and Codex.
+Skills share source across Claude Code, Codex and opt-in OpenCode V2.
 
 ### Agent Role
 
@@ -112,7 +112,7 @@ migration choices.
    role-specific guidance and documented target controls.
 
 4. **Native outputs**\
-   Generated Claude and Codex files should look like ordinary native files for
+   Generated Claude, Codex and OpenCode files should look like ordinary native files for
    those tools.
 
 5. **Safe sync**\

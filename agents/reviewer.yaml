@@ -1,4 +1,17 @@
 name: reviewer
+opencode:
+  modelProfile: balanced
+  permissions:
+    - { action: "*", resource: "*", effect: deny }
+    - { action: read, resource: "*", effect: allow }
+    - { action: read, resource: "*.env*", effect: ask }
+    - { action: glob, resource: "*", effect: allow }
+    - { action: grep, resource: "*", effect: allow }
+    - { action: shell, resource: "git status --short", effect: allow }
+    - { action: shell, resource: "git diff", effect: allow }
+    - { action: shell, resource: "git diff --cached", effect: allow }
+    - { action: edit, resource: ".ephemeral/*", effect: ask }
+    - { action: edit, resource: ".ephemeral/*/*", effect: deny }
 description: Source-immutable synthesis and adversarial review role for ordinary assurance. Use when a workflow needs an independent review of a bounded scope. Do not use for implementation, evidence-only investigation, or high-assurance gates.
 instructions: |
   Synthesize and adversarially review only the dispatch-defined scope and

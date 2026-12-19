@@ -19,13 +19,19 @@ const helper = fileURLToPath(
 );
 const issue = "github:example/project#1";
 const dependent = "github:example/project#2";
-let actor: string;
+let actor: string | undefined;
+let session: string | undefined;
 let directory: string;
 let ledger: string;
 function run(...args: string[]) {
   return JSON.parse(
     execFileSync(process.execPath, [helper, ...args], {
-      env: { ...process.env, CODEX_THREAD_ID: actor },
+      env: {
+        ...process.env,
+        CODEX_THREAD_ID: actor,
+        OPENCODE_SESSION_ID: session,
+      },
+      timeout: 5000,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }),
@@ -38,6 +44,7 @@ function input(name: string, value: unknown) {
 }
 beforeEach(() => {
   actor = "controller";
+  session = undefined;
   directory = mkdtempSync(join(tmpdir(), "batch-ledger-"));
   ledger = input("ledger.json", {
     repository: "example/project",
@@ -60,6 +67,137 @@ beforeEach(() => {
   });
 });
 afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+const root = {
+  host: "opencode",
+  session_id: "ses_root",
+  service_id: "service-a",
+};
+function prepareOpenCode(
+  controller: unknown = root,
+  expected: unknown = root,
+  owner = "ses_owner",
+  set = {},
+) {
+  const saved = JSON.parse(readFileSync(ledger, "utf8"));
+  saved.controller = controller;
+  saved.items[0].owner_session_id = owner;
+  input("ledger.json", saved);
+  const { digest } = run("inspect", ledger);
+  return input("change.json", {
+    digest,
+    controller: expected,
+    items: [{ issue, set: { next_action: "reconcile", ...set } }],
+  });
+}
+
+it("inspects without identity and applies once across OpenCode invocations", () => {
+  actor = undefined;
+  const change = prepareOpenCode();
+  session = root.session_id;
+  const result = run("apply", ledger, change);
+  expect(result.controller).toEqual(root);
+  expect(result.items[0]).toMatchObject({
+    owner: "ses_owner",
+    next: "reconcile",
+  });
+  const bytes = readFileSync(ledger, "utf8");
+  expect(JSON.parse(bytes).items[0].pending_effect).toEqual({
+    receipt: "unknown",
+  });
+  expect(() => run("apply", ledger, change)).toThrow(/Ledger changed/);
+  expect(readFileSync(ledger, "utf8")).toBe(bytes);
+  expect(run("inspect", ledger)).toEqual(result);
+});
+
+it.each([
+  ["missing", undefined, undefined],
+  ["child", "ses_child", undefined],
+  ["owner", "ses_owner", undefined],
+  ["Codex alone", undefined, root.session_id],
+  ["both clients", root.session_id, "controller"],
+  ["same ID on both clients", root.session_id, root.session_id],
+] as const)("rejects %s as the OpenCode actor", (_, current, thread) => {
+  session = current;
+  actor = thread;
+  const change = prepareOpenCode();
+  const bytes = readFileSync(ledger);
+  expect(() => run("apply", ledger, change)).toThrow(
+    /Controller binding mismatch/,
+  );
+  expect(readFileSync(ledger)).toEqual(bytes);
+});
+
+it.each([
+  ["unknown host", { ...root, host: "other" }, root],
+  ["missing service", { host: root.host, session_id: root.session_id }, root],
+  ["mixed ledger", { ...root, thread_id: "controller" }, root],
+  ["mixed change", root, { ...root, thread_id: "controller" }],
+  ["unqualified change", root, root.session_id],
+  ["wrong service", root, { ...root, service_id: "service-b" }],
+  ["wrong session", root, { ...root, session_id: "ses_owner" }],
+  ["wrong host", root, { ...root, host: "codex" }],
+] as const)(
+  "refuses an OpenCode binding with %s",
+  (_, controller, expected) => {
+    session = root.session_id;
+    actor = undefined;
+    const change = prepareOpenCode(controller, expected);
+    const bytes = readFileSync(ledger);
+    expect(() => run("apply", ledger, change)).toThrow(
+      /Controller binding mismatch/,
+    );
+    expect(readFileSync(ledger)).toEqual(bytes);
+  },
+);
+
+it.each([
+  { ...root, service_id: " " },
+  { ...root, session_id: "controller" },
+  { ...root, session_id: "ses_" },
+  { ...root, session_id: "ses_root " },
+] as const)("rejects malformed matching bindings: %j", (binding) => {
+  actor = undefined;
+  session = binding.session_id;
+  const change = prepareOpenCode(binding, binding);
+  const bytes = readFileSync(ledger);
+  expect(() => run("apply", ledger, change)).toThrow(
+    /Controller binding mismatch/,
+  );
+  expect(readFileSync(ledger)).toEqual(bytes);
+});
+
+it("rejects controller and owner overlap before and after a change", () => {
+  actor = undefined;
+  session = root.session_id;
+  for (const [before, after] of [
+    ["ses_owner", root.session_id],
+    [root.session_id, "ses_owner"],
+  ]) {
+    const change = prepareOpenCode(root, root, before, {
+      owner_session_id: after,
+    });
+    const bytes = readFileSync(ledger);
+    expect(() => run("apply", ledger, change)).toThrow(
+      /cannot be a batch owner/,
+    );
+    expect(readFileSync(ledger)).toEqual(bytes);
+  }
+});
+
+it("refuses mixed identity even with a matching legacy Codex thread", () => {
+  const controller = { host: "local", thread_id: actor };
+  session = root.session_id;
+  for (const binding of [controller, { ...controller, session_id: session }]) {
+    const change = prepareOpenCode(binding, actor);
+    const bytes = readFileSync(ledger);
+    expect(() => run("apply", ledger, change)).toThrow(
+      /Controller binding mismatch/,
+    );
+    expect(readFileSync(ledger)).toEqual(bytes);
+    session = undefined;
+  }
+});
 
 it("commits related decisions together and rejects an old observation without overwriting evidence", () => {
   const { digest } = run("inspect", ledger);

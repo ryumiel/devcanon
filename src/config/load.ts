@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { UserError } from "../utils/errors.js";
@@ -13,9 +14,11 @@ import {
   ConfigSchema,
   type InstallMode,
   type ResolvedConfig,
+  TARGETS,
 } from "./schema.js";
 
 const KNOWN_CONFIG_KEYS = new Set<string>(CONFIG_TOP_LEVEL_KEYS);
+const KNOWN_TARGETS = new Set<string>(TARGETS);
 const KNOWN_TARGET_KEYS = new Set<string>(CONFIG_TARGET_FIELDS);
 const KNOWN_CODEX_TARGET_KEYS = new Set<string>(CODEX_CONFIG_TARGET_FIELDS);
 
@@ -87,7 +90,9 @@ export async function loadConfigAtPath(
       throw new UserError(
         `Invalid config: ${[
           ...result.error.issues.map((issue) => issue.message),
-          ...unknownFields.map((field) => `unknown config field "${field}"`),
+          ...unknownFields.map(
+            (field) => `unknown config field ${JSON.stringify(field)}`,
+          ),
         ].join(", ")}`,
         configPath,
       );
@@ -95,7 +100,7 @@ export async function loadConfigAtPath(
     if (unknownFields.length > 0) {
       throw new UserError(
         `Invalid config: ${unknownFields
-          .map((field) => `unknown config field "${field}"`)
+          .map((field) => `unknown config field ${JSON.stringify(field)}`)
           .join(", ")}`,
         configPath,
       );
@@ -114,7 +119,7 @@ export async function loadConfigAtPath(
 
   for (const field of collectUnknownConfigFields(parsed)) {
     getLogger().warn(
-      `Warning: unknown config field "${field}" in ${configPath}`,
+      `Warning: unknown config field ${JSON.stringify(field)} in ${configPath}`,
     );
   }
 
@@ -172,6 +177,10 @@ function collectUnknownTargetFields(
 
   const targetRecord = targets as Record<string, unknown>;
   for (const [targetName, targetValue] of Object.entries(targetRecord)) {
+    if (!KNOWN_TARGETS.has(targetName)) {
+      unknownFields.push(`targets.${targetName}`);
+      continue;
+    }
     if (
       !targetValue ||
       typeof targetValue !== "object" ||
@@ -193,6 +202,17 @@ function collectUnknownTargetFields(
 function resolveConfig(config: Config, configPath: string): ResolvedConfig {
   const configDir = path.dirname(path.resolve(configPath));
   const defaultMode = config.defaults.installMode;
+  const opencode = config.targets.opencode;
+  const xdg = process.env.XDG_CONFIG_HOME;
+  // A root-relative Windows path (e.g. \config) follows the current drive.
+  const absoluteXdg =
+    xdg &&
+    path.isAbsolute(xdg) &&
+    (process.platform !== "win32" || path.parse(xdg).root.length > 1);
+  const openCodeHome = path.join(
+    absoluteXdg ? xdg : path.join(os.homedir(), ".config"),
+    "opencode",
+  );
 
   function resolveTargetInstallMode(
     targetMode: InstallMode | undefined,
@@ -208,6 +228,18 @@ function resolveConfig(config: Config, configPath: string): ResolvedConfig {
       generatedDir: resolveFromBase(config.library.generatedDir, configDir),
     },
     targets: {
+      opencode: {
+        enabled: opencode?.enabled ?? false,
+        skillsHome: resolveFromBase(
+          opencode?.skillsHome ?? path.join(openCodeHome, "skills"),
+          configDir,
+        ),
+        agentsHome: resolveFromBase(
+          opencode?.agentsHome ?? path.join(openCodeHome, "agents"),
+          configDir,
+        ),
+        installMode: resolveTargetInstallMode(opencode?.installMode),
+      },
       claude: {
         enabled: config.targets.claude.enabled,
         skillsHome: resolveFromBase(

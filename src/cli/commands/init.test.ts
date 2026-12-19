@@ -581,6 +581,7 @@ function withTemporaryInstallHomes(
       path: path.join(tempDir, "home", "devcanon", "manifest.json"),
     },
     targets: {
+      ...config.targets,
       claude: {
         ...config.targets.claude,
         skillsHome: path.join(tempDir, "home", "claude", "skills"),

@@ -57,6 +57,12 @@ const config = {
     generatedDir: "/test/generated",
   },
   targets: {
+    opencode: {
+      enabled: false,
+      skillsHome: "/test/opencode/skills",
+      agentsHome: "/test/opencode/agents",
+      installMode: "copy" as const,
+    },
     claude: {
       enabled: true,
       skillsHome: "~/.claude/skills",

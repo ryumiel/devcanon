@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { CLI_COMMAND } from "../config/identity.js";
+import { TARGETS } from "../config/schema.js";
 import type {
   AcceptedProvider,
   ArtifactOrigin,
@@ -18,6 +19,7 @@ import { listAction } from "./commands/list.js";
 import { newAgentAction, newSkillAction } from "./commands/new.js";
 import { renderAction } from "./commands/render.js";
 import { syncAction } from "./commands/sync.js";
+import { singleTarget } from "./commands/target.js";
 import { uninstallAction } from "./commands/uninstall.js";
 import { validateAction } from "./commands/validate.js";
 
@@ -27,10 +29,11 @@ export function createCliProgram(
   resolveProvider: RuntimeProviderResolver,
 ): Command {
   const program = new Command();
+  const targetHelp = TARGETS.join(" | ");
   program
     .name(CLI_COMMAND)
     .description(
-      "Manage personal AI skills and generate native agent files for Claude Code and Codex.",
+      "Manage personal AI skills and generate native agent files for Claude Code, Codex, and OpenCode.",
     )
     .version("2.0.0")
     .option("--config <path>", "path to config file")
@@ -84,14 +87,14 @@ export function createCliProgram(
   program
     .command("render")
     .description("Generate outputs to generated/ without installing")
-    .option("--target <target>", "claude or codex")
+    .option("--target <target>", targetHelp, singleTarget)
     .action(async (options, command) =>
       renderAction(options, command, resolveProvider),
     );
   program
     .command("sync")
     .description("Render and install managed outputs")
-    .option("--target <target>", "claude or codex")
+    .option("--target <target>", targetHelp, singleTarget)
     .option("--mode <mode>", "symlink or copy")
     .option("--dry-run", "show plan without executing")
     .option("--force", "overwrite unmanaged files")
@@ -102,14 +105,14 @@ export function createCliProgram(
   program
     .command("uninstall")
     .description("Remove managed outputs recorded in the manifest")
-    .option("--target <target>", "claude or codex")
+    .option("--target <target>", targetHelp, singleTarget)
     .option("--dry-run", "show plan without executing")
     .action(uninstallAction);
   program
     .command("diff")
     .description("Compare generated vs installed outputs")
     .option("--check", "exit with status 4 when selected outputs differ")
-    .option("--target <target>", "claude or codex")
+    .option("--target <target>", targetHelp, singleTarget)
     .option("--summary", "show total and per-status counts")
     .action((options, command) =>
       diffAction(options, command, resolveProvider),
@@ -121,7 +124,7 @@ export function createCliProgram(
   program
     .command("list")
     .description("List known skills and agents")
-    .option("--target <target>", "claude or codex")
+    .option("--target <target>", targetHelp, singleTarget)
     .option("--descriptions", "include authored skill descriptions")
     .action(listAction);
   program.command(

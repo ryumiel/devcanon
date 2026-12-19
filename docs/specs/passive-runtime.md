@@ -115,7 +115,7 @@ production and current consumption without a lease; complete passing/blocking
 versus incomplete verification; stale/wrong-source/root/run and unsafe/replaced
 path refusal; exact borrowed-directory disposal and changed/extra-entry retention;
 and unchanged legacy/posting gates. Use the existing manifest/result, artifact,
-lease and corresponding helper integration suites, plus both-target render checks.
+lease and corresponding helper integration suites, plus render checks for each enabled target.
 
 Evidence: [GitHub proposal #884](https://github.com/ryumiel/devcanon/issues/884)
 identifies the review/consumer outcome. The existing
@@ -554,6 +554,29 @@ Resolution never searches the working directory, ancestor directories,
 manager state. `DEVCANON_RUNTIME_DIR` is an explicit test, diagnostic, or
 packaging input, not ambient discovery. Runtime-backed helpers therefore remain
 usable from an isolated copied payload without a source checkout or global CLI.
+
+### PR-RES-05: OpenCode V2 native runtime
+
+For enabled OpenCode, compose PR-ART-06 under `generated/opencode/skills/`
+and transport it as `<skillsHome>/devcanon-runtime/` alongside native skills
+in copy and symlink modes. Keep the target's projected catalog and verified
+provider together. The runtime has no `SKILL.md` and must never appear as an
+invocable skill. Compatibility directories discovered by OpenCode supply no
+additional runtime search paths.
+
+For a mixed installation, verify that `runtime config path` identifies the
+installed sibling catalog and `runtime config get` preserves an explicit
+OpenCode variant. A Codex lookup must also succeed with the same projected
+profiles. Both commands validate the entire catalog against the
+[configuration contract](configuration.md), including optional OpenCode
+bindings on the implementation profile.
+
+Verify a native helper from an unrelated working directory without overrides
+or a global CLI. Check contract major 1 and the resolved sibling path in both
+modes. With both permitted siblings unavailable, a healthy Claude or Codex
+installation must not mask failure. OpenCode coverage is unverified in the
+[resolver integration suite](../../src/skill-scripts/devcanon-runtime-resolution.integration.test.ts);
+[doctor](cli-commands.md#doctor) separately checks the installed logical path.
 
 ## Trusted bootstrap and selected runtime
 

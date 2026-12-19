@@ -72,7 +72,7 @@ codex:
 This section is the sole exact catalog for the current seven semantic roles.
 Source definitions under `agents/` are authoritative for implementation state.
 Existing render-contract evidence verifies that the seven configured roles render
-and parse for both targets; generated outputs and fresh renders are convergence
+and parse for Claude and Codex; generated outputs and fresh renders are convergence
 evidence, not co-authority. Agent names describe reusable work identity, not
 provider models, effort levels, or workflow phases.
 
@@ -87,10 +87,11 @@ provider models, effort levels, or workflow phases.
 | `deep-reviewer` | frontier   | xhigh         | high         | `source-immutable` | `none`           | Existing high-assurance review gates                     |
 
 Capability, model profile, and route effort are independent. Codex reviewers
-select balanced at high effort. Implementers select implementation at medium
+select balanced at high effort. Codex implementers select implementation at medium
 effort. Assessor and investigator use balanced at low and medium effort.
 Architect and deep-reviewer use frontier at high effort. Claude roles retain
-their documented models and efforts.
+their documented models and efforts. OpenCode inherits the role and capability
+columns; neither effort column selects an OpenCode variant.
 
 The executor uses Haiku 4.5 on Claude, which does not support named effort.
 Omit Claude executor effort in both source and dispatch; the recorded `medium`
@@ -148,13 +149,42 @@ access, or source authority.
 the dispatch explicitly names it. Ambient network availability and an unnamed
 diagnostic artifact are outside the role contract.
 
+### OpenCode V2 role permissions
+
+Each shipped role must declare its own ordered `opencode.permissions`. Use
+native `action`, `resource`, `effect` rules (`allow`, `ask`, `deny`); the last
+matching rule wins. Preserve order and reject malformed rules. Deny child
+delegation and external writes for all seven roles. Restrict shell commands
+separately from file edits. Apply the network limits above.
+
+When rendering for OpenCode, reject a custom role missing the OpenCode
+block or a nonempty permission list. Each rule is an object containing
+exactly the three keys above. Action and resource must be nonblank,
+single-line strings and effect must be one of the three named values.
+Reject unknown rule keys, missing fields and invalid effects before writing.
+Other targets do not require this block.
+
+- `architect`: deny edits, including handoffs.
+- `assessor`, `investigator`, `reviewer`, `deep-reviewer`: deny durable edits;
+  any handoff exception remains subject to the exact dispatch path.
+- `executor` and `implementer`: permit scoped changes within their distinct
+  task boundaries above.
+
+Check the parent's right to launch the named child separately from the child's
+effective permissions. Stop before dispatch if the host cannot honor the
+required role, capability, model or variant, permissions, or output boundary.
+Never substitute `general`, `explore`, another capability, or a different host.
+Rendering a role does not enable a host-specific workflow.
+
 ### Instruction mutation boundaries
 
 This table is the normative owner of shared mutation-boundary semantics and
 records their canonical source wording. Source definitions under `agents/`
 remain authoritative for implementation state, and source/render parity
-preserves their instructions in both targets. Evaluate behavioral compliance
-through pressure scenarios rather than exact-sentence assertions.
+preserves their instructions in every target. Evaluate behavioral compliance
+through pressure scenarios rather than exact-sentence assertions. The
+`exact-handoff-command` exception applies only to the four handoff-capable
+source-immutable roles. Architect permits no mutating commands.
 
 | Dimension               | Applies to         | Required instruction                                                                                                                                                                           | Forbidden opposite                                                     |
 | ----------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
@@ -164,10 +194,10 @@ through pressure scenarios rather than exact-sentence assertions.
 
 ### Render and runtime acceptance
 
-Under the current contract, each source role renders to both targets with the
-same semantic identity, capability, Claude effort, and target-native tool or
-sandbox envelope above. Acceptance requires exactly seven source roles to produce
-exactly seven Claude agent files and seven Codex agent files. Generated previews
+For the shipped catalog, require seven parsed agent files per enabled target.
+Compare each role's identity, instructions and native settings to source.
+For OpenCode, test permission order, model omission and exact variant retention
+alongside unchanged Claude and Codex output. Generated previews
 remain disposable and do not become authority; a fresh render is convergence
 evidence, not source authority.
 
@@ -211,14 +241,14 @@ model qualification prerequisite.
 | `tags`         | list   | no       | Free-form tag strings                                                    |
 | `notes`        | string | no       | Free-form notes                                                          |
 
-The optional `claude:` and `codex:` blocks host per-target overrides — see
+The optional `claude:`, `codex:` and `opencode:` blocks host per-target overrides — see
 § Documented target-specific fields in v3 below.
 
 ---
 
 ### Description style
 
-The agent `description` is what both Claude and Codex use to decide when to
+The agent `description` helps each host decide when to
 delegate to the agent. The recommended shape is the same as for skills: name
 **what** the role is for, then **when** to delegate. Third person.
 
@@ -263,6 +293,19 @@ Within `codex`:
 - `nickname_candidates`
 - `approval_policy`
 
+Within `opencode`:
+
+- Optional `modelProfile` selects `modelProfiles.<profile>.opencode` exactly.
+  Omission allows parent model inheritance. An explicit selection requires a
+  configured binding; never infer a profile from `capability`.
+- `permissions` follows the [role rules](#opencode-v2-role-permissions).
+
+The [V2 agent reference](https://opencode.ai/docs/agents) confirms model
+inheritance and permission ordering. The repository's
+[agent schema](../../src/config/schema.ts) owns source validation. The
+[OpenCode render tests](../../src/render/opencode.test.ts) check the shipped
+roles, explicit profile selection and peer output.
+
 These are the repository's documented target-specific fields in v3. Do not use
 this spec to imply support for other target fields unless they are documented
 here.
@@ -287,7 +330,7 @@ A dedicated model capability or effort level is a valid reason to define an agen
 when the role itself is stable and reusable. Those settings are part of the
 role boundary, not just render-time metadata.
 
-Both targets select a configured model with `modelProfile`. Omission leaves the
+Each target selects a configured model with `modelProfile`. Omission leaves the
 native model field unset. V3 rejects legacy `model` fields, including null.
 Codex executor omits the selector in its source and native TOML. Its explicit
 dispatch resolves efficient at medium effort. Claude executor selects efficient
@@ -388,6 +431,7 @@ implementation risk rather than taking over implementation.
 
 The [routing policy](../guidelines/agent-routing-and-mutation-policy.md#codex-specialist-routing)
 owns when to request specialist work. This policy changes Codex allocation;
-existing Claude workflow behavior remains unchanged. Architect is rendered for both targets, but focused specialist dispatch rejects architect selection on
+existing Claude workflow behavior remains unchanged. Architect renders for
+each enabled target. Focused specialist dispatch rejects architect selection on
 Claude before capture or spawn. Existing Claude workflows retain their roles
-and efforts. Both-target rendering and consumer checks verify that boundary.
+and efforts. Claude and Codex rendering and consumer checks verify that boundary.

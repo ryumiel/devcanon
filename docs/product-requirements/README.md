@@ -27,6 +27,7 @@ slices, outcome-level sequencing, appetite, and validation signals.
 
 - [Portable AFDS Toolkit](portable-afds-toolkit.md)
 - [Markdown Structure Parsing](markdown-structure-parsing.md)
+- [OpenCode support](opencode-support.md)
 
 - [Issue-centric workspace for Paseo](paseo-workspace.md)
 

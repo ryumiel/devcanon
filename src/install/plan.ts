@@ -23,7 +23,7 @@ export async function computePlan(
   force: boolean,
   cleanManagedOutputs: boolean,
   requestedInstallModes: RequestedInstallModes,
-  targetFilter?: "claude" | "codex",
+  targetFilter?: RenderedOutput["target"],
 ): Promise<PlanAction[]> {
   const actions: PlanAction[] = [];
   const currentOutputKeys = new Set(outputs.map(managedPathTupleKey));
@@ -36,9 +36,8 @@ export async function computePlan(
     const record = manifest.records.find((candidate) =>
       managedPathTupleMatches(candidate, output),
     );
-    const exists = record
-      ? await pathOrSymlinkExists(output.installedPath)
-      : await pathExists(output.installedPath);
+    // A dangling user symlink still occupies the destination.
+    const exists = await pathOrSymlinkExists(output.installedPath);
 
     if (!exists) {
       actions.push({

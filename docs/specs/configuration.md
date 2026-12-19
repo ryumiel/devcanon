@@ -271,6 +271,40 @@ fileArtifacts:
 
 ---
 
+## OpenCode selection
+
+In v3, `targets.opencode.enabled: true` opts in. Omission or `false`
+preserves the existing Claude and Codex defaults. When OpenCode is enabled,
+omitted sibling targets are disabled. To keep another target active, include
+its block with its usual settings. Thus this fragment selects only OpenCode:
+
+```yaml
+targets:
+  opencode:
+    enabled: true
+```
+
+The optional homes follow the [platform defaults](platform.md); explicit
+homes and install mode follow the rules above. An unknown target name,
+including one whose fields are otherwise valid, produces a diagnostic naming
+`targets.<name>` in normal mode and fails strict validation before planning or
+writing. Check this with a misspelled target, a legacy file, an OpenCode-only
+file and a file explicitly enabling all three targets.
+
+For a standalone library, retain the v3 `version` and required model catalog
+shown in the [example](#example), replacing its entire `targets` mapping
+with the fragment above. Existing Claude and Codex catalog entries remain
+required data; neither client needs to be installed. Add OpenCode bindings
+for every referenced model, tool and file. OpenCode tool and file values
+follow the same nonempty, single-line, 256-character limit as their peers.
+Reject a missing referenced value before writing output. Never substitute
+a peer entry on the basis of equal spelling.
+
+The [loader](../../src/config/load.ts) and [schema](../../src/config/schema.ts)
+own selection. At `b97a923` the loader checks nested fields but misses unknown
+target names. The [configuration integration suite](../../src/config/load.integration.test.ts)
+owns regression coverage for these cases.
+
 ## Codex display name suffix
 
 Optional. `targets.codex.skillDisplayNameSuffix` configures a Codex UI-only suffix
@@ -295,13 +329,18 @@ for rendered skill sidecar display names.
 Required. The strict catalog has four profiles. The `efficient`, `balanced`, and
 `frontier` entries require `claude` and `codex` model IDs. The `implementation`
 entry requires only `codex`. IDs start with an ASCII letter or digit and contain up to 256 characters.
-The remaining characters may also include `.`, `_`, `:`, `/`, `@`, `+`, and `-`. Additional profile and target keys are rejected.
+The remaining characters may also include `.`, `_`, `:`, `/`, `@`, `+`, and `-`.
+Each profile may additionally define `opencode` as `provider/model` or
+`provider/model#variant`. Reject empty components, whitespace and repeated
+variant separators. An explicit OpenCode selection must resolve its own
+profile before generation. Other profile and target keys are rejected.
 
 Edit a model ID in `devcanon.config.yaml` and run `devcanon sync`. The agent
 renderer resolves each target's `modelProfile` selection. Skills resolve
 `{{model:frontier}}` for the artifact target and
-`{{model-codex:implementation}}` for Codex in either artifact target. A profile
-must define the requested target.
+`{{model-codex:implementation}}` for Codex in any artifact. Likewise,
+`{{model-opencode:balanced}}` always selects the OpenCode binding.
+A profile must define the requested target.
 
 The build derives the scaffold models and packaged catalog from the repository
 config. The installed runtime catalog projects the operator's selected config.
@@ -339,7 +378,8 @@ through the `{{tool:<key>}}` placeholder.
 
 - Keys must match `^[a-z0-9][a-z0-9-]*$` (lowercase, digits, hyphens;
   e.g. `task-tracker`).
-- Each entry maps to a `{ claude: <tool-name>, codex: <tool-name> }` pair.
+- Each entry maps target names to tool names. An `opencode` value is
+  required when referenced in OpenCode output.
 - Both `claude` and `codex` values are required, non-empty strings.
 - During render, `{{tool:<key>}}` resolves to the tool name for the active
   target: `{{tool:task-tracker}}` becomes `toolNames.task-tracker.claude`
@@ -363,7 +403,8 @@ reference through the `{{file:<key>}}` placeholder.
 
 - Keys must match `^[a-z0-9][a-z0-9-]*$` (lowercase, digits, hyphens;
   e.g. `project-instructions`).
-- Each entry maps to a `{ claude: <file-name>, codex: <file-name> }` pair.
+- Each entry maps target names to file names. An `opencode` value is
+  required when referenced in OpenCode output.
 - Both `claude` and `codex` values are required, non-empty strings.
 - During render, `{{file:<key>}}` resolves to the artifact filename for
   the active target: `{{file:project-instructions}}` becomes

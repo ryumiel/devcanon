@@ -45,6 +45,16 @@ synchronization.
 `devcanon` owns only files and directories it installed as managed
 outputs.
 
+### OpenCode V2 isolation
+
+Apply [target selection](cli-commands.md#opencode-v2-target-selection) before
+any mutation. Manage only `<skillsHome>/<id>/` (including the passive runtime)
+and `<agentsHome>/<id>.md` under the [OpenCode homes](platform.md#opencode-v2-global-discovery).
+Discovery grants no ownership over compatibility copies, project files or
+OpenCode settings. A targeted run preserves other targets' generated trees,
+installed outputs and managed records, including same-name entries. Apply the
+same conflict, containment, backup and stale-removal rules to OpenCode.
+
 ---
 
 ## Manifest
@@ -111,9 +121,33 @@ and copy-versus-symlink behavior is unchanged.
 
 ### Manifest identity and boundary
 
-The canonical manifest boundary is the normalized tuple of all four configured
-homes: Claude skills, Claude agents, Codex skills, and Codex agents. `name` is
-schema-optional only so legacy manifests remain readable: every bound record
+The canonical manifest boundary binds normalized skills and agents homes.
+Preserve existing four-home Claude/Codex bindings. Before recording OpenCode
+outputs, bind both OpenCode homes under the same verified backup rules;
+extending a matching binding must preserve existing records. A four-home
+binding alone never authorizes OpenCode removal. Filtering or disabling
+OpenCode cannot discard its binding or authorize a change of homes.
+When omitted or disabled, retain the stored OpenCode paths verbatim and
+skip comparison with newly inferred OpenCode defaults. Unrelated operations
+may proceed after the usual peer ownership and collision checks. On
+re-enablement, refuse a mismatch before any mutation; restore the bound
+homes and uninstall there before switching roots.
+
+During a successful non-dry uninstall selecting OpenCode, release its two
+home bindings in the same verified manifest save that leaves zero OpenCode
+records. This also retires an already empty binding after stale cleanup.
+Keep the manifest, peer bindings and unselected records. A dry run,
+partial removal, failed save or remaining OpenCode record retains the old
+binding. Reconcile uncertain writes against the saved manifest before retry.
+Test switching roots after complete removal and refusal after each incomplete
+case, including an unselected peer uninstall.
+
+Verify the [manifest boundary](../../src/install/manifest-identity.ts)
+in [OpenCode integration tests](../../src/install/opencode.integration.test.ts):
+exercise opt-in, repeat sync, changed XDG root, cross-target collisions,
+disablement and targeted uninstall with unchanged peer records.
+
+`name` is schema-optional only so legacy manifests remain readable: every bound record
 must include it, while an unbound legacy record must omit it. Identity
 normalization derives the legacy name from its target-native installed
 destination before a manifest is bound.
@@ -138,8 +172,9 @@ writing, deleting, or creating a backup. `diff` and `uninstall` consume the
 same classification: they direct an unbound mixed legacy manifest to
 reconciliation and reject bound foreign records.
 
-For the current reconciliation invocation only, the physical paths of removed
-foreign records are lexically normalized and protected from a later planned
+For the current reconciliation invocation only, the installed paths of removed
+foreign records and the backing paths of foreign symlinks (`generatedPath`
+or, when null, `sourcePath`) are lexically normalized and protected from a later planned
 `install`, `update`, `force-overwrite`, or `remove`. This collision protection
 does not alter ownership classification and is discarded when sync returns or
 throws. Each protected physical mutation reports a reconciliation-specific
@@ -152,8 +187,31 @@ output nor adds a replacement record.
 The source-driven renderer supplies the authoritative ordered inventory of
 selected output paths and selected agent/skill stale-cleanup roots for the
 invocation. After record-only reconciliation and read-only output projection,
-sync rejects a reconciled-away foreign path that equals, contains, or is
-contained by any inventory entry. The error identifies the authoritative
+sync rejects any retained installation path, prospective installation path
+or reconciled-away foreign path that equals, contains, or is contained by
+any inventory entry. Foreign link backing paths have the same protection
+against renderer mutations and manifest control writes without any transfer
+of ownership. When runtime source repair or adapter migration is needed,
+`render` and `sync` also check the actual replacement paths against the
+manifest, its lock, installed destinations and backing paths before repair
+or binding. This protects even a passive peer installed under a
+selected target's cleanup root. Standalone `render` checks recorded
+installations against the same selected cleanup roots. Both commands
+reserve the manifest, its lock and linked files against generated mutations.
+Only the current output of the same target and type may refresh its own
+link. When a source disappears, stale cleanup skips its generated entry
+while the manifest still records a link to it. A planned removal can fail,
+so only a later render or sync may clean that entry after the link record
+is retired. After `generatedDir` changes, cleanup must preserve older linked files.
+In the reverse direction, `sync` and `uninstall` reject installation paths
+that overlap linked files. New installations must stay outside current
+peer preview trees, even before a peer is installed.
+An old preview outside that tree is disposable when the
+installation is a copy. Both directions also
+protect `sourcePath` for a legacy symlink with `generatedPath: null` because
+that link still depends on the source itself. Force and overwrite
+policies cannot override this protection. For installation paths conflicting
+with renderer mutations, the error identifies the authoritative
 `selected-output` or `stale-cleanup-root` entry and both resolved paths. This
 gate applies to dry and real sync before legacy binding or save, writable
 rendering, plan construction or preview, execution, result emission, or final
@@ -269,7 +327,7 @@ separate and continues to block planned mutation.
 
 Distinct accepted full tuples conflict when installed paths are equal or have a
 lexical component ancestor/descendant relationship and at least one identity is
-active. The complete tuple, including the configured four-home boundary,
+active. The complete tuple, including the configured home boundary,
 remains the ownership identity described above. The same tuple is allowed.
 `foo` and `foobar` are component-prefix siblings, not overlapping paths.
 Passive-passive pairs outside the targeted invocation are nonblocking. Target
@@ -309,7 +367,7 @@ backups or manifest churn.
 
 ## Sync Steps
 
-1. load config
+1. load config and enforce target selection
 2. inspect the manifest purely
 3. for an invalid dry manifest, stop with the manifest error before runtime
    validation. Every other sync first accepts the explicitly provided prebuilt
@@ -347,8 +405,8 @@ default requested mode is `symlink`; an explicit request may also select
 before a platform fallback or materialization attempt.
 
 Codex agent roles always resolve to effective mode `copy`, regardless of the
-requested mode. Codex skills and all Claude outputs resolve to their requested
-mode. Eligible outputs with effective mode `symlink` on Windows may still fall
+requested mode. All other outputs, including OpenCode skills, agents and
+runtime, retain the requested mode. On Windows, symlink installs may fall
 back to an actual `copy` installation. The manifest records this actual mode.
 This installation rule does not change generated output.
 
@@ -467,8 +525,10 @@ Behavior:
 
 - The manifest is the only source of truth for what gets removed.
   Source files under `skills/` and `agents/` are never touched.
-- Records are filtered by `--target` when provided; otherwise all
-  records are processed.
+- `--target` filters records. With OpenCode enabled, an unfiltered run
+  processes enabled targets only. With OpenCode absent or disabled, preserve
+  the existing unfiltered Claude/Codex removal behavior and leave OpenCode
+  records passive. To retire OpenCode, uninstall it before disabling it.
 - After normalization, ownership classification, foreign-record disposition,
   and target activity selection, active records reserve the resolved manifest
   path and its exact sibling lock before no-op handling, planning, preview,
@@ -479,8 +539,10 @@ Behavior:
 - Per-record I/O failures are accumulated in the result's `errors[]`
   array; the loop continues. The manifest is still updated with the
   records that were successfully removed.
-- An empty manifest (or empty target-filtered set) is a no-op that
-  prints `Nothing to remove.` and exits 0.
+- An empty manifest (or empty target-filtered set) prints `Nothing to remove.`
+  and exits 0 unless a selected OpenCode binding remains. For that empty
+  binding, a dry run prints only the plan header; a non-dry run performs
+  the verified backup and manifest save to release both homes.
 - After a full uninstall the manifest file remains in place with
   `records: []`. It is not deleted.
 

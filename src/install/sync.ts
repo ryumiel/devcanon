@@ -5,6 +5,7 @@ import type {
   ManagedRecord,
   Manifest,
   ResolvedConfig,
+  Target,
 } from "../config/schema.js";
 import type { PlanAction, SyncOptions } from "../models/types.js";
 import {
@@ -12,7 +13,6 @@ import {
   reconcileDevcanonRuntimeSubtree,
 } from "../render/devcanon-runtime.js";
 import {
-  type RenderMutation,
   preflightGeneratedRender,
   renderAllWithValidatedRuntime,
 } from "../render/pipeline.js";
@@ -26,13 +26,27 @@ import {
 } from "../validate/devcanon-runtime.js";
 import { DEVCANON_RUNTIME_SKILL_NAME } from "../validate/skills.js";
 import { cloneDirectory, copyDirectory, copyFile } from "./copy.js";
-import { verifyManagedOutputIdentity } from "./identity.js";
+import {
+  assertBackingPathsReserved,
+  assertGeneratedMutationReservations,
+  assertInstallOutsidePeerPreviews,
+  assertRuntimeRepairReservations,
+  foreignReservations,
+  linkedOutputs,
+  pathsOverlapByComponent,
+} from "./generated-reservations.js";
+import {
+  assertInstalledPathContained,
+  verifyManagedOutputIdentity,
+} from "./identity.js";
 import {
   type ManagedPathIdentity,
   ManifestIdentityError,
+  activeInstallTargets,
   assertNoManagedPathConflicts,
   managedPathTupleMatches,
-  normalizeManifestIdentity,
+  normalizeManifestBoundary,
+  validateRenderManifest,
 } from "./manifest-identity.js";
 import {
   invalidDryManifestError,
@@ -61,7 +75,7 @@ export interface SyncResult {
 }
 
 export interface ReconciliationIdentity {
-  target: "claude" | "codex";
+  target: Target;
   type: "skill" | "agent";
   name: string;
   installedPath: string;
@@ -77,6 +91,7 @@ export async function sync(
   options: SyncOptions,
   provider: AcceptedProvider | (() => Promise<AcceptedProvider>),
 ): Promise<SyncResult> {
+  const active = activeInstallTargets(config, options.target, "sync");
   const totalResult: SyncResult = {
     installed: 0,
     updated: 0,
@@ -111,35 +126,11 @@ export async function sync(
     "sync",
     options.dryRun,
   );
-  let normalized: ReturnType<typeof normalizeManifestIdentity>;
-  try {
-    normalized = normalizeManifestIdentity(loaded.manifest, config);
-  } catch (error) {
-    if (!(error instanceof ManifestIdentityError)) throw error;
-    const message = (error as Error).message;
-    if (!message.startsWith("Manifest boundary mismatch")) {
-      throw new UserError(
-        `Manifest identity is invalid: ${message}`,
-        config.manifest.path,
-      );
-    }
-    throw new UserError(
-      `Manifest boundary does not match the configured homes: ${message}`,
-      config.manifest.path,
-      "Use the manifest with its original configured homes; boundary mismatches cannot be reconciled.",
-    );
-  }
+  const normalized = validateRenderManifest(loaded.manifest, config);
   const legacy = !loaded.manifest.boundary;
   const foreignIndexes = normalized.records.flatMap((record, index) =>
     record.ownership === "foreign" ? [index] : [],
   );
-  if (loaded.manifest.boundary && foreignIndexes.length > 0) {
-    throw new UserError(
-      "Bound manifest contains foreign records; automatic reconciliation is forbidden.",
-      config.manifest.path,
-      "Restore matching configured homes or repair the manifest from a verified backup.",
-    );
-  }
   if (legacy && foreignIndexes.length > 0 && !options.reconcileManifest) {
     throw new UserError(
       "Legacy manifest contains foreign records; rerun sync with --reconcile-manifest.",
@@ -156,15 +147,13 @@ export async function sync(
       ),
     };
   }
+  const reservations = foreignIndexes.flatMap((index) =>
+    foreignReservations(normalized.manifest.records[index]),
+  );
   const protectedInstalledPathKeys = new Set(
-    foreignIndexes.map((index) =>
-      path.resolve(normalized.manifest.records[index].installedPath),
-    ),
+    reservations.map((record) => path.resolve(record.installedPath)),
   );
-  const reconciledForeignRecords = foreignIndexes.map(
-    (index) => normalized.manifest.records[index],
-  );
-  assertReconciledForeignControlReservations(reconciledForeignRecords, config);
+  assertReconciledForeignControlReservations(reservations, config);
   const operationId = `sync-${randomUUID()}`;
   let authority: ManifestBackupAuthority | undefined;
   const ensureAuthority = async (): Promise<ManifestBackupAuthority> => {
@@ -190,6 +179,10 @@ export async function sync(
   };
 
   let manifest = normalized.manifest;
+  const extend =
+    active.has("opencode") && !manifest.boundary?.opencodeSkillsHome;
+  if (extend)
+    manifest = { ...manifest, boundary: normalizeManifestBoundary(config) };
   if (foreignIndexes.length > 0) {
     manifest = {
       ...manifest,
@@ -209,11 +202,32 @@ export async function sync(
     options.target,
   );
   const { outputs: prospectiveOutputs, mutationInventory } = projection;
-  assertReconciledForeignGeneratedMutationReservations(
-    reconciledForeignRecords,
-    mutationInventory,
+  assertRuntimeRepairReservations(
+    validatedRuntime,
+    [...normalized.manifest.records, ...prospectiveOutputs],
     config,
   );
+  assertGeneratedMutationReservations(
+    reservations,
+    mutationInventory,
+    config,
+    "Reconciled foreign",
+  );
+  assertGeneratedMutationReservations(
+    [...manifest.records, ...prospectiveOutputs],
+    mutationInventory,
+    config,
+    "Managed installation",
+  );
+  assertBackingPathsReserved(
+    [
+      ...manifest.records.filter((record) => active.has(record.target)),
+      ...prospectiveOutputs,
+    ],
+    manifest.records,
+    config,
+  );
+  assertInstallOutsidePeerPreviews(prospectiveOutputs, config);
   assertManagedPathConflicts(
     [
       ...manifest.records.map(
@@ -222,10 +236,7 @@ export async function sync(
           type: record.type,
           name: recordName(record),
           installedPath: record.installedPath,
-          activity:
-            options.target === undefined || options.target === record.target
-              ? "active"
-              : "passive",
+          activity: active.has(record.target) ? "active" : "passive",
         }),
       ),
       ...prospectiveOutputs.map(
@@ -243,13 +254,17 @@ export async function sync(
 
   const plannedActions = await computePlan(
     prospectiveOutputs,
-    manifest,
+    {
+      ...manifest,
+      records: manifest.records.filter((r) => active.has(r.target)),
+    },
     config.defaults.overwritePolicy,
     options.force,
     config.defaults.cleanManagedOutputs,
     {
       claude: options.mode ?? config.targets.claude.installMode,
       codex: options.mode ?? config.targets.codex.installMode,
+      opencode: options.mode ?? config.targets.opencode.installMode,
     },
     options.target,
   );
@@ -270,7 +285,7 @@ export async function sync(
     // Bind a legacy or missing manifest before source migration. Every pure
     // validation and planning gate has passed, so a binding failure must still
     // leave the source runtime untouched.
-    if (legacy) {
+    if (legacy || extend) {
       if (loaded.snapshot) {
         await ensureAuthority();
       }
@@ -299,6 +314,7 @@ export async function sync(
       true,
       options.strict,
       options.target,
+      linkedOutputs(manifest.records),
     );
 
     if (
@@ -335,6 +351,11 @@ export async function sync(
             allowMissing:
               action.kind === "install" || action.kind === "remove-missing",
           });
+        } else if (
+          action.kind === "install" ||
+          action.kind === "force-overwrite"
+        ) {
+          await assertInstalledPathContained(config, action);
         }
 
         const actualInstallMode = await executeAction(action, config, options);
@@ -423,25 +444,6 @@ function protectReconciledForeignPaths(
   });
 }
 
-function pathsOverlapByComponent(
-  firstPath: string,
-  secondPath: string,
-): boolean {
-  const first = path.resolve(firstPath);
-  const second = path.resolve(secondPath);
-  return (
-    isComponentAncestor(first, second) || isComponentAncestor(second, first)
-  );
-}
-
-function isComponentAncestor(ancestor: string, descendant: string): boolean {
-  const relative = path.relative(ancestor, descendant);
-  return (
-    relative === "" ||
-    (!path.isAbsolute(relative) && !relative.split(path.sep).includes(".."))
-  );
-}
-
 function assertManagedPathConflicts(
   entries: readonly ManagedPathIdentity[],
   config: ResolvedConfig,
@@ -496,28 +498,6 @@ function assertReconciledForeignControlReservations(
   }
 }
 
-function assertReconciledForeignGeneratedMutationReservations(
-  records: readonly ManagedRecord[],
-  mutationInventory: readonly RenderMutation[],
-  config: ResolvedConfig,
-): void {
-  for (const record of records) {
-    const foreignPath = path.resolve(record.installedPath);
-    for (const mutation of mutationInventory) {
-      if (!pathsOverlapByComponent(foreignPath, mutation.path)) continue;
-      const mutationIdentity =
-        mutation.kind === "selected-output"
-          ? `${mutation.target}/${mutation.type}/${mutation.name}`
-          : `${mutation.target}/${mutation.type} stale-cleanup`;
-      throw new UserError(
-        `Reconciled foreign path overlaps renderer mutation inventory: ${foreignPath} (${record.target}/${record.type}/${recordName(record)}) and ${mutation.kind} ${mutation.path} (${mutationIdentity})`,
-        config.manifest.path,
-        "Move the foreign manifest record away from selected generated outputs and cleanup roots before retrying reconciliation.",
-      );
-    }
-  }
-}
-
 function updateManifestByIdentity(
   manifest: Manifest,
   newRecords: ManagedRecord[],
@@ -547,7 +527,7 @@ function reconciliationIdentity(record: ManagedRecord): ReconciliationIdentity {
   };
 }
 
-function recordName(record: ManagedRecord): string {
+function recordName(record: Pick<ManagedRecord, "name">): string {
   if (record.name === undefined) {
     throw new Error("Managed manifest record is missing its normalized name");
   }

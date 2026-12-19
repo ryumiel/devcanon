@@ -2,7 +2,7 @@
 
 DevCanon is a user-wide Node.js CLI and source library for portable
 Agent-Friendly Documentation Standard (AFDS) skills, thin agent roles, and
-generated Claude Code and Codex files.
+generated Claude Code, Codex and OpenCode V2 files.
 
 ---
 
@@ -10,7 +10,7 @@ generated Claude Code and Codex files.
 
 The tool is designed for **user-wide** setup, not repository-level setup.
 
-- **Skills** are the primary reusable unit -- shared across Claude Code and Codex
+- **Skills** are the primary reusable unit across Claude Code, Codex and OpenCode
 - **Agent roles** are defined once in neutral YAML and rendered into native target formats
 - **Generated outputs** are installed into the user's home directories via symlink or copy
 - **Portable AFDS toolkit guidance** helps projects adopt AFDS across GitHub
@@ -43,7 +43,7 @@ The primary library-authoring workflow is:
 3. Define agent roles in `agents/` with `devcanon new agent <name>`.
 4. Validate source files with `devcanon validate`.
 5. Preview generated outputs with `devcanon render`.
-6. Install to Claude Code and Codex home directories with `devcanon sync`.
+6. Install to enabled hosts with `devcanon sync`. [OpenCode is opt-in](README.md#enable-opencode-v2).
 7. Iterate: update skills and agent roles in source, then re-sync to propagate changes.
 
 ---
@@ -141,6 +141,7 @@ devcanon/
   generated/                 # Render preview directory (not authoritative)
     claude/agents/           # Generated Claude agent files (.md)
     codex/agents/            # Generated Codex agent files (.toml)
+    opencode/agents/         # Generated OpenCode V2 subagents (.md)
 
   docs/
     product-requirements/    # Product intent before behavior specs

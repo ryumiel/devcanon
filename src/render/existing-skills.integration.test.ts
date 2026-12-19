@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -24,7 +24,10 @@ import type { SkillSource } from "../config/schema.js";
 import { pathExists } from "../utils/fs.js";
 import { parseMarkdownStructure } from "../utils/markdown-structure.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { renderAll as renderAllWithProvider } from "./pipeline.js";
+import {
+  renderAll as renderAllWithProvider,
+  renderLoaded,
+} from "./pipeline.js";
 import { buildGlossary, resolvePlaceholders } from "./placeholders.js";
 
 const TARGETS = ["claude", "codex"] as const;
@@ -33,7 +36,7 @@ async function renderAll(
   config: Awaited<ReturnType<typeof loadConfig>>,
   writeToGenerated = true,
   strict = false,
-  targetFilter?: "claude" | "codex",
+  targetFilter?: "claude" | "codex" | "opencode",
 ) {
   return renderAllWithProvider(
     config,
@@ -130,6 +133,78 @@ function expectSidecarParity(
   expect(rendered.policy).toEqual(sourceSidecar?.policy);
   expect(rendered.dependencies).toEqual(sourceSidecar?.dependencies);
 }
+
+it("renders the OpenCode library independently of peer artifacts", async () => {
+  const config = structuredClone(shippedSkillsConfig);
+  const dir = await mkdtemp(path.join(tmpdir(), "devcanon-oc-source-"));
+  try {
+    config.library.generatedDir = dir;
+    config.targets.opencode.enabled = true;
+    config.targets.claude.enabled = false;
+    config.targets.codex.enabled = false;
+    for (const [key, profile] of Object.entries(config.modelProfiles)) {
+      profile.opencode = `fixture/${key}#test`;
+    }
+    for (const entry of Object.values(config.toolNames ?? {}))
+      entry.opencode = "gh";
+    for (const entry of Object.values(config.fileArtifacts ?? {}))
+      entry.opencode = "WORKFLOW.md";
+    const first = await renderAll(config, true, true, "opencode");
+    expect(first.skills).toHaveLength(33);
+    expect(first.agents).toHaveLength(7);
+    expect(first.outputs).toHaveLength(
+      first.skills.length + first.agents.length + 1,
+    );
+    for (const output of first.outputs) {
+      expect(output.target).toBe("opencode");
+      if (output.type !== "skill" || output.name === "devcanon-runtime")
+        continue;
+      const { frontmatter } = parseFrontmatter(output.content);
+      expect(Object.keys(frontmatter)).toEqual(["name", "description"]);
+      expect(frontmatter.name).toBe(output.name);
+      expect(output.content).not.toMatch(
+        /\{\{(?:model(?:-opencode|-codex)?|tool|file):/u,
+      );
+      expect(
+        await pathExists(
+          path.join(output.generatedPath, "agents", "openai.yaml"),
+        ),
+      ).toBe(false);
+    }
+    const peer = path.join(dir, "codex", "skills", "branch-review");
+    await mkdir(peer, { recursive: true });
+    await writeFile(path.join(peer, "SKILL.md"), "conflicting peer");
+    const second = await renderAll(config, true, true, "opencode");
+    expect(second.outputs).toEqual(first.outputs);
+    const incompleteRoot = path.join(dir, "incomplete");
+    await expect(
+      renderLoaded({
+        config: {
+          ...config,
+          library: { ...config.library, generatedDir: incompleteRoot },
+        },
+        skills: first.skills.filter((skill) => skill.name !== "play-review"),
+        agents: first.agents,
+        targetFilter: "opencode",
+        writeToGenerated: true,
+      }),
+    ).rejects.toThrow('requires missing sibling skill "play-review"');
+    expect(await pathExists(incompleteRoot)).toBe(false);
+    expect(await readFile(path.join(peer, "SKILL.md"), "utf8")).toBe(
+      "conflicting peer",
+    );
+    expect(
+      await pathExists(
+        path.join(
+          dir,
+          "opencode/skills/branch-review/references/prepare-review-inputs-usage.md",
+        ),
+      ),
+    ).toBe(true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30000);
 
 describe("shipped skill rendering", () => {
   let generatedDir: string;
