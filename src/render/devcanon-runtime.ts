@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { RUNTIME_CONFIG_SCHEMA } from "../config/runtime-config.js";
-import type { ResolvedConfig } from "../config/schema.js";
+import type { ResolvedConfig, Target } from "../config/schema.js";
 import type { RenderedSkill } from "../models/types.js";
 import type { AcceptedProvider } from "../runtime-build/provider.js";
 import {
@@ -76,7 +76,7 @@ export interface RuntimeCompositionOptions {
 
 export async function renderDevcanonRuntimeForTarget(
   runtimeDir: string,
-  target: "claude" | "codex",
+  target: Target,
   config: ResolvedConfig,
   contentHash?: string,
   validatedRuntime?: ValidatedDevcanonRuntime,

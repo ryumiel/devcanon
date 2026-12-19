@@ -8,6 +8,7 @@ import {
   type ModelProfiles,
   type SkillSource,
   SkillSourceSchema,
+  type Target,
   type ToolNames,
 } from "../config/schema.js";
 import type { LoadedSkill } from "../models/types.js";
@@ -263,18 +264,18 @@ export async function loadAndValidateSkills(
 }
 
 const ACTIVE_MODEL_PLACEHOLDER =
-  /(?<!\\)\{\{(model|model-codex):([^{}\r\n]*)\}\}/g;
+  /(?<!\\)\{\{(model|model-codex|model-opencode):([^{}\r\n]*)\}\}/g;
 
 export function collectActiveModelPlaceholderErrors(
   skillName: string,
   source: SkillSource,
   body: string,
-  targets: readonly ("claude" | "codex")[],
+  targets: readonly Target[],
   sourceFilePath: string,
 ): string[] {
   const errors: string[] = [];
   for (const target of targets) {
-    const targetOverride = source[target];
+    const targetOverride = target === "opencode" ? undefined : source[target];
     const inputs = [
       body,
       ...Object.values(targetOverride ?? {}).filter(
@@ -292,11 +293,16 @@ export function collectActiveModelPlaceholderErrors(
           const value = match[2];
           const token = match[0];
           const profile = ModelProfileSchema.safeParse(value);
-          const modelTarget = namespace === "model-codex" ? "codex" : target;
+          const modelTarget =
+            namespace === "model-codex"
+              ? "codex"
+              : namespace === "model-opencode"
+                ? "opencode"
+                : target;
           if (
             seenTokens.has(token) ||
             (profile.success &&
-              (profile.data !== "implementation" || modelTarget === "codex"))
+              (profile.data !== "implementation" || modelTarget !== "claude"))
           ) {
             continue;
           }
@@ -304,7 +310,7 @@ export function collectActiveModelPlaceholderErrors(
           const supported = ModelProfileSchema.options
             .filter(
               (profile) =>
-                profile !== "implementation" || modelTarget === "codex",
+                profile !== "implementation" || modelTarget !== "claude",
             )
             .map((capability) => `{{${namespace}:${capability}}}`)
             .join(", ");
@@ -340,6 +346,7 @@ function collectDriftDiagnostics(
   for (const profile of Object.values(glossaries.modelProfiles)) {
     if ("claude" in profile) modelTokens.add(profile.claude);
     modelTokens.add(profile.codex);
+    if (profile.opencode) modelTokens.add(profile.opencode);
   }
 
   const toolTokens = new Set<string>();
@@ -347,6 +354,7 @@ function collectDriftDiagnostics(
     for (const tool of Object.values(glossaries.toolNames)) {
       toolTokens.add(tool.claude);
       toolTokens.add(tool.codex);
+      if (tool.opencode) toolTokens.add(tool.opencode);
     }
   }
 
@@ -355,6 +363,7 @@ function collectDriftDiagnostics(
     for (const file of Object.values(glossaries.fileArtifacts)) {
       fileTokens.add(file.claude);
       fileTokens.add(file.codex);
+      if (file.opencode) fileTokens.add(file.opencode);
     }
   }
 

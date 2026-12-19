@@ -423,6 +423,30 @@ const CodexTargetSchema = z
   .passthrough()
   .superRefine(rejectLegacyAgentModel);
 
+const permissionPattern = z
+  .string()
+  .refine(
+    (value) =>
+      value.trim().length > 0 && !/[\r\n\u0085\u2028\u2029]/u.test(value),
+    "Expected a nonblank single-line permission pattern",
+  );
+const OpenCodePermissionSchema = z
+  .object({
+    action: permissionPattern,
+    resource: permissionPattern,
+    effect: z.enum(["allow", "ask", "deny"]),
+  })
+  .strict();
+const OpenCodeTargetShape = {
+  modelProfile: ModelProfileSchema.optional(),
+  permissions: z.array(OpenCodePermissionSchema).min(1),
+};
+export const OPENCODE_TARGET_FIELDS = Object.keys(OpenCodeTargetShape);
+export const OpenCodeAgentSchema = z
+  .object(OpenCodeTargetShape)
+  .passthrough()
+  .superRefine(rejectLegacyAgentModel);
+
 const AgentSourceShape = {
   name: z
     .string()
@@ -442,6 +466,7 @@ const AgentSourceShape = {
   capability: CapabilitySchema.optional(),
   claude: ClaudeTargetSchema.optional(),
   codex: CodexTargetSchema.optional(),
+  opencode: OpenCodeAgentSchema.optional(),
   tags: z.array(z.string()).optional(),
   notes: z.string().optional(),
 };

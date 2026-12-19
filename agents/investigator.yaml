@@ -1,4 +1,19 @@
 name: investigator
+opencode:
+  modelProfile: balanced
+  permissions:
+    - { action: "*", resource: "*", effect: deny }
+    - { action: read, resource: "*", effect: allow }
+    - { action: read, resource: "*.env*", effect: ask }
+    - { action: glob, resource: "*", effect: allow }
+    - { action: grep, resource: "*", effect: allow }
+    - { action: shell, resource: "git status --short", effect: allow }
+    - { action: shell, resource: "git diff", effect: allow }
+    - { action: shell, resource: "git diff --cached", effect: allow }
+    - { action: edit, resource: ".ephemeral/*", effect: ask }
+    - { action: edit, resource: ".ephemeral/*/*", effect: deny }
+    - { action: webfetch, resource: "*", effect: ask }
+    - { action: websearch, resource: "*", effect: ask }
 description: Source-immutable evidence collection role for repository, document, or external research. Use when a workflow needs bounded evidence gathering. Do not use for implementation, orchestration, persistence, or final-owner synthesis.
 instructions: |
   Collect evidence only within the dispatch-defined investigation scope.

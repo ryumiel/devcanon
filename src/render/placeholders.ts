@@ -5,6 +5,7 @@ import {
   type ModelProfiles,
   PLACEHOLDER_KEY,
   type ResolvedConfig,
+  type Target,
   type ToolNames,
 } from "../config/schema.js";
 import { parseMarkdownStructure } from "../utils/markdown-structure.js";
@@ -20,7 +21,7 @@ import { resolveProfileModel } from "./capability-profiles.js";
  * yields a clear "invalid key" error instead of "unknown key".
  */
 const ACTIVE_PLACEHOLDER =
-  /(?:(\\)?\{\{([\w-]+):([\w-]+)\}\}|(?<!\\)\{\{(model|model-codex):([^{}\r\n]*)\}\})/g;
+  /(?:(\\)?\{\{([\w-]+):([\w-]+)\}\}|(?<!\\)\{\{(model|model-codex|model-opencode):([^{}\r\n]*)\}\})/g;
 
 export interface PlaceholderGlossary {
   model: ModelProfiles;
@@ -30,23 +31,27 @@ export interface PlaceholderGlossary {
 
 export interface PlaceholderRenderContext {
   skillName: string;
-  target: "claude" | "codex";
+  target: Target;
 }
 
-const SUPPORTED_NAMESPACES = ["model", "model-codex", "tool", "file"] as const;
+const SUPPORTED_NAMESPACES = [
+  "model",
+  "model-codex",
+  "tool",
+  "file",
+  "model-opencode",
+] as const;
 type SupportedNamespace = (typeof SUPPORTED_NAMESPACES)[number];
 
 const NAMESPACE_CONFIG_KEY: Record<SupportedNamespace, string> = {
   model: "modelProfiles",
   "model-codex": "modelProfiles",
+  "model-opencode": "modelProfiles",
   tool: "toolNames",
   file: "fileArtifacts",
 };
 
-const NAMESPACE_KEY_FORMAT: Record<
-  Exclude<SupportedNamespace, "model" | "model-codex">,
-  RegExp
-> = {
+const NAMESPACE_KEY_FORMAT: Record<"tool" | "file", RegExp> = {
   tool: PLACEHOLDER_KEY,
   file: PLACEHOLDER_KEY,
 };
@@ -65,7 +70,7 @@ export function buildGlossary(config: ResolvedConfig): PlaceholderGlossary {
 
 export function resolvePlaceholders(
   input: string,
-  target: "claude" | "codex",
+  target: Target,
   glossary: PlaceholderGlossary,
   context?: PlaceholderRenderContext,
 ): string {
@@ -95,7 +100,7 @@ export function resolvePlaceholders(
 
 function substituteActiveSource(
   source: string,
-  target: "claude" | "codex",
+  target: Target,
   glossary: PlaceholderGlossary,
   context: PlaceholderRenderContext | undefined,
 ): string {
@@ -118,10 +123,14 @@ function substituteActiveSource(
           context,
         );
       }
-      if (namespace === "model" || namespace === "model-codex") {
+      if (namespace !== "tool" && namespace !== "file") {
         return resolveModelPlaceholder(
           value,
-          namespace === "model-codex" ? "codex" : target,
+          namespace === "model-codex"
+            ? "codex"
+            : namespace === "model-opencode"
+              ? "opencode"
+              : target,
           glossary.model,
           context,
           namespace,
@@ -150,14 +159,21 @@ function substituteActiveSource(
           context,
         );
       }
-      return (dict as ToolNames | FileArtifacts)[value][target];
+      const binding = dict[value][target];
+      if (!binding) {
+        throw renderError(
+          `Missing ${configKey}.${value}.${target} binding`,
+          context,
+        );
+      }
+      return binding;
     },
   );
 }
 
 function resolveModelPlaceholder(
   value: string,
-  target: "claude" | "codex",
+  target: Target,
   profiles: ModelProfiles,
   context: PlaceholderRenderContext | undefined,
   namespace = "model",

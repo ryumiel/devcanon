@@ -9,6 +9,7 @@ import {
   CODEX_APPROVAL_POLICY_FIELDS,
   CODEX_APPROVAL_POLICY_GRANULAR_FIELDS,
   CODEX_TARGET_FIELDS,
+  OPENCODE_TARGET_FIELDS,
 } from "../config/schema.js";
 import type { LoadedAgent, LoadedSkill } from "../models/types.js";
 import { UserError } from "../utils/errors.js";
@@ -20,6 +21,7 @@ const CODEX_BUILT_IN_AGENT_NAMES = ["default", "worker", "explorer"];
 interface LoadAndValidateAgentsOptions {
   strict?: boolean;
   codexEnabled?: boolean;
+  opencodeEnabled?: boolean;
 }
 
 function collectUnknownFields(
@@ -104,6 +106,17 @@ export async function loadAndValidateAgents(
         );
       }
 
+      const opencode = asPlainObject(parsedRecord.opencode);
+      if (opencode) {
+        unknownFields.push(
+          ...collectUnknownFields(
+            opencode,
+            OPENCODE_TARGET_FIELDS,
+            "opencode.",
+          ),
+        );
+      }
+
       const codex = asPlainObject(parsedRecord.codex);
       if (codex) {
         unknownFields.push(
@@ -134,7 +147,8 @@ export async function loadAndValidateAgents(
 
       for (const field of unknownFields) {
         // The schema reports these removed keys as errors in both modes.
-        if (field === "claude.model" || field === "codex.model") continue;
+        if (["claude.model", "codex.model", "opencode.model"].includes(field))
+          continue;
         if (strict) {
           errors.push(`Agent "${entry.name}": unknown field "${field}".`);
         } else {
@@ -151,6 +165,15 @@ export async function loadAndValidateAgents(
     }
 
     const source = result.data;
+    if (
+      typeof options !== "boolean" &&
+      options.opencodeEnabled &&
+      !source.opencode
+    ) {
+      errors.push(
+        `Agent "${source.name}": opencode.permissions is required for OpenCode.`,
+      );
+    }
 
     if (names.has(source.name)) {
       errors.push(`Agent "${source.name}": duplicate name.`);
