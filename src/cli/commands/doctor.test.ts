@@ -310,6 +310,47 @@ describe("doctorAction", () => {
     expect(validRuntimeContract(response)).toBe(false);
   });
 
+  it("reports only enabled OpenCode homes, precedence and runtime status", async () => {
+    const skillsHome = path.join(tempDir, "global skills");
+    const agentsHome = path.join(tempDir, "global agents");
+    await writeFile(
+      configPath,
+      makeConfigYaml({
+        manifest: { path: manifestPath },
+        targets: { opencode: { enabled: true, skillsHome, agentsHome } },
+      }),
+    );
+    await runDoctor(true);
+    const results = testLogger.jsons.at(-1) as Array<{
+      name: string;
+      message: string;
+    }>;
+    expect(results).toContainEqual(
+      expect.objectContaining({ name: "opencode-runtime", status: "warn" }),
+    );
+    expect(results).toContainEqual(
+      expect.objectContaining({ name: "opencode-target-dirs", status: "warn" }),
+    );
+    expect(results.some(({ name }) => /^(claude|codex)-/.test(name))).toBe(
+      false,
+    );
+    const message = results.find(
+      ({ name }) => name === "opencode-discovery",
+    )?.message;
+    for (const detail of [
+      skillsHome,
+      agentsHome,
+      ".claude/skills",
+      ".agents/skills",
+      ".opencode/skills",
+      "explicit skills",
+      "agent availability",
+    ]) {
+      expect(message).toContain(detail);
+    }
+    expect(process.exitCode).toBeUndefined();
+  });
+
   it("warns for unrecorded runtimes without invoking files in the skill home", async () => {
     const config = await loadConfig(configPath);
     const scripts = path.join(
@@ -332,6 +373,7 @@ describe("doctorAction", () => {
       ]),
     );
     expect(await readdir(scripts)).toEqual(["devcanon-runtime.sh"]);
+    expect(JSON.stringify(testLogger.jsons.at(-1))).not.toContain("opencode-");
     expect(process.exitCode).toBeUndefined();
   });
 

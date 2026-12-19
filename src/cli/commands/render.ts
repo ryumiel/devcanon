@@ -1,8 +1,7 @@
-import { loadConfig } from "../../config/load.js";
 import { renderAll } from "../../render/pipeline.js";
 import type { AcceptedProvider } from "../../runtime-build/provider.js";
-import { UserError } from "../../utils/errors.js";
 import { getLogger } from "../../utils/output.js";
+import { loadTargetConfig } from "./target.js";
 
 interface RenderOptions {
   target?: string;
@@ -15,18 +14,9 @@ export async function renderAction(
 ): Promise<void> {
   const logger = getLogger();
   const globalOpts = command.parent?.opts() ?? {};
-  if (
-    options.target !== undefined &&
-    !["claude", "codex"].includes(options.target)
-  ) {
-    throw new UserError(
-      `Invalid target "${options.target}". Must be "claude" or "codex".`,
-    );
-  }
-  const strict = (globalOpts.strict as boolean) ?? false;
-  const config = await loadConfig(
-    globalOpts.config as string | undefined,
-    strict,
+  const { config, strict, target } = await loadTargetConfig(
+    globalOpts,
+    options.target,
   );
   const acceptedProvider =
     typeof provider === "function" ? await provider() : provider;
@@ -36,7 +26,7 @@ export async function renderAction(
     acceptedProvider,
     true,
     strict,
-    options.target as "claude" | "codex" | undefined,
+    target,
   );
 
   const agentOutputs = outputs.filter((o) => o.type === "agent");
