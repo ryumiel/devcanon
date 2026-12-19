@@ -285,11 +285,12 @@ describe("AgentSourceSchema", () => {
         "capability",
         "claude",
         "codex",
+        "opencode",
         "tags",
         "notes",
       ]),
     );
-    expect(AGENT_SOURCE_FIELDS).toHaveLength(9);
+    expect(AGENT_SOURCE_FIELDS).toHaveLength(10);
     expect(new Set(CLAUDE_TARGET_FIELDS)).toEqual(
       new Set(["modelProfile", "effort", "tools"]),
     );

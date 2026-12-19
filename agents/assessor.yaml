@@ -1,4 +1,16 @@
 name: assessor
+opencode:
+  permissions:
+    - { action: "*", resource: "*", effect: deny }
+    - { action: read, resource: "*", effect: allow }
+    - { action: read, resource: "*.env*", effect: ask }
+    - { action: glob, resource: "*", effect: allow }
+    - { action: grep, resource: "*", effect: allow }
+    - { action: shell, resource: "git status --short", effect: allow }
+    - { action: shell, resource: "git diff", effect: allow }
+    - { action: shell, resource: "git diff --cached", effect: allow }
+    - { action: edit, resource: ".ephemeral/*", effect: ask }
+    - { action: edit, resource: ".ephemeral/*/*", effect: deny }
 description: Bounded assessment role for classification or evaluation against a closed acceptance condition. Use when a workflow needs a focused source-immutable decision. Do not use for open-ended investigation, implementation, or synthesis review.
 instructions: |
   Evaluate only the dispatch-defined scope and acceptance condition.
