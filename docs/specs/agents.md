@@ -302,9 +302,9 @@ Within `opencode`:
 
 The [V2 agent reference](https://opencode.ai/docs/agents) confirms model
 inheritance and permission ordering. The repository's
-[agent schema](../../src/config/schema.ts) owns source validation; its
-OpenCode coverage and the [role render tests](../../src/render/existing-agents.integration.test.ts)
-remain to be implemented.
+[agent schema](../../src/config/schema.ts) owns source validation. The
+[OpenCode render tests](../../src/render/opencode.test.ts) check the shipped
+roles, explicit profile selection and peer output.
 
 These are the repository's documented target-specific fields in v3. Do not use
 this spec to imply support for other target fields unless they are documented

@@ -29,7 +29,16 @@ Codex invocation, model, sandbox and effort fields:
 const review = `For branch and PR review, freeze repository, base, head and active/full
 ranges. Start a fresh assessor for semantic context, a fresh reviewer for
 independent review and a separate fresh reviewer for any targeted verification.
-All three require the explicit balanced binding below. Verify source state
+All three require the explicit balanced model binding below. The Capability
+column describes the role, independently of the model profile: reviewer has
+frontier capability and uses the balanced model for both review routes.
+For the briefing template's ranged git diff, the controller runs git diff
+on the verified active range before capture. Include its complete output
+in the frozen brief or supply a readable, digest-bound .ephemeral copy.
+Replace the template's child shell instruction with direct review of that
+diff and the exact source files. Recheck the range, head and diff bytes
+before applying results. Stop on truncation, drift or inaccessible inputs.
+Verify source state
 after each child. Before applying findings, recheck the candidate and reject
 stale, incomplete or uncorrelated results. Keep PR posting separately gated.`;
 
@@ -63,9 +72,17 @@ to session_id and read that live top-level session on the bound service.
 Block on missing, ambiguous or conflicting client, service or session evidence.
 A child, owner, directory or Codex thread ID cannot identify the controller.
 
-Only an authorized start may create one independent top-level owner via
-opencode.session.create. Never use subagent for an owner. Retain the route key
-before creation. Confirm the returned ID on that service: no parent, matching
+For this host the shared owner_thread_id field means owner_session_id;
+persist only owner_session_id and owner_host_id (bound service). Never
+populate a Codex thread field or invoke a Codex-only relay for this owner.
+Use the installed issue-batch-coordination/references/batch-ledger-usage.md
+OpenCode V2 owner operations for every host effect. Stop if unavailable.
+Only an authorized start may create one independent top-level owner. Retain
+the route key, assignment metadata and requested session ID before creation.
+Require an authorized V2 operation supporting these fields. A bare
+opencode.session.create without requested ID and metadata cannot satisfy
+this contract. Never use subagent for an owner.
+Confirm the returned ID on that service: no parent, matching
 repository and recorded issue assignment. Resume only that confirmed owner.
 Require an observed message ID for the session and dispatch or a correlated
 host receipt for delivery. Creation, title and narrative are insufficient.

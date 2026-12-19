@@ -16,6 +16,9 @@ function render(name: string) {
 describe("OpenCode workflow instructions", () => {
   it("uses three fresh, response-only review calls while preserving the shared guard steps", () => {
     const body = render("play-review");
+    expect(body).toContain("frontier capability and uses the balanced model");
+    expect(body).toContain("the controller runs git diff");
+    expect(body).toContain("Stop on truncation");
     expect(body.match(/\{\{model-opencode:balanced\}\}/g)).toHaveLength(3);
     expect(body).not.toMatch(
       /Codex\.spawn_agent|model-codex:|fork_turns|reasoning_effort/,
@@ -198,7 +201,9 @@ describe("OpenCode workflow instructions", () => {
         "session_id",
         "OPENCODE_SESSION_ID",
         "live top-level session",
-        "opencode.session.create",
+        "owner_session_id and owner_host_id",
+        "opencode.session.create without requested ID and metadata cannot satisfy",
+        "issue-batch-coordination/references/batch-ledger-usage.md",
         "observed message ID",
         "before retry",
         "manual step",

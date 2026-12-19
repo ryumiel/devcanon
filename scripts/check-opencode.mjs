@@ -33,7 +33,7 @@ const roles = readdirSync(path.join(root, "agents"))
 
 // The first skill query may precede discovery. Keep one private server alive
 // until it has indexed the fixture. Never print the startup credentials.
-async function discover(home, env) {
+async function discover(home, env, expected = names) {
   const server = spawn(
     "opencode",
     ["serve", "--hostname", "127.0.0.1", "--port", "0"],
@@ -68,7 +68,7 @@ async function discover(home, env) {
       const { data } = await response.json();
       count = data.length;
       if (
-        names.every((name) =>
+        expected.every((name) =>
           data.some(
             (skill) =>
               skill.id === name &&
@@ -165,6 +165,12 @@ async function inspect(home, mode, mixed) {
   dc("sync", "--mode", mode);
   dc("sync", "--target", "opencode");
   dc("diff", "--target", "opencode", "--check");
+  const diagnostics = JSON.parse(dc("--json", "doctor"));
+  assert(
+    diagnostics.some(
+      (entry) => entry.name === "opencode-runtime" && entry.status === "ok",
+    ),
+  );
   const manifest = () => JSON.parse(readFileSync(config.manifest.path, "utf8"));
   assert.equal(
     manifest().records.filter((r) => r.target === "opencode").length,
@@ -184,6 +190,14 @@ async function inspect(home, mode, mixed) {
   for (const id of roles) {
     const role = definitions.find((item) => item.id === id);
     assert.equal(role?.mode, "subagent", id);
+    const profile = parse(
+      readFileSync(path.join(home, "agents", `${id}.yaml`), "utf8"),
+    ).opencode.modelProfile;
+    assert.deepEqual(role.model, {
+      providerID: "fixture",
+      id: profile,
+      variant: "test",
+    });
     assert(role.system.trim());
   }
   assert(
@@ -203,9 +217,17 @@ async function inspect(home, mode, mixed) {
     lstatSync(path.join(skillHome, "branch-review")).isSymbolicLink(),
   );
   if (mixed) {
+    assert.notEqual(
+      readFileSync(
+        path.join(home, ".agents/skills/play-review/SKILL.md"),
+        "utf8",
+      ),
+      readFileSync(path.join(skillHome, "play-review/SKILL.md"), "utf8"),
+    );
     dc("uninstall", "--target", "codex");
     assert(!existsSync(peer));
     assert(existsSync(path.join(skillHome, "branch-review/SKILL.md")));
+    await discover(home, env);
     dc("sync", "--target", "codex", "--mode", mode);
   }
   const peers = () => manifest().records.filter((r) => r.target !== "opencode");
@@ -215,6 +237,25 @@ async function inspect(home, mode, mixed) {
   assert(!existsSync(path.join(skillHome, "branch-review")));
   assert.equal(existsSync(peer), mixed);
   assert.equal(readFileSync(sentinel, "utf8"), "preserve");
+  const probe = path.join(skillHome, "discovery-probe");
+  mkdirSync(probe);
+  writeFileSync(
+    path.join(probe, "SKILL.md"),
+    "---\nname: discovery-probe\ndescription: Verify indexing after uninstall\n---\nprobe\n",
+  );
+  const remaining = await discover(home, env, ["discovery-probe"]);
+  assert(
+    !remaining.some(
+      (skill) =>
+        names.includes(skill.id) &&
+        path.normalize(skill.path).startsWith(skillHome + path.sep),
+    ),
+  );
+  assert(!client("debug", "agents").some((role) => roles.includes(role.id)));
+  console.log(
+    "After removal, compatibility skills visible:",
+    remaining.filter((skill) => names.includes(skill.id)).length,
+  );
   console.log("Removal verified; preserved", retained.length, "peer records.");
 }
 

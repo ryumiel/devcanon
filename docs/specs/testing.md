@@ -349,6 +349,17 @@ from the [OpenCode V2 runtime](https://opencode.ai/docs/build/api) for the
 specific operation and version. Fixtures and API documentation alone cannot
 establish host availability or successful execution.
 
+For local V2 qualification, run `pnpm run build:runtime` and then
+`node scripts/check-opencode.mjs` with `opencode` on PATH. The
+[client check](../../scripts/check-opencode.mjs) uses temporary installation
+roots and fixture model IDs. It checks discovery paths, role bindings,
+runtime diagnostics and removal in copy and symlink modes. The client may
+also discover existing compatibility skills outside those roots.
+Run `node scripts/check-opencode-batch.mjs <absolute-native-opencode-path>`
+for [isolated session transport](../../scripts/check-opencode-batch.mjs).
+Both checks start local servers. Neither invokes a model. Run the named
+review and owner scenarios separately with authorized provider access.
+
 For each scenario, record offline and live results separately in the owning
 evidence system. Cite the scenario ID, stable test path or sanitized run
 permalink, result and any blocker or responsible workflow. Mark missing live

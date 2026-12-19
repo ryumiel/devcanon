@@ -142,9 +142,8 @@ binding. Reconcile uncertain writes against the saved manifest before retry.
 Test switching roots after complete removal and refusal after each incomplete
 case, including an unselected peer uninstall.
 
-Source inspection confirms the four-home comparison in
-[manifest persistence](../../src/install/manifest.ts). OpenCode verification
-remains open in [manifest integration tests](../../src/install/manifest.integration.test.ts):
+Verify the [manifest boundary](../../src/install/manifest-identity.ts)
+in [OpenCode integration tests](../../src/install/opencode.integration.test.ts):
 exercise opt-in, repeat sync, changed XDG root, cross-target collisions,
 disablement and targeted uninstall with unchanged peer records.
 

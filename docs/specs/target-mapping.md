@@ -68,7 +68,7 @@ effort to a variant or use another target's model as a fallback.
 The [OpenCode V2 agent documentation](https://opencode.ai/docs/agents)
 confirms the Markdown format, paths and model syntax. Verify the
 [render pipeline](../../src/render/pipeline.ts) with OpenCode alone, alongside
-Claude and Codex, and disabled. OpenCode integration coverage is pending:
+Claude and Codex, and disabled. In the [library tests](../../src/render/existing-skills.integration.test.ts),
 compare parsed roles and [skill bundles](skills.md#opencode-v2-skills), repeat
 for byte stability, and require unchanged Claude and Codex artifacts.
 
