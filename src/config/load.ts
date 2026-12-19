@@ -16,6 +16,7 @@ import {
 } from "./schema.js";
 
 const KNOWN_CONFIG_KEYS = new Set<string>(CONFIG_TOP_LEVEL_KEYS);
+const TARGETS = ConfigSchema.shape.targets.removeDefault().shape;
 const KNOWN_TARGET_KEYS = new Set<string>(CONFIG_TARGET_FIELDS);
 const KNOWN_CODEX_TARGET_KEYS = new Set<string>(CODEX_CONFIG_TARGET_FIELDS);
 
@@ -172,6 +173,10 @@ function collectUnknownTargetFields(
 
   const targetRecord = targets as Record<string, unknown>;
   for (const [targetName, targetValue] of Object.entries(targetRecord)) {
+    if (!Object.hasOwn(TARGETS, targetName)) {
+      unknownFields.push(`targets.${targetName}`);
+      continue;
+    }
     if (
       !targetValue ||
       typeof targetValue !== "object" ||

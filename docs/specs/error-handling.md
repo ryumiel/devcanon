@@ -49,6 +49,11 @@ Behavior:
 
 ## Strict Mode
 
+Report an unknown target name once as `targets.<name>` even when the
+block contains only recognized fields or has a null or scalar value.
+Normal mode warns and ignores that target. Strict mode rejects the
+configuration before computing an installation plan.
+
 In strict mode:
 
 - warnings for unknown fields become errors

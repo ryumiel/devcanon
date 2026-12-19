@@ -328,6 +328,26 @@ describe("loadConfig", () => {
     await expect(loadConfig(configPath, true)).rejects.toThrow(UserError);
   });
 
+  it.each([
+    {
+      value: { enabled: true, skillsHome: "./skills", agentsHome: "./agents" },
+    },
+    { value: null },
+    { value: "invalid" },
+  ])("diagnoses an unknown target with value $value", async ({ value }) => {
+    const configPath = await createConfigFile(
+      tempDir,
+      makeConfigYaml({ targets: { opencdoe: value } }),
+    );
+    await loadConfig(configPath);
+    expect(logCtx.testLogger.warnings).toEqual([
+      expect.stringContaining('unknown config field "targets.opencdoe"'),
+    ]);
+    await expect(loadConfig(configPath, true)).rejects.toThrow(
+      'unknown config field "targets.opencdoe"',
+    );
+  });
+
   it("throws UserError for invalid YAML syntax", async () => {
     const yaml = "version: 1\n  bad:\nindent: broken\n\t\tmixed";
     const configPath = await createConfigFile(tempDir, yaml);
